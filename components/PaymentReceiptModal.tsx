@@ -268,6 +268,38 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
     : (invoice.amountPaid || totalPaid);
   const balanceDue = Math.max(0, invoice.balanceDue !== undefined ? invoice.balanceDue : (originalBill - allPaidForInv - discountAmt));
 
+  // Deduplicate repeated address elements
+  const deduplicateAddress = (addr?: string) => {
+    if (!addr) return '';
+    const parts = addr.split(',').map(p => p.trim()).filter(Boolean);
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const part of parts) {
+      const lower = part.toLowerCase();
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        result.push(part);
+      }
+    }
+    return result.join(', ');
+  };
+
+  // Clean invoice number (prevent double slashes)
+  const displayInvoiceNo = (invoice.invoiceNo || '')
+    .replace(/\/+/g, '/')
+    .replace(/^\//, 'INV/');
+
+  const subtitleLine = settings?.designation?.trim();
+  const hasUpi = Boolean(settings?.upiId && settings.upiId.trim() !== '');
+  const upiIdVal = settings?.upiId?.trim() || '';
+
+  const primaryPhone = (settings?.whatsappNumber || settings?.firmMobile || '9415033877').replace(/[^0-9]/g, '');
+  const cleanWaPhone = primaryPhone.startsWith('91') && primaryPhone.length === 12 ? primaryPhone.slice(2) : primaryPhone;
+  const waLink = `https://wa.me/91${cleanWaPhone}?text=${encodeURIComponent(`Hello, regarding payment receipt for invoice ${displayInvoiceNo}`)}`;
+
+  const hasSignature = Boolean(settings?.firmSignature && settings.firmSignature.trim() !== '');
+  const termsText = settings?.terms?.trim();
+
   const handleWhatsAppShare = async () => {
     if (!printRef.current) return;
     const filename = `PaymentReceipt_${(invoice.invoiceNo || 'RCPT').replace(/[^a-zA-Z0-9]/g, '_')}.pdf`;
@@ -576,7 +608,7 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
                 margin: '0 auto', 
                 boxSizing: 'border-box' 
               }}
-              className="w-[210mm] min-h-[297mm] bg-white rounded-none sm:rounded-lg shadow-2xl relative flex flex-col text-slate-800 box-border leading-normal mx-auto p-8 sm:p-10 border border-slate-300/60 print:border-none print:shadow-none"
+              className="w-[210mm] min-h-[297mm] bg-white rounded-none sm:rounded-lg shadow-2xl relative flex flex-col text-slate-800 box-border leading-normal mx-auto p-6 sm:p-8 border border-slate-300/60 print:border-none print:shadow-none"
             >
               {/* Watermark */}
               {settings?.watermark ? (
@@ -585,8 +617,8 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
                 </div>
               ) : (
                 <div className="absolute inset-0 flex items-center justify-center opacity-[0.035] pointer-events-none z-0 overflow-hidden select-none">
-                  <span className="text-5xl sm:text-6xl font-black uppercase tracking-widest text-slate-900 -rotate-30 whitespace-nowrap">
-                    {settings?.firmName || 'ADVOCATE PRAKHAR GUPTA'}
+                  <span className="text-4xl sm:text-5xl font-black uppercase tracking-widest text-slate-900 -rotate-30 whitespace-nowrap">
+                    {settings?.firmName || 'NARENDRA KUMAR SRIVASTAVA'}
                   </span>
                 </div>
               )}
@@ -594,15 +626,26 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
               {/* Main Sheet Content */}
               <div className="relative z-10 flex-1 flex flex-col">
                 
-                {/* 1. Header: Firm Details on Left, Large RECEIPT on Right */}
+                {/* 1. Header: Firm Details on Left, RECEIPT on Right */}
                 <div className="flex justify-between items-start gap-4">
                   <div className="flex flex-col justify-center max-w-[65%]">
-                    <h1 className="text-3xl sm:text-[32px] font-black uppercase tracking-tight text-slate-900 leading-tight">
-                      {settings?.firmName || 'ADVOCATE PRAKHAR GUPTA'}
+                    {/* Line 1: Provider Name on a single line */}
+                    <h1 
+                      style={{ whiteSpace: 'nowrap' }}
+                      className="text-2xl sm:text-[26px] font-black uppercase tracking-tight text-slate-900 leading-tight whitespace-nowrap"
+                    >
+                      {settings?.firmName || 'NARENDRA KUMAR SRIVASTAVA'}
                     </h1>
-                    {settings?.firmServices && (
-                      <p className="text-xs sm:text-[13px] font-bold text-indigo-700 uppercase tracking-wider mt-1">
-                        {settings.firmServices}
+                    {/* Line 2: Designation / Subtitle (only if non-empty) */}
+                    {subtitleLine && (
+                      <p className="text-xs sm:text-[13px] font-bold text-slate-800 uppercase tracking-wider mt-0.5 whitespace-nowrap">
+                        {subtitleLine}
+                      </p>
+                    )}
+                    {/* Line 3: Service Provider Description */}
+                    {settings?.firmServices && settings.firmServices.trim() !== '' && (
+                      <p className="text-xs sm:text-[12.5px] font-bold text-indigo-700 uppercase tracking-wider mt-0.5">
+                        {settings.firmServices.trim()}
                       </p>
                     )}
                     {settings?.professionType && settings?.registrationNo && (
@@ -611,11 +654,11 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
                       </p>
                     )}
                     {settings?.firmAddress && (
-                      <p className="text-xs sm:text-[12.5px] font-semibold text-slate-800 mt-1.5 leading-snug uppercase whitespace-pre-wrap max-w-md">
+                      <p className="text-xs sm:text-[12px] font-semibold text-slate-800 mt-1 leading-snug uppercase whitespace-pre-wrap max-w-md">
                         {settings.firmAddress}
                       </p>
                     )}
-                    <div className="text-[11px] sm:text-[11.5px] font-semibold text-slate-700 uppercase mt-1.5 space-y-0.5">
+                    <div className="text-[11px] sm:text-[11.5px] font-semibold text-slate-700 uppercase mt-1 space-y-0.5">
                       {settings?.firmMobile && (
                         <p>CONTACT: <span className="font-bold text-slate-900">{settings.firmMobile}</span></p>
                       )}
@@ -630,102 +673,117 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
 
                   {/* Right RECEIPT Title & Metadata */}
                   <div className="text-right flex flex-col items-end shrink-0">
-                    <h2 className="text-5xl sm:text-6xl font-black uppercase tracking-widest text-slate-200/90 leading-none select-none">
+                    <h2 className="text-2xl sm:text-3xl font-black uppercase tracking-wider text-slate-400 select-none leading-tight">
                       RECEIPT
                     </h2>
-                    <div className="mt-3 space-y-1 text-right text-[11.5px] sm:text-xs font-bold text-slate-800 uppercase">
+                    <div className="mt-2 space-y-1 text-right text-[11.5px] sm:text-xs font-bold text-slate-800 uppercase">
                       <p>RECEIPT DATE: <span className="font-bold text-slate-900">{formatDate(activePayment.date)}</span></p>
-                      <p>AGAINST BILL: <span className="font-mono font-black text-slate-900">{invoice.invoiceNo}</span></p>
+                      <p>AGAINST BILL: <span className="font-mono font-black text-slate-900">{displayInvoiceNo}</span></p>
                       {(activePayment.referenceNo || activePayment.chequeNo) && (
                         <p>REF / UTR: <span className="font-mono font-bold text-slate-900">{activePayment.referenceNo || activePayment.chequeNo}</span></p>
                       )}
-                      <p className="text-emerald-700 font-extrabold">
-                        STATUS: {balanceDue <= 0 
-                          ? (discountAmt > 0 ? `FULL SETTLEMENT (₹${discountAmt.toLocaleString()} DISCOUNT)` : 'FULL SETTLEMENT') 
-                          : `PARTIAL PAYMENT (DUE: ₹${balanceDue.toLocaleString()})`}
+                      <p className="pt-0.5">
+                        <span className="inline-block bg-slate-900 text-white text-[10px] sm:text-[10.5px] font-black px-2 py-0.5 rounded tracking-wider">
+                          {balanceDue <= 0 ? 'FULL SETTLEMENT' : 'PARTIAL PAYMENT'}
+                        </span>
                       </p>
                     </div>
                   </div>
                 </div>
 
                 {/* 2. Received From Section */}
-                <div className="mt-4 sm:mt-5 p-3.5 sm:p-4 bg-slate-50/80 border border-slate-200/80 rounded-xl">
-                  <span className="text-[10.5px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
+                <div className="mt-3.5 sm:mt-4 p-3 sm:p-3.5 bg-slate-50/80 border border-slate-200/80 rounded-xl">
+                  <span className="text-[10px] sm:text-[10.5px] font-black uppercase tracking-wider text-indigo-700 mb-0.5 block">
                     RECEIVED WITH THANKS FROM
                   </span>
-                  <h3 className="text-lg sm:text-xl font-black uppercase text-slate-900 tracking-tight leading-snug">
+                  <h3 className="text-xl sm:text-2xl font-black uppercase text-slate-900 tracking-tight leading-snug">
                     {invoice.clientTradeName || invoice.clientName}
                   </h3>
-                  {invoice.clientTradeName && invoice.clientName && invoice.clientTradeName !== invoice.clientName && (
-                    <p className="text-xs sm:text-[12.5px] font-bold text-slate-600 uppercase mt-0.5">
+                  {invoice.clientTradeName && invoice.clientName && invoice.clientTradeName.trim().toLowerCase() !== invoice.clientName.trim().toLowerCase() && (
+                    <p className="text-sm sm:text-base font-bold text-slate-700 uppercase mt-0.5">
                       {invoice.clientName}
                     </p>
                   )}
-                  {invoice.clientGstin && (
-                    <p className="text-[11.5px] sm:text-xs font-bold text-slate-800 uppercase mt-1">
+                  {invoice.clientGstin && invoice.clientGstin !== 'N/A' && (
+                    <p className="text-xs sm:text-sm font-bold text-slate-800 uppercase mt-1">
                       GSTIN: <span className="font-mono font-bold text-slate-900">{invoice.clientGstin}</span>
                     </p>
                   )}
                   {invoice.miscAddress && (
-                    <p className="text-[11px] sm:text-[11.5px] font-medium text-slate-600 uppercase mt-0.5 leading-snug max-w-xl">
-                      {invoice.miscAddress}
+                    <p className="text-xs sm:text-[12.5px] font-semibold text-slate-700 uppercase mt-1 leading-snug max-w-2xl">
+                      {deduplicateAddress(invoice.miscAddress)}
                     </p>
                   )}
                   {invoice.miscMobile && (
-                    <p className="text-[11.5px] sm:text-xs font-bold text-slate-800 uppercase mt-1">
+                    <p className="text-xs sm:text-sm font-bold text-slate-800 uppercase mt-1">
                       MOBILE: <span className="font-mono font-bold text-slate-900">{invoice.miscMobile}</span>
                     </p>
                   )}
                 </div>
 
-                {/* 3. Particulars of Services Table */}
-                <div className="mt-4 sm:mt-5">
-                  <table className="w-full text-left border-collapse table-auto">
+                {/* 3. Items Table Columns & Spacing (Exact 8 columns matching invoice) */}
+                <div className="mt-3.5 sm:mt-4">
+                  <table className="w-full text-left border-collapse table-fixed">
                     <thead>
-                      <tr className="border-t-2 border-b-2 border-slate-900 text-[11px] sm:text-xs font-black uppercase text-slate-900">
-                        <th className="py-2.5 px-2 w-8 text-center">#</th>
-                        <th className="py-2.5 px-2 w-32 text-left whitespace-nowrap">PERIOD / AY</th>
-                        <th className="py-2.5 px-2 text-left leading-tight">
-                          DESCRIPTION OF COMPLIANCE<br />SERVICE
-                        </th>
-                        <th className="py-2.5 px-2 w-16 text-center whitespace-nowrap">QTY/M</th>
-                        <th className="py-2.5 px-2 w-24 text-right whitespace-nowrap">RATE(/₹)</th>
-                        <th className="py-2.5 px-2 w-24 text-right whitespace-nowrap">TOTAL(/₹)</th>
+                      <tr className="border-t-2 border-b-2 border-slate-900 text-[10.5px] sm:text-[11px] font-black uppercase text-slate-900">
+                        <th className="py-2 px-1.5 w-[4%] text-center">#</th>
+                        <th className="py-2 px-2 w-[14%] text-left whitespace-nowrap">PERIOD / AY</th>
+                        <th className="py-2 px-2 w-[12%] text-left whitespace-nowrap">MONTH</th>
+                        <th className="py-2 px-2 w-[32%] text-left whitespace-nowrap">DESCRIPTION OF COMPLIANCE SERVICE</th>
+                        <th className="py-2 px-2 w-[11%] text-center whitespace-nowrap">HSN / SAC</th>
+                        <th className="py-2 px-1.5 w-[7%] text-center whitespace-nowrap">QTY</th>
+                        <th className="py-2 px-2 w-[10%] text-right whitespace-nowrap">RATE (Rs.)</th>
+                        <th className="py-2 px-2 w-[10%] text-right whitespace-nowrap">TOTAL (Rs.)</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100 text-[11.5px] sm:text-xs text-slate-800">
+                    <tbody className="divide-y divide-slate-100 text-[11px] sm:text-[11.5px] text-slate-800">
                       {invoice.items && invoice.items.length > 0 ? (
-                        invoice.items.map((item: any, i: number) => (
-                          <tr key={item.id || i} className="hover:bg-slate-50/40">
-                            <td className="py-2.5 px-2 text-center font-medium text-slate-900">{i + 1}</td>
-                            <td className="py-2.5 px-2 text-left font-medium text-slate-800 whitespace-nowrap">
-                              {item.month || item.period || '2026-27'}
-                            </td>
-                            <td className="py-2.5 px-2 text-left font-medium text-slate-900 leading-snug">
-                              {item.description}
-                              {item.hsn && item.hsn !== '998231' && (
-                                <span className="text-[9.5px] text-slate-400 font-mono ml-2">(HSN: {item.hsn})</span>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-2 text-center font-medium text-slate-800 whitespace-nowrap">
-                              {item.quantity !== undefined ? item.quantity : 1}
-                            </td>
-                            <td className="py-2.5 px-2 text-right font-mono font-medium text-slate-800 whitespace-nowrap">
-                              {(item.rate || 0).toLocaleString()}
-                            </td>
-                            <td className="py-2.5 px-2 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
-                              {((item.rate || 0) * (item.quantity !== undefined ? item.quantity : 1)).toLocaleString()}
-                            </td>
-                          </tr>
-                        ))
+                        invoice.items.map((item: any, i: number) => {
+                          const qty = item.quantity !== undefined ? item.quantity : 1;
+                          const itemTotal = (item.rate || 0) * qty;
+                          return (
+                            <tr key={item.id || i} className="hover:bg-slate-50/40">
+                              <td className="py-2 px-1.5 text-center font-medium text-slate-900">{i + 1}</td>
+                              <td className="py-2 px-2 text-left font-medium text-slate-800 whitespace-nowrap">
+                                {item.period || '2026-27'}
+                              </td>
+                              <td className="py-2 px-2 text-left font-medium text-slate-800 whitespace-nowrap">
+                                {item.month || '-'}
+                              </td>
+                              <td className="py-2 px-2 text-left font-medium text-slate-900 leading-snug break-words">
+                                {item.description}
+                              </td>
+                              <td className="py-2 px-2 text-center font-mono text-[10.5px] text-slate-600 whitespace-nowrap">
+                                {item.hsn || '998231'}
+                              </td>
+                              <td className="py-2 px-1.5 text-center font-medium text-slate-800 whitespace-nowrap">
+                                {qty}
+                              </td>
+                              <td className="py-2 px-2 text-right font-mono font-medium text-slate-800 whitespace-nowrap">
+                                {(item.rate || 0).toLocaleString('en-IN')}
+                              </td>
+                              <td className="py-2 px-2 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
+                                {itemTotal.toLocaleString('en-IN')}
+                              </td>
+                            </tr>
+                          );
+                        })
                       ) : (
-                        <tr>
-                          <td className="py-2.5 px-2 text-center font-medium text-slate-900">{1}</td>
-                          <td className="py-2.5 px-2 text-left font-medium text-slate-800 whitespace-nowrap">2026-27</td>
-                          <td className="py-2.5 px-2 text-left font-medium text-slate-900 leading-snug">Statutory Compliance & Legal Advisory Fee</td>
-                          <td className="py-2.5 px-2 text-center font-medium text-slate-800 whitespace-nowrap">1</td>
-                          <td className="py-2.5 px-2 text-right font-mono font-medium text-slate-800 whitespace-nowrap">{totalPaid.toLocaleString()}</td>
-                          <td className="py-2.5 px-2 text-right font-mono font-bold text-slate-900 whitespace-nowrap">{totalPaid.toLocaleString()}</td>
+                        <tr className="hover:bg-slate-50/40">
+                          <td className="py-2 px-1.5 text-center font-medium text-slate-900">1</td>
+                          <td className="py-2 px-2 text-left font-medium text-slate-800 whitespace-nowrap">2026-27</td>
+                          <td className="py-2 px-2 text-left font-medium text-slate-800 whitespace-nowrap">-</td>
+                          <td className="py-2 px-2 text-left font-medium text-slate-900 leading-snug break-words">
+                            Statutory Compliance & Legal Advisory Fee
+                          </td>
+                          <td className="py-2 px-2 text-center font-mono text-[10.5px] text-slate-600 whitespace-nowrap">998231</td>
+                          <td className="py-2 px-1.5 text-center font-medium text-slate-800 whitespace-nowrap">1</td>
+                          <td className="py-2 px-2 text-right font-mono font-medium text-slate-800 whitespace-nowrap">
+                            {totalPaid.toLocaleString('en-IN')}
+                          </td>
+                          <td className="py-2 px-2 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
+                            {totalPaid.toLocaleString('en-IN')}
+                          </td>
                         </tr>
                       )}
                     </tbody>
@@ -735,35 +793,42 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
                 {/* 4. Settlement & Bank Information (Left) & Settlement Totals + Authorized Signatory (Right) */}
                 <div className="mt-4 sm:mt-5 flex justify-between items-start gap-4">
                   
-                  {/* Left: Enlarged Verified Receipt QR + Settlement & Bank Details */}
-                  <div className="flex items-start gap-3.5">
-                    {settings?.upiId && (
-                      <div className="flex flex-col items-center shrink-0">
-                        <div className="p-1 bg-white border border-slate-200 rounded shadow-2xs">
-                          <QRCodeSVG 
-                            value={`upi://pay?pa=${settings.upiId}&pn=${encodeURIComponent(settings.firmName || 'Practice')}&am=${totalPaid}&cu=INR`} 
-                            size={90} 
-                          />
-                        </div>
-                        <span className="text-[9px] font-black uppercase tracking-wider text-slate-800 text-center mt-1.5 leading-tight">
-                          VERIFIED RECEIPT
-                        </span>
-                      </div>
-                    )}
-
-                    {/* Settlement & Bank Details */}
-                    <div className="text-[11px] sm:text-[11.5px] space-y-1 text-slate-700 min-w-[190px]">
+                  {/* Left: Settlement & Bank Details with UPI QR stacked directly below */}
+                  <div className="flex flex-col space-y-3 shrink-0">
+                    {/* Bank Details */}
+                    <div className="text-[11px] sm:text-[11.5px] space-y-1 text-slate-700 min-w-[200px]">
                       <h4 className="font-black uppercase tracking-wider text-slate-900 text-xs sm:text-sm mb-1 border-b border-slate-200 pb-0.5">
                         SETTLEMENT & BANK DETAILS
                       </h4>
-                      <p className="font-bold">MODE: <span className="font-black text-slate-900 uppercase">{activePayment.mode}</span></p>
+                      <p className="font-bold">MODE: <span className="font-bold text-slate-900 uppercase">{activePayment.mode}</span></p>
                       {(activePayment.chequeNo || activePayment.referenceNo) && (
-                        <p className="font-bold">REF / UTR: <span className="font-mono font-black text-slate-900">{activePayment.chequeNo || activePayment.referenceNo}</span></p>
+                        <p className="font-bold">REF / UTR: <span className="font-mono font-bold text-slate-900">{activePayment.chequeNo || activePayment.referenceNo}</span></p>
                       )}
-                      <p className="font-bold">BANK: <span className="font-black text-slate-900 uppercase">{settings?.bankName || 'KOTAK MAHINDRA BANK'}</span></p>
-                      <p className="font-bold">A/C NO: <span className="font-mono font-black text-slate-900">{settings?.accountNo || '0346884449'}</span></p>
-                      <p className="font-bold">IFSC: <span className="font-mono font-black text-slate-900">{settings?.ifsc || 'KKBK0005077'}</span></p>
+                      <p className="font-bold">A/C NAME: <span className="font-bold text-slate-900 uppercase">{settings?.accountName || settings?.firmName || 'NARENDRA KUMAR SRIVASTAVA'}</span></p>
+                      <p className="font-bold">BANK: <span className="font-bold text-slate-900 uppercase">{settings?.bankName || 'KOTAK MAHINDRA BANK'}</span></p>
+                      <p className="font-bold">A/C NO: <span className="font-mono font-bold text-slate-900">{settings?.accountNo || '0346884449'}</span></p>
+                      <p className="font-bold">IFSC: <span className="font-mono font-bold text-slate-900">{settings?.ifsc || 'KKBK0005077'}</span></p>
                     </div>
+
+                    {/* Conditional UPI QR Code directly below Bank Details */}
+                    {hasUpi && (
+                      <div className="flex items-center gap-3 pt-1">
+                        <div className="p-1 bg-white border border-slate-200 rounded shadow-2xs shrink-0">
+                          <QRCodeSVG 
+                            value={`upi://pay?pa=${upiIdVal}&pn=${encodeURIComponent(settings?.firmName || 'Firm')}&am=${totalPaid}&cu=INR`} 
+                            size={80} 
+                          />
+                        </div>
+                        <div className="text-left">
+                          <span className="text-[10px] font-black uppercase tracking-wider text-slate-900 block leading-tight">
+                            VERIFIED RECEIPT
+                          </span>
+                          <span className="text-[9.5px] font-mono font-bold text-slate-600 block mt-0.5">
+                            UPI ID: <span className="text-slate-900">{upiIdVal}</span>
+                          </span>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Right: Paid & Remaining Balance + Authorized Signatory directly below */}
@@ -771,22 +836,22 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
                     <div className="space-y-1">
                       <div className="flex justify-between items-center text-xs font-bold text-slate-600 uppercase py-1 border-t border-slate-200">
                         <span>ORIGINAL BILL</span>
-                        <span className="font-mono font-bold text-slate-900 text-xs sm:text-sm">₹{originalBill.toLocaleString()}</span>
+                        <span className="font-mono font-bold text-slate-900 text-xs sm:text-sm">Rs. {originalBill.toLocaleString('en-IN')}</span>
                       </div>
                       <div className="flex justify-between items-center text-[11.5px] font-bold text-emerald-700 uppercase py-0.5">
-                        <span>AMOUNT RECEIVED (THIS RECEIPT)</span>
-                        <span className="font-mono font-bold text-emerald-700 text-xs sm:text-sm">₹{totalPaid.toLocaleString()}</span>
+                        <span>AMOUNT RECEIVED</span>
+                        <span className="font-mono font-bold text-emerald-700 text-xs sm:text-sm">Rs. {totalPaid.toLocaleString('en-IN')}</span>
                       </div>
                       {allPayments.length > 1 && (
                         <div className="flex justify-between items-center text-[11px] font-semibold text-slate-600 uppercase py-0.5">
                           <span>TOTAL REMITTED TO DATE</span>
-                          <span className="font-mono font-bold text-slate-800 text-xs">₹{allPaidForInv.toLocaleString()}</span>
+                          <span className="font-mono font-bold text-slate-800 text-xs">Rs. {allPaidForInv.toLocaleString('en-IN')}</span>
                         </div>
                       )}
                       {discountAmt > 0 && (
                         <div className="flex justify-between items-center text-[11px] font-bold text-indigo-700 uppercase py-0.5">
-                          <span>DISCOUNT / SETTLEMENT WAIVER</span>
-                          <span className="font-mono font-bold text-indigo-700 text-xs">₹{discountAmt.toLocaleString()}</span>
+                          <span>DISCOUNT / WAIVER</span>
+                          <span className="font-mono font-bold text-indigo-700 text-xs">Rs. {discountAmt.toLocaleString('en-IN')}</span>
                         </div>
                       )}
                       <div className="flex justify-between items-center py-2 border-t-2 border-b-2 border-slate-900 my-1">
@@ -794,55 +859,75 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
                           BALANCE DUE
                         </span>
                         <span className={`text-xl sm:text-2xl font-black font-mono ${balanceDue > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
-                          ₹{balanceDue.toLocaleString()}
+                          Rs. {balanceDue.toLocaleString('en-IN')}
+                          {balanceDue <= 0 && <span className="ml-1 text-[9px] font-bold uppercase">(PAID)</span>}
                         </span>
                       </div>
                     </div>
 
                     {/* Authorized Signatory */}
-                    <div className="pt-2 text-center flex flex-col items-center justify-end min-w-[150px] ml-auto">
-                      {settings?.firmSignature ? (
-                        <img src={settings.firmSignature} alt="Authorized Signatory" className="h-10 sm:h-12 object-contain mb-1" />
+                    <div className="pt-2 text-center flex flex-col items-center justify-end min-w-[160px] ml-auto">
+                      {hasSignature ? (
+                        <img src={settings?.firmSignature} alt="Authorized Signatory" className="h-10 sm:h-12 object-contain mb-1" />
                       ) : (
-                        <div className="font-serif italic text-2xl sm:text-3xl text-slate-800 tracking-wide font-bold mb-1 select-none" style={{ fontFamily: 'Georgia, "Brush Script MT", cursive' }}>
-                          {settings?.accountName || (settings?.firmName ? (settings.firmName.split(' ')[0] + ' ' + (settings.firmName.split(' ')[1] || '')) : 'Prakhar Gupta')}
-                        </div>
+                        <div className="h-[45px] w-full" aria-hidden="true" />
                       )}
-                      <p className="text-[10px] sm:text-[10.5px] font-black uppercase text-slate-900 tracking-wider">
+                      <p className="text-[10px] sm:text-[10.5px] font-black uppercase text-slate-900 tracking-wider border-t border-slate-300 pt-1 w-full text-center">
                         AUTHORIZED SIGNATORY
                       </p>
-                      <p className="text-[9px] sm:text-[9.5px] font-bold uppercase text-slate-600">
-                        {settings?.firmName || 'ADVOCATE PRAKHAR GUPTA'}
+                      <p className="text-[9px] sm:text-[9.5px] font-bold uppercase text-slate-600 mt-0.5">
+                        {settings?.firmName || 'NARENDRA KUMAR SRIVASTAVA'}
                       </p>
                     </div>
                   </div>
                 </div>
 
-                {/* 5. Terms & Conditions (Left) & WhatsApp US (Right) */}
+                {/* 5. Terms & Conditions (Left ~75%) & WhatsApp US (Right ~25%) */}
                 <div className="mt-auto pt-4 sm:pt-5 border-t border-slate-200 no-break w-full">
-                  <div className="flex justify-between items-start gap-4 sm:gap-6">
-                    {/* Left: Terms */}
-                    <div className="flex-1 text-[8.5px] sm:text-[9px] leading-relaxed text-slate-600 uppercase space-y-1">
-                      <h5 className="font-black text-[9.5px] sm:text-[10px] text-slate-900 tracking-wider mb-1">TERMS & CONDITIONS:</h5>
-                      <p>1. OFFICIAL COMPUTER-GENERATED RECEIPT FOR PROFESSIONAL LEGAL & COMPLIANCE SERVICES.</p>
-                      <p>2. CHEQUE REMITTANCES ARE SUBJECT TO BANK REALIZATION.</p>
-                      <p>3. AMOUNT RECEIVED IS ADJUSTED AGAINST THE INDICATED PROFESSIONAL BILL NUMBER.</p>
+                  <div className="flex justify-between items-start gap-4">
+                    {/* Left Column (~75% width): Terms & Conditions */}
+                    <div className="w-[75%] text-[8px] sm:text-[8.5px] leading-relaxed text-slate-600 space-y-1 pr-3">
+                      <h5 className="font-black text-[9px] sm:text-[9.5px] text-slate-900 tracking-wider mb-0.5 uppercase">TERMS & CONDITIONS:</h5>
+                      {termsText ? (
+                        <div className="space-y-0.5">
+                          {termsText.split('\n').map((line, idx) => {
+                            const trimmedLine = line.trim();
+                            if (!trimmedLine) return null;
+                            return (
+                              <p key={idx} className="leading-snug">
+                                {trimmedLine}
+                              </p>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="space-y-1 uppercase">
+                          <p>1. OFFICIAL COMPUTER-GENERATED RECEIPT FOR PROFESSIONAL LEGAL & COMPLIANCE SERVICES.</p>
+                          <p>2. CHEQUE REMITTANCES ARE SUBJECT TO BANK REALIZATION.</p>
+                          <p>3. AMOUNT RECEIVED IS ADJUSTED AGAINST THE INDICATED PROFESSIONAL BILL NUMBER.</p>
+                        </div>
+                      )}
                     </div>
 
-                    {/* Right: Enlarged WhatsApp US QR Code */}
-                    {settings?.whatsappNumber && (
-                      <div className="flex flex-col items-center shrink-0 self-start sm:self-center">
+                    {/* Right Column (~25% width, right-aligned): Clean WhatsApp Us Box */}
+                    <div className="w-[25%] flex flex-col items-end shrink-0 pl-2">
+                      <div className="flex flex-col items-center bg-slate-50/80 p-2 rounded-lg border border-slate-200/80">
                         <div className="p-1 bg-white border border-slate-200 rounded shadow-2xs">
-                          <QRCodeSVG 
-                            value={`https://wa.me/${settings.whatsappNumber.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Hello, regarding payment receipt for invoice ${invoice.invoiceNo}`)}`} 
-                            size={90} 
-                          />
+                          <QRCodeSVG value={waLink} size={76} />
                         </div>
-                        <span className="text-[9px] font-black uppercase tracking-wider text-slate-900 text-center mt-1.5 leading-tight">
-                          WHATSAPP US
+                        <div className="flex items-center justify-center gap-1 mt-1.5">
+                          <svg className="w-3.5 h-3.5 text-emerald-600 fill-current shrink-0" viewBox="0 0 24 24">
+                            <path d="M12.031 6.172c-3.181 0-5.767 2.586-5.768 5.766-.001 1.298.38 2.27 1.019 3.287l-.582 2.128 2.182-.573c.978.58 1.911.928 3.145.929 3.178 0 5.767-2.587 5.768-5.766.001-3.187-2.575-5.77-5.764-5.771zm3.392 8.244c-.144.405-.837.774-1.17.824-.299.045-.677.063-1.092-.069-.252-.08-.575-.187-.988-.365-1.739-.751-2.874-2.502-2.961-2.617-.087-.116-.708-.94-.708-1.793s.448-1.273.607-1.446c.159-.173.346-.217.462-.217l.332.007c.106.005.249-.04.39.298.144.347.491 1.2.534 1.287.043.087.072.188.014.304-.058.116-.087.188-.173.289l-.26.304c-.087.086-.177.18-.076.354.101.174.449.741.964 1.2.662.591 1.221.774 1.394.86.174.086.275.072.376-.044.101-.116.433-.506.549-.68.116-.173.231-.145.39-.086s1.011.477 1.184.564.289.13.332.202c.045.072.045.419-.099.824z" />
+                          </svg>
+                          <span className="text-[9px] font-black uppercase tracking-wider text-slate-900 whitespace-nowrap">
+                            WHATSAPP US
+                          </span>
+                        </div>
+                        <span className="text-[8.5px] font-mono font-bold text-slate-700 mt-0.5 whitespace-nowrap">
+                          +91 {cleanWaPhone}
                         </span>
                       </div>
-                    )}
+                    </div>
                   </div>
                 </div>
 

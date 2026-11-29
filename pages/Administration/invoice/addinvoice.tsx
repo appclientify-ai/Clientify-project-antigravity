@@ -99,7 +99,8 @@ const AddInvoice: React.FC<AddInvoiceProps> = ({ onBack, editingInvoice }) => {
               return `${(year - 1).toString().slice(2)}-${year.toString().slice(2)}`;
             };
             const fYear = fy();
-            const prefix = sets.invoicePrefix || 'INV';
+            const rawPrefix = sets.invoicePrefix || 'INV';
+            const prefix = rawPrefix.replace(/^\/+|\/+$/g, '') || 'INV';
             setInvoiceNo(`${prefix}/${fYear}/01`);
           }
         }

@@ -183,6 +183,7 @@ export interface InvoiceRecord {
 
 export interface InvoiceSettings {
   firmName: string;
+  designation?: string;
   professionType?: 'CA' | 'Advocate';
   registrationNo?: string;
   firmServices?: string;
@@ -210,6 +211,7 @@ export interface PaymentRecord {
   clientId: string;
   clientName: string;
   clientTradeName?: string;
+  clientGstin?: string;
   invoiceNo?: string;
   invoiceDate?: string;
   date: string;

@@ -169,6 +169,43 @@ const InvoiceA4Sheet = React.forwardRef<HTMLDivElement, InvoiceA4SheetProps>(
     const currentInvAmt = subTotal + (shouldAddTax ? taxAmount : 0);
     const grandTotal = currentInvAmt + totalPreviousDues;
 
+    // Deduplicate repeated address elements (e.g. locality or city repeated twice)
+    const deduplicateAddress = (addr?: string) => {
+      if (!addr) return '';
+      const parts = addr.split(',').map(p => p.trim()).filter(Boolean);
+      const seen = new Set<string>();
+      const result: string[] = [];
+      for (const part of parts) {
+        const lower = part.toLowerCase();
+        if (!seen.has(lower)) {
+          seen.add(lower);
+          result.push(part);
+        }
+      }
+      return result.join(', ');
+    };
+
+    // Sanitize invoice number to eliminate duplicate slashes (e.g. INV//2026-27/01 -> INV/2026-27/01)
+    const displayInvoiceNo = (invoice.invoiceNo || '')
+      .replace(/\/+/g, '/')
+      .replace(/^\//, 'INV/');
+
+    // Provider designation / subtitle (Line 2 below Name)
+    const subtitleLine = settings?.designation?.trim();
+
+    // UPI ID check
+    const hasUpi = Boolean(settings?.upiId && settings.upiId.trim() !== '');
+    const upiIdVal = settings?.upiId?.trim() || '';
+
+    // Primary contact & WhatsApp link
+    const primaryPhone = (settings?.whatsappNumber || settings?.firmMobile || '9415033877').replace(/[^0-9]/g, '');
+    const cleanWaPhone = primaryPhone.startsWith('91') && primaryPhone.length === 12 ? primaryPhone.slice(2) : primaryPhone;
+    const waLink = `https://wa.me/91${cleanWaPhone}?text=${encodeURIComponent(`Hello, regarding invoice ${displayInvoiceNo}`)}`;
+
+    const hasSignature = Boolean(settings?.firmSignature && settings.firmSignature.trim() !== '');
+
+    const termsText = (invoice as any)?.terms?.trim() || settings?.terms?.trim();
+
     return (
       <div 
         id="invoice-a4-sheet"
@@ -188,8 +225,8 @@ const InvoiceA4Sheet = React.forwardRef<HTMLDivElement, InvoiceA4SheetProps>(
           </div>
         ) : (
           <div className="absolute inset-0 flex items-center justify-center opacity-[0.035] pointer-events-none z-0 overflow-hidden select-none">
-            <span className="text-5xl sm:text-6xl font-black uppercase tracking-widest text-slate-900 -rotate-30 whitespace-nowrap">
-              {settings?.firmName || 'ADVOCATE PRAKHAR GUPTA'}
+            <span className="text-4xl sm:text-5xl font-black uppercase tracking-widest text-slate-900 -rotate-30 whitespace-nowrap">
+              {settings?.firmName || 'NARENDRA KUMAR SRIVASTAVA'}
             </span>
           </div>
         )}
@@ -199,12 +236,23 @@ const InvoiceA4Sheet = React.forwardRef<HTMLDivElement, InvoiceA4SheetProps>(
           {/* 1. Header */}
           <div className="flex justify-between items-start gap-4">
             <div className="flex flex-col justify-center max-w-[65%]">
-              <h1 className="text-3xl sm:text-[32px] font-black uppercase tracking-tight text-slate-900 leading-tight">
-                {settings?.firmName || 'ADVOCATE PRAKHAR GUPTA'}
+              {/* Line 1: Provider Name on a single line */}
+              <h1 
+                style={{ whiteSpace: 'nowrap' }}
+                className="text-2xl sm:text-[26px] font-black uppercase tracking-tight text-slate-900 leading-tight whitespace-nowrap"
+              >
+                {settings?.firmName || 'NARENDRA KUMAR SRIVASTAVA'}
               </h1>
-              {settings?.firmServices && (
-                <p className="text-xs sm:text-[13px] font-bold text-indigo-700 uppercase tracking-wider mt-1">
-                  {settings.firmServices}
+              {/* Line 2: Designation / Subtitle (only if non-empty) */}
+              {subtitleLine && (
+                <p className="text-xs sm:text-[13px] font-bold text-slate-800 uppercase tracking-wider mt-0.5 whitespace-nowrap">
+                  {subtitleLine}
+                </p>
+              )}
+              {/* Line 3: Service Provider Description */}
+              {settings?.firmServices && settings.firmServices.trim() !== '' && (
+                <p className="text-xs sm:text-[12.5px] font-bold text-indigo-700 uppercase tracking-wider mt-0.5">
+                  {settings.firmServices.trim()}
                 </p>
               )}
               {settings?.professionType && settings?.registrationNo && (
@@ -213,11 +261,11 @@ const InvoiceA4Sheet = React.forwardRef<HTMLDivElement, InvoiceA4SheetProps>(
                 </p>
               )}
               {settings?.firmAddress && (
-                <p className="text-xs sm:text-[12.5px] font-semibold text-slate-800 mt-1.5 leading-snug uppercase whitespace-pre-wrap max-w-md">
+                <p className="text-xs sm:text-[12px] font-semibold text-slate-800 mt-1 leading-snug uppercase whitespace-pre-wrap max-w-md">
                   {settings.firmAddress}
                 </p>
               )}
-              <div className="text-[11px] sm:text-[11.5px] font-semibold text-slate-700 uppercase mt-1.5 space-y-0.5">
+              <div className="text-[11px] sm:text-[11.5px] font-semibold text-slate-700 uppercase mt-1 space-y-0.5">
                 {settings?.firmMobile && (
                   <p>CONTACT: <span className="font-bold text-slate-900">{settings.firmMobile}</span></p>
                 )}
@@ -232,11 +280,11 @@ const InvoiceA4Sheet = React.forwardRef<HTMLDivElement, InvoiceA4SheetProps>(
 
             {/* Right INVOICE watermark & metadata */}
             <div className="text-right flex flex-col items-end shrink-0">
-              <h2 className="text-5xl sm:text-6xl font-black uppercase tracking-widest text-slate-200/90 leading-none select-none">
+              <h2 className="text-2xl sm:text-3xl font-black uppercase tracking-wider text-slate-400 select-none leading-tight">
                 INVOICE
               </h2>
-              <div className="mt-3 space-y-1 text-right text-[11.5px] sm:text-xs font-bold text-slate-800 uppercase">
-                <p>INVOICE NO: <span className="font-mono font-black text-slate-900">{invoice.invoiceNo}</span></p>
+              <div className="mt-2 space-y-1 text-right text-[11.5px] sm:text-xs font-bold text-slate-800 uppercase">
+                <p>INVOICE NO: <span className="font-mono font-black text-slate-900">{displayInvoiceNo}</span></p>
                 <p>DATE: <span className="font-bold text-slate-900">{formatDate(invoice.date)}</span></p>
                 <p>DUE DATE: <span className="font-bold text-slate-900">{formatDate(invoice.dueDate)}</span></p>
                 {isRcmApplicable && (
@@ -251,96 +299,104 @@ const InvoiceA4Sheet = React.forwardRef<HTMLDivElement, InvoiceA4SheetProps>(
           </div>
 
           {/* 2. BILL TO Section */}
-          <div className="mt-4 sm:mt-5 p-3.5 sm:p-4 bg-slate-50/80 border border-slate-200/80 rounded-xl">
-            <span className="text-[10.5px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1 block">
+          <div className="mt-3.5 sm:mt-4 p-3 sm:p-3.5 bg-slate-50/80 border border-slate-200/80 rounded-xl">
+            <span className="text-[10px] sm:text-[10.5px] font-black uppercase tracking-wider text-indigo-700 mb-0.5 block">
               BILL TO
             </span>
-            <h3 className="text-lg sm:text-xl font-black uppercase text-slate-900 tracking-tight leading-snug">
+            <h3 className="text-xl sm:text-2xl font-black uppercase text-slate-900 tracking-tight leading-snug">
               {invoice.clientTradeName || invoice.clientName}
             </h3>
-            {invoice.clientTradeName && invoice.clientName && invoice.clientTradeName !== invoice.clientName && (
-              <p className="text-xs sm:text-[12.5px] font-bold text-slate-600 uppercase mt-0.5">
+            {invoice.clientTradeName && invoice.clientName && invoice.clientTradeName.trim().toLowerCase() !== invoice.clientName.trim().toLowerCase() && (
+              <p className="text-sm sm:text-base font-bold text-slate-700 uppercase mt-0.5">
                 {invoice.clientName}
               </p>
             )}
             {invoice.clientGstin && invoice.clientGstin !== 'N/A' && (
-              <p className="text-[11.5px] sm:text-xs font-bold text-slate-800 uppercase mt-1">
+              <p className="text-xs sm:text-sm font-bold text-slate-800 uppercase mt-1">
                 GSTIN: <span className="font-mono font-bold text-slate-900">{invoice.clientGstin}</span>
               </p>
             )}
             {invoice.miscAddress && (
-              <p className="text-[11px] sm:text-[11.5px] font-medium text-slate-600 uppercase mt-0.5 leading-snug max-w-xl">
-                {invoice.miscAddress}
+              <p className="text-xs sm:text-[12.5px] font-semibold text-slate-700 uppercase mt-1 leading-snug max-w-2xl">
+                {deduplicateAddress(invoice.miscAddress)}
               </p>
             )}
             {invoice.miscMobile && (
-              <p className="text-[11.5px] sm:text-xs font-bold text-slate-800 uppercase mt-1">
+              <p className="text-xs sm:text-sm font-bold text-slate-800 uppercase mt-1">
                 MOBILE: <span className="font-mono font-bold text-slate-900">{invoice.miscMobile}</span>
               </p>
             )}
           </div>
 
-          {/* 3. Services Table */}
-          <div className="mt-4 sm:mt-5">
-            <table className="w-full text-left border-collapse table-auto">
+          {/* 3. Items Table Columns & Spacing */}
+          <div className="mt-3.5 sm:mt-4">
+            <table className="w-full text-left border-collapse table-fixed">
               <thead>
-                <tr className="border-t-2 border-b-2 border-slate-900 text-[11px] sm:text-xs font-black uppercase text-slate-900">
-                  <th className="py-2.5 px-2 w-8 text-center">#</th>
-                  <th className="py-2.5 px-2 w-32 text-left whitespace-nowrap">PERIOD / AY</th>
-                  <th className="py-2.5 px-2 text-left leading-tight">
-                    DESCRIPTION OF COMPLIANCE<br />SERVICE
-                  </th>
-                  <th className="py-2.5 px-2 w-16 text-center whitespace-nowrap">QTY/M</th>
-                  <th className="py-2.5 px-2 w-24 text-right whitespace-nowrap">RATE(/₹)</th>
-                  <th className="py-2.5 px-2 w-24 text-right whitespace-nowrap">TOTAL(/₹)</th>
+                <tr className="border-t-2 border-b-2 border-slate-900 text-[10.5px] sm:text-[11px] font-black uppercase text-slate-900">
+                  <th className="py-2 px-1.5 w-[4%] text-center">#</th>
+                  <th className="py-2 px-2 w-[14%] text-left whitespace-nowrap">PERIOD / AY</th>
+                  <th className="py-2 px-2 w-[12%] text-left whitespace-nowrap">MONTH</th>
+                  <th className="py-2 px-2 w-[32%] text-left whitespace-nowrap">DESCRIPTION OF COMPLIANCE SERVICE</th>
+                  <th className="py-2 px-2 w-[11%] text-center whitespace-nowrap">HSN / SAC</th>
+                  <th className="py-2 px-1.5 w-[7%] text-center whitespace-nowrap">QTY</th>
+                  <th className="py-2 px-2 w-[10%] text-right whitespace-nowrap">RATE (Rs.)</th>
+                  <th className="py-2 px-2 w-[10%] text-right whitespace-nowrap">TOTAL (Rs.)</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-[11.5px] sm:text-xs text-slate-800">
-                {(invoice.items || []).map((item, i) => (
-                  <tr key={i} className="hover:bg-slate-50/40">
-                    <td className="py-2.5 px-2 text-center font-medium text-slate-900">{i + 1}</td>
-                    <td className="py-2.5 px-2 text-left font-medium text-slate-800 whitespace-nowrap">
-                      {item.month || item.period || '2026-27'}
-                    </td>
-                    <td className="py-2.5 px-2 text-left font-medium text-slate-900 leading-snug">
-                      {item.description}
-                      {item.hsn && item.hsn !== '998231' && (
-                        <span className="text-[9.5px] text-slate-400 font-mono ml-2">(HSN: {item.hsn})</span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-2 text-center font-medium text-slate-800 whitespace-nowrap">
-                      {invoice.showQuantity === false 
-                        ? (item.month ? '1M' : '1') 
-                        : (item.quantity !== undefined ? item.quantity : 1)}
-                    </td>
-                    <td className="py-2.5 px-2 text-right font-mono font-medium text-slate-800 whitespace-nowrap">
-                      {(item.rate || 0).toLocaleString()}
-                    </td>
-                    <td className="py-2.5 px-2 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
-                      {((item.rate || 0) * (invoice.showQuantity !== false ? (item.quantity !== undefined ? item.quantity : 1) : 1)).toLocaleString()}
-                    </td>
-                  </tr>
-                ))}
+              <tbody className="divide-y divide-slate-100 text-[11px] sm:text-[11.5px] text-slate-800">
+                {(invoice.items || []).map((item, i) => {
+                  const qty = invoice.showQuantity !== false ? (item.quantity !== undefined ? item.quantity : 1) : 1;
+                  const itemTotal = (item.rate || 0) * qty;
+                  return (
+                    <tr key={i} className="hover:bg-slate-50/40">
+                      <td className="py-2 px-1.5 text-center font-medium text-slate-900">{i + 1}</td>
+                      <td className="py-2 px-2 text-left font-medium text-slate-800 whitespace-nowrap">
+                        {item.period || '2026-27'}
+                      </td>
+                      <td className="py-2 px-2 text-left font-medium text-slate-800 whitespace-nowrap">
+                        {item.month || '-'}
+                      </td>
+                      <td className="py-2 px-2 text-left font-medium text-slate-900 leading-snug break-words">
+                        {item.description}
+                      </td>
+                      <td className="py-2 px-2 text-center font-mono text-[10.5px] text-slate-600 whitespace-nowrap">
+                        {item.hsn || '998231'}
+                      </td>
+                      <td className="py-2 px-1.5 text-center font-medium text-slate-800 whitespace-nowrap">
+                        {qty}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono font-medium text-slate-800 whitespace-nowrap">
+                        {(item.rate || 0).toLocaleString('en-IN')}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
+                        {itemTotal.toLocaleString('en-IN')}
+                      </td>
+                    </tr>
+                  );
+                })}
                 {previousDues.map((prevInv) => {
                   const outstanding = getOutstandingBalance 
                     ? getOutstandingBalance(prevInv) 
                     : Math.max(0, (prevInv.balanceDue !== undefined ? prevInv.balanceDue : (prevInv.totalAmount || 0) - (prevInv.amountPaid || 0)));
                   if (outstanding <= 0) return null;
+                  const cleanPrevNo = (prevInv.invoiceNo || '').replace(/\/+/g, '/').replace(/^\//, 'INV/');
                   return (
                     <tr key={`prev-${prevInv.id}`} className="bg-rose-50/40 border-t border-rose-200">
-                      <td className="py-2 px-2 text-center font-bold text-rose-600">P</td>
-                      <td className="py-2 px-2 text-left font-medium text-rose-700 whitespace-nowrap">
+                      <td className="py-1.5 px-1.5 text-center font-bold text-rose-600">P</td>
+                      <td className="py-1.5 px-2 text-left font-medium text-rose-700 whitespace-nowrap">
                         {formatDate(prevInv.date)}
                       </td>
-                      <td className="py-2 px-2 text-left font-medium text-rose-800 leading-snug">
-                        Previous Unpaid Dues &bull; Inv #{prevInv.invoiceNo}
+                      <td className="py-1.5 px-2 text-left font-medium text-rose-700 whitespace-nowrap">-</td>
+                      <td className="py-1.5 px-2 text-left font-medium text-rose-800 leading-snug break-words">
+                        Previous Unpaid Dues &bull; Inv #{cleanPrevNo}
                       </td>
-                      <td className="py-2 px-2 text-center font-medium text-rose-700 whitespace-nowrap">1</td>
-                      <td className="py-2 px-2 text-right font-mono font-medium text-rose-700 whitespace-nowrap">
-                        ₹{outstanding.toLocaleString()}
+                      <td className="py-1.5 px-2 text-center font-mono text-[10px] text-rose-600 whitespace-nowrap">-</td>
+                      <td className="py-1.5 px-1.5 text-center font-medium text-rose-700 whitespace-nowrap">1</td>
+                      <td className="py-1.5 px-2 text-right font-mono font-medium text-rose-700 whitespace-nowrap">
+                        Rs. {outstanding.toLocaleString('en-IN')}
                       </td>
-                      <td className="py-2 px-2 text-right font-mono font-bold text-rose-700 whitespace-nowrap">
-                        ₹{outstanding.toLocaleString()}
+                      <td className="py-1.5 px-2 text-right font-mono font-bold text-rose-700 whitespace-nowrap">
+                        Rs. {outstanding.toLocaleString('en-IN')}
                       </td>
                     </tr>
                   );
@@ -349,34 +405,40 @@ const InvoiceA4Sheet = React.forwardRef<HTMLDivElement, InvoiceA4SheetProps>(
             </table>
           </div>
 
-          {/* 4. Bank Information & Scan to Pay QR (Left) & Totals + Authorized Signatory (Right) */}
+          {/* 4. Bank Information & Conditional UPI QR (Left) & Totals + Authorized Signatory (Right) */}
           <div className="mt-4 sm:mt-5 flex justify-between items-start gap-4">
-            {/* Left: QR + Bank Details */}
-            <div className="flex items-start gap-3.5">
-              {settings?.upiId && (
-                <div className="flex flex-col items-center shrink-0">
-                  <div className="p-1 bg-white border border-slate-200 rounded shadow-2xs">
-                    <QRCodeSVG 
-                      value={`upi://pay?pa=${settings.upiId}&pn=${encodeURIComponent(settings.firmName || 'Firm')}&am=${grandTotal}&cu=INR&tn=Invoice ${invoice.invoiceNo}`} 
-                      size={90} 
-                    />
-                  </div>
-                  <span className="text-[9px] font-black uppercase tracking-wider text-slate-800 text-center mt-1.5 leading-tight">
-                    SCAN TO PAY
-                  </span>
-                </div>
-              )}
-
+            {/* Left: Bank Details with UPI QR stacked directly below */}
+            <div className="flex flex-col space-y-3 shrink-0">
               {/* Bank Details */}
-              <div className="text-[11px] sm:text-[11.5px] space-y-1 text-slate-700 min-w-[190px]">
+              <div className="text-[11px] sm:text-[11.5px] space-y-1 text-slate-700 min-w-[200px]">
                 <h4 className="font-black uppercase tracking-wider text-slate-900 text-xs sm:text-sm mb-1 border-b border-slate-200 pb-0.5">
                   BANK DETAILS
                 </h4>
-                <p className="font-bold">A/C NAME: <span className="font-bold text-slate-900 uppercase">{settings?.accountName || settings?.firmName || 'PRAKHAR GUPTA'}</span></p>
+                <p className="font-bold">A/C NAME: <span className="font-bold text-slate-900 uppercase">{settings?.accountName || settings?.firmName || 'NARENDRA KUMAR SRIVASTAVA'}</span></p>
                 <p className="font-bold">BANK: <span className="font-bold text-slate-900 uppercase">{settings?.bankName || 'KOTAK MAHINDRA BANK'}</span></p>
                 <p className="font-bold">A/C NO: <span className="font-mono font-bold text-slate-900">{settings?.accountNo || '0346884449'}</span></p>
                 <p className="font-bold">IFSC: <span className="font-mono font-bold text-slate-900">{settings?.ifsc || 'KKBK0005077'}</span></p>
               </div>
+
+              {/* Conditional UPI QR Code directly below Bank Details */}
+              {hasUpi && (
+                <div className="flex items-center gap-3 pt-1">
+                  <div className="p-1 bg-white border border-slate-200 rounded shadow-2xs shrink-0">
+                    <QRCodeSVG 
+                      value={`upi://pay?pa=${upiIdVal}&pn=${encodeURIComponent(settings?.firmName || 'Firm')}&am=${grandTotal}&cu=INR&tn=Invoice ${displayInvoiceNo}`} 
+                      size={80} 
+                    />
+                  </div>
+                  <div className="text-left">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-900 block leading-tight">
+                      SCAN TO PAY
+                    </span>
+                    <span className="text-[9.5px] font-mono font-bold text-slate-600 block mt-0.5">
+                      UPI ID: <span className="text-slate-900">{upiIdVal}</span>
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Right: Sub Total, Grand Total & Authorized Signatory directly below */}
@@ -384,12 +446,12 @@ const InvoiceA4Sheet = React.forwardRef<HTMLDivElement, InvoiceA4SheetProps>(
               <div className="space-y-1">
                 <div className="flex justify-between items-center text-xs font-bold text-slate-600 uppercase py-1 border-t border-slate-200">
                   <span>SUB TOTAL</span>
-                  <span className="font-mono font-bold text-slate-900 text-xs sm:text-sm">₹{subTotal.toLocaleString()}</span>
+                  <span className="font-mono font-bold text-slate-900 text-xs sm:text-sm">Rs. {subTotal.toLocaleString('en-IN')}</span>
                 </div>
                 {shouldAddTax && (
                   <div className="flex justify-between items-center text-[11.5px] font-bold text-slate-600 uppercase py-0.5">
                     <span>GST</span>
-                    <span className="font-mono font-bold text-slate-900 text-xs sm:text-sm">₹{taxAmount.toLocaleString()}</span>
+                    <span className="font-mono font-bold text-slate-900 text-xs sm:text-sm">Rs. {taxAmount.toLocaleString('en-IN')}</span>
                   </div>
                 )}
                 {isRcmApplicable && (
@@ -403,7 +465,7 @@ const InvoiceA4Sheet = React.forwardRef<HTMLDivElement, InvoiceA4SheetProps>(
                 {totalPreviousDues > 0 && (
                   <div className="flex justify-between items-center text-[11.5px] font-bold text-rose-600 uppercase py-0.5">
                     <span>PREVIOUS DUES</span>
-                    <span className="font-mono font-bold text-rose-700 text-xs sm:text-sm">₹{totalPreviousDues.toLocaleString()}</span>
+                    <span className="font-mono font-bold text-rose-700 text-xs sm:text-sm">Rs. {totalPreviousDues.toLocaleString('en-IN')}</span>
                   </div>
                 )}
                 <div className="flex justify-between items-center py-2 border-t-2 border-b-2 border-slate-900 my-1">
@@ -411,7 +473,7 @@ const InvoiceA4Sheet = React.forwardRef<HTMLDivElement, InvoiceA4SheetProps>(
                     GRAND TOTAL
                   </span>
                   <span className="text-xl sm:text-2xl font-black font-mono text-slate-900">
-                    ₹{grandTotal.toLocaleString()}
+                    Rs. {grandTotal.toLocaleString('en-IN')}
                   </span>
                 </div>
                 {((invoice.amountPaid || 0) > 0 || (invoice.discount || 0) > 0 || invoice.status === 'Paid' || invoice.status === 'Partial') && (
@@ -419,13 +481,13 @@ const InvoiceA4Sheet = React.forwardRef<HTMLDivElement, InvoiceA4SheetProps>(
                     {(invoice.amountPaid || 0) > 0 && (
                       <div className="flex justify-between items-center text-[11px] font-bold text-emerald-700 uppercase">
                         <span>AMOUNT RECEIVED</span>
-                        <span className="font-mono font-bold text-emerald-700 text-xs">₹{(invoice.amountPaid || 0).toLocaleString()}</span>
+                        <span className="font-mono font-bold text-emerald-700 text-xs">Rs. {(invoice.amountPaid || 0).toLocaleString('en-IN')}</span>
                       </div>
                     )}
                     {(invoice.discount || 0) > 0 && (
                       <div className="flex justify-between items-center text-[11px] font-bold text-amber-700 uppercase">
                         <span>DISCOUNT / WAIVER</span>
-                        <span className="font-mono font-bold text-amber-700 text-xs">₹{(invoice.discount || 0).toLocaleString()}</span>
+                        <span className="font-mono font-bold text-amber-700 text-xs">Rs. {(invoice.discount || 0).toLocaleString('en-IN')}</span>
                       </div>
                     )}
                     <div className="flex justify-between items-center py-1 border-t border-b border-slate-400">
@@ -433,7 +495,7 @@ const InvoiceA4Sheet = React.forwardRef<HTMLDivElement, InvoiceA4SheetProps>(
                         BALANCE DUE
                       </span>
                       <span className={`text-xs font-black font-mono ${(invoice.balanceDue || 0) > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
-                        ₹{(invoice.balanceDue || 0).toLocaleString()}
+                        Rs. {(invoice.balanceDue || 0).toLocaleString('en-IN')}
                         {(invoice.balanceDue || 0) <= 0 && <span className="ml-1 text-[9px] font-bold uppercase">(PAID)</span>}
                       </span>
                     </div>
@@ -442,51 +504,70 @@ const InvoiceA4Sheet = React.forwardRef<HTMLDivElement, InvoiceA4SheetProps>(
               </div>
 
               {/* Authorized Signatory */}
-              <div className="pt-2 text-center flex flex-col items-center justify-end min-w-[150px] ml-auto">
-                {settings?.firmSignature ? (
-                  <img src={settings.firmSignature} alt="Authorized Signatory" className="h-10 sm:h-12 object-contain mb-1" />
+              <div className="pt-2 text-center flex flex-col items-center justify-end min-w-[160px] ml-auto">
+                {hasSignature ? (
+                  <img src={settings?.firmSignature} alt="Authorized Signatory" className="h-10 sm:h-12 object-contain mb-1" />
                 ) : (
-                  <div className="font-serif italic text-2xl sm:text-3xl text-slate-800 tracking-wide font-bold mb-1 select-none" style={{ fontFamily: 'Georgia, "Brush Script MT", cursive' }}>
-                    {settings?.accountName || (settings?.firmName ? (settings.firmName.split(' ')[0] + ' ' + (settings.firmName.split(' ')[1] || '')) : 'Prakhar Gupta')}
-                  </div>
+                  <div className="h-[45px] w-full" aria-hidden="true" />
                 )}
-                <p className="text-[10px] sm:text-[10.5px] font-black uppercase text-slate-900 tracking-wider">
+                <p className="text-[10px] sm:text-[10.5px] font-black uppercase text-slate-900 tracking-wider border-t border-slate-300 pt-1 w-full text-center">
                   AUTHORIZED SIGNATORY
                 </p>
-                <p className="text-[9px] sm:text-[9.5px] font-bold uppercase text-slate-600">
-                  {settings?.firmName || 'ADVOCATE PRAKHAR GUPTA'}
+                <p className="text-[9px] sm:text-[9.5px] font-bold uppercase text-slate-600 mt-0.5">
+                  {settings?.firmName || 'NARENDRA KUMAR SRIVASTAVA'}
                 </p>
               </div>
             </div>
           </div>
 
-          {/* 5. Terms & Conditions (Left) & WhatsApp US (Right) */}
+          {/* 5. Terms & Conditions (Left ~75%) & WhatsApp US (Right ~25%) */}
           <div className="mt-auto pt-4 sm:pt-5 border-t border-slate-200 no-break w-full">
-            <div className="flex justify-between items-start gap-4 sm:gap-6">
-              {/* Left: Terms & Conditions */}
-              <div className="flex-1 text-[8.5px] sm:text-[9px] leading-relaxed text-slate-600 uppercase space-y-1">
-                <h5 className="font-black text-[9.5px] sm:text-[10px] text-slate-900 tracking-wider mb-1">TERMS & CONDITIONS:</h5>
-                <p>1. SCOPE OF WORK: THIS INVOICE IS RAISED STRICTLY FOR THE COMPLIANCE SERVICES LISTED ABOVE. ANY ADDITIONAL ASSIGNMENTS, HANDLING OF DEPARTMENT SCRUTINY NOTICES, OR FILING APPEALS BEFORE APPELLATE AUTHORITIES WILL BE BILLED SEPARATELY.</p>
-                <p>2. PAYMENT TIMELINE: PAYMENT IS DUE ON OR BEFORE THE SPECIFIED DUE DATE. DELAYED PAYMENTS WILL ATTRACT AN INTEREST PENALTY OF 18% P.A. CALCULATED FROM THE DUE DATE UNTIL FULL REALIZATION.</p>
-                <p>3. DATA ACCURACY & LIABILITY: THE CLIENT BEARS SOLE RESPONSIBILITY FOR PROVIDING COMPLETE, ACCURATE, AND TIMELY FINANCIAL INPUTS/BOOKS OF ACCOUNTS. THE ADVOCATE SHALL NOT BE HELD LIABLE FOR ANY INTEREST, DEPARTMENTAL PENALTIES, OR LATE FEES ARISING OUT OF DELAYED OR INACCURATE DATA TRANSMISSION BY THE CLIENT.</p>
-                <p>4. OUT-OF-POCKET EXPENSES: GOVERNMENT PORTAL FEES, LATE FEE PAYMENTS MADE ON BEHALF OF THE CLIENT, PRINTING, DOCUMENTATION, AND ACTUAL TRAVEL EXPENDITURES ARE NOT INCLUDED IN THIS FEE AND WILL BE REIMBURSED AT ACTUALS.</p>
-                <p>5. JURISDICTION: ALL LEGAL DISPUTES ARISING OUT OF THIS TRANSACTION ARE SUBJECT TO THE EXCLUSIVE JURISDICTION OF THE COURTS AT PRAYAGRAJ.</p>
+            <div className="flex justify-between items-start gap-4">
+              {/* Left Column (~75% width): Terms & Conditions */}
+              <div className="w-[75%] text-[8px] sm:text-[8.5px] leading-relaxed text-slate-600 space-y-1 pr-3">
+                <h5 className="font-black text-[9px] sm:text-[9.5px] text-slate-900 tracking-wider mb-0.5 uppercase">TERMS & CONDITIONS:</h5>
+                {termsText ? (
+                  <div className="space-y-0.5">
+                    {termsText.split('\n').map((line, idx) => {
+                      const trimmedLine = line.trim();
+                      if (!trimmedLine) return null;
+                      return (
+                        <p key={idx} className="leading-snug">
+                          {trimmedLine}
+                        </p>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="space-y-1 uppercase">
+                    <p>1. SCOPE OF WORK: THIS INVOICE IS RAISED STRICTLY FOR THE COMPLIANCE SERVICES LISTED ABOVE. ANY ADDITIONAL ASSIGNMENTS, HANDLING OF DEPARTMENT SCRUTINY NOTICES, OR FILING APPEALS BEFORE APPELLATE AUTHORITIES WILL BE BILLED SEPARATELY.</p>
+                    <p>2. PAYMENT TIMELINE: PAYMENT IS DUE ON OR BEFORE THE SPECIFIED DUE DATE. DELAYED PAYMENTS WILL ATTRACT AN INTEREST PENALTY OF 18% P.A. CALCULATED FROM THE DUE DATE UNTIL FULL REALIZATION.</p>
+                    <p>3. DATA ACCURACY & LIABILITY: THE CLIENT BEARS SOLE RESPONSIBILITY FOR PROVIDING COMPLETE, ACCURATE, AND TIMELY FINANCIAL INPUTS/BOOKS OF ACCOUNTS. THE ADVOCATE SHALL NOT BE HELD LIABLE FOR ANY INTEREST, DEPARTMENTAL PENALTIES, OR LATE FEES ARISING OUT OF DELAYED OR INACCURATE DATA TRANSMISSION BY THE CLIENT.</p>
+                    <p>4. OUT-OF-POCKET EXPENSES: GOVERNMENT PORTAL FEES, LATE FEE PAYMENTS MADE ON BEHALF OF THE CLIENT, PRINTING, DOCUMENTATION, AND ACTUAL TRAVEL EXPENDITURES ARE NOT INCLUDED IN THIS FEE AND WILL BE REIMBURSED AT ACTUALS.</p>
+                    <p>5. JURISDICTION: ALL LEGAL DISPUTES ARISING OUT OF THIS TRANSACTION ARE SUBJECT TO THE EXCLUSIVE JURISDICTION OF THE COURTS AT PRAYAGRAJ.</p>
+                  </div>
+                )}
               </div>
 
-              {/* Right: Enlarged WhatsApp US QR Code */}
-              {settings?.whatsappNumber && (
-                <div className="flex flex-col items-center shrink-0 self-start sm:self-center">
+              {/* Right Column (~25% width, right-aligned): Clean WhatsApp Us Box */}
+              <div className="w-[25%] flex flex-col items-end shrink-0 pl-2">
+                <div className="flex flex-col items-center bg-slate-50/80 p-2 rounded-lg border border-slate-200/80">
                   <div className="p-1 bg-white border border-slate-200 rounded shadow-2xs">
-                    <QRCodeSVG 
-                      value={`https://wa.me/${settings.whatsappNumber.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Hello, regarding invoice ${invoice.invoiceNo}`)}`} 
-                      size={90} 
-                    />
+                    <QRCodeSVG value={waLink} size={76} />
                   </div>
-                  <span className="text-[9px] font-black uppercase tracking-wider text-slate-900 text-center mt-1.5 leading-tight">
-                    WHATSAPP US
+                  <div className="flex items-center justify-center gap-1 mt-1.5">
+                    <svg className="w-3.5 h-3.5 text-emerald-600 fill-current shrink-0" viewBox="0 0 24 24">
+                      <path d="M12.031 6.172c-3.181 0-5.767 2.586-5.768 5.766-.001 1.298.38 2.27 1.019 3.287l-.582 2.128 2.182-.573c.978.58 1.911.928 3.145.929 3.178 0 5.767-2.587 5.768-5.766.001-3.187-2.575-5.77-5.764-5.771zm3.392 8.244c-.144.405-.837.774-1.17.824-.299.045-.677.063-1.092-.069-.252-.08-.575-.187-.988-.365-1.739-.751-2.874-2.502-2.961-2.617-.087-.116-.708-.94-.708-1.793s.448-1.273.607-1.446c.159-.173.346-.217.462-.217l.332.007c.106.005.249-.04.39.298.144.347.491 1.2.534 1.287.043.087.072.188.014.304-.058.116-.087.188-.173.289l-.26.304c-.087.086-.177.18-.076.354.101.174.449.741.964 1.2.662.591 1.221.774 1.394.86.174.086.275.072.376-.044.101-.116.433-.506.549-.68.116-.173.231-.145.39-.086s1.011.477 1.184.564.289.13.332.202c.045.072.045.419-.099.824z" />
+                    </svg>
+                    <span className="text-[9px] font-black uppercase tracking-wider text-slate-900 whitespace-nowrap">
+                      WHATSAPP US
+                    </span>
+                  </div>
+                  <span className="text-[8.5px] font-mono font-bold text-slate-700 mt-0.5 whitespace-nowrap">
+                    +91 {cleanWaPhone}
                   </span>
                 </div>
-              )}
+              </div>
             </div>
           </div>
 

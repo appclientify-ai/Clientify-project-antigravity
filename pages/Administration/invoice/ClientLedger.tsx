@@ -847,8 +847,8 @@ const ClientLedger: React.FC<ClientLedgerProps> = ({ onBack, onViewChange }) => 
               </div>
             ) : (
               <div className="absolute inset-0 flex items-center justify-center opacity-[0.035] pointer-events-none z-0 overflow-hidden select-none">
-                <span className="text-5xl sm:text-6xl font-black uppercase tracking-widest text-slate-900 -rotate-30 whitespace-nowrap">
-                  {settings?.firmName || 'ADVOCATE PRAKHAR GUPTA'}
+                <span className="text-4xl sm:text-5xl font-black uppercase tracking-widest text-slate-900 -rotate-30 whitespace-nowrap">
+                  {settings?.firmName || 'NARENDRA KUMAR SRIVASTAVA'}
                 </span>
               </div>
             )}
@@ -859,11 +859,19 @@ const ClientLedger: React.FC<ClientLedgerProps> = ({ onBack, onViewChange }) => 
               {/* 1. Header: Firm Details on Left, Large STATEMENT on Right */}
               <div className="flex justify-between items-start gap-4">
                 <div className="flex flex-col justify-center max-w-[65%]">
-                  <h1 className="text-3xl sm:text-[32px] font-black uppercase tracking-tight text-slate-900 leading-tight">
-                    {settings?.firmName || 'ADVOCATE PRAKHAR GUPTA'}
+                  <h1 
+                    style={{ whiteSpace: 'nowrap' }}
+                    className="text-2xl sm:text-[26px] font-black uppercase tracking-tight text-slate-900 leading-tight whitespace-nowrap"
+                  >
+                    {settings?.firmName || 'NARENDRA KUMAR SRIVASTAVA'}
                   </h1>
+                  {settings?.designation && settings.designation.trim() !== '' && (
+                    <p className="text-xs sm:text-[13px] font-bold text-slate-800 uppercase tracking-wider mt-0.5 whitespace-nowrap">
+                      {settings.designation.trim()}
+                    </p>
+                  )}
                   {settings?.firmServices && (
-                    <p className="text-xs sm:text-[13px] font-bold text-indigo-700 uppercase tracking-wider mt-1">
+                    <p className="text-xs sm:text-[12.5px] font-bold text-indigo-700 uppercase tracking-wider mt-0.5">
                       {settings.firmServices}
                     </p>
                   )}
@@ -1079,7 +1087,7 @@ const ClientLedger: React.FC<ClientLedgerProps> = ({ onBack, onViewChange }) => 
                     <h4 className="font-black uppercase tracking-wider text-slate-900 text-xs sm:text-sm mb-1 border-b border-slate-200 pb-0.5">
                       REMITTANCE & BANK DETAILS
                     </h4>
-                    <p className="font-bold">A/C NAME: <span className="font-black text-slate-900 uppercase">{settings?.accountName || settings?.firmName || 'PRAKHAR GUPTA'}</span></p>
+                    <p className="font-bold">A/C NAME: <span className="font-black text-slate-900 uppercase">{settings?.accountName || settings?.firmName || 'NARENDRA KUMAR SRIVASTAVA'}</span></p>
                     <p className="font-bold">BANK: <span className="font-black text-slate-900 uppercase">{settings?.bankName || 'KOTAK MAHINDRA BANK'}</span></p>
                     <p className="font-bold">A/C NO: <span className="font-mono font-black text-slate-900">{settings?.accountNo || '0346884449'}</span></p>
                     <p className="font-bold">IFSC: <span className="font-mono font-black text-slate-900">{settings?.ifsc || 'KKBK0005077'}</span></p>
@@ -1112,15 +1120,13 @@ const ClientLedger: React.FC<ClientLedgerProps> = ({ onBack, onViewChange }) => 
                     {settings?.firmSignature ? (
                       <img src={settings.firmSignature} alt="Authorized Signatory" className="h-10 sm:h-12 object-contain mb-1" />
                     ) : (
-                      <div className="font-serif italic text-2xl sm:text-3xl text-slate-800 tracking-wide font-bold mb-1 select-none" style={{ fontFamily: 'Georgia, "Brush Script MT", cursive' }}>
-                        {settings?.accountName || (settings?.firmName ? (settings.firmName.split(' ')[0] + ' ' + (settings.firmName.split(' ')[1] || '')) : 'Prakhar Gupta')}
-                      </div>
+                      <div className="h-[45px] w-full" aria-hidden="true" />
                     )}
-                    <p className="text-[10px] sm:text-[10.5px] font-black uppercase text-slate-900 tracking-wider">
+                    <p className="text-[10px] sm:text-[10.5px] font-black uppercase text-slate-900 tracking-wider border-t border-slate-300 pt-1 w-full text-center">
                       AUTHORIZED SIGNATORY
                     </p>
-                    <p className="text-[9px] sm:text-[9.5px] font-bold uppercase text-slate-600">
-                      {settings?.firmName || 'ADVOCATE PRAKHAR GUPTA'}
+                    <p className="text-[9px] sm:text-[9.5px] font-bold uppercase text-slate-600 mt-0.5">
+                      {settings?.firmName || 'NARENDRA KUMAR SRIVASTAVA'}
                     </p>
                   </div>
                 </div>

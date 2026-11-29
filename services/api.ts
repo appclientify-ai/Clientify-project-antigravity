@@ -1054,7 +1054,8 @@ class ApiService {
     const invs = await this.getInvoices();
     const sets = await this.getInvoiceSettings();
     const fy = getFinancialYear();
-    const prefix = sets.invoicePrefix || 'INV';
+    const rawPrefix = sets.invoicePrefix || 'INV';
+    const prefix = rawPrefix.replace(/^\/+|\/+$/g, '') || 'INV';
     
     // Filter invoices by the same financial year to find the next number
     const sameFyInvs = invs.filter(inv => inv.invoiceNo.includes(`${prefix}/${fy}/`));
@@ -1317,7 +1318,7 @@ class ApiService {
     return {
       firmName: 'Your Firm',
       firmAddress: '', firmMobile: '', firmEmail: '', firmGstin: '',
-      invoicePrefix: 'INV/', bankName: '', accountNo: '', ifsc: '',
+      invoicePrefix: 'INV', bankName: '', accountNo: '', ifsc: '',
       upiId: '', terms: '', isGstEnabled: true
     };
   }

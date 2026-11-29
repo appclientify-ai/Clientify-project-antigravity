@@ -150,6 +150,15 @@ const InvoiceSetting: React.FC<{ onBack: () => void }> = ({ onBack }) => {
               />
             </div>
             <div className="md:col-span-2">
+              <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider mb-1.5 block">Designation / Subtitle (Line 2 below Name)</label>
+              <input 
+                className="w-full bg-slate-50/90 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 rounded-xl px-3 py-2 text-xs font-semibold uppercase text-slate-900 dark:text-white outline-none focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all" 
+                placeholder="e.g. (ADVOCATE)"
+                value={settings.designation || ''} 
+                onChange={e => setSettings({...settings, designation: e.target.value})} 
+              />
+            </div>
+            <div className="md:col-span-2">
               <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider mb-1.5 block">Service Provided (Description)</label>
               <input 
                 className="w-full bg-slate-50/90 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 rounded-xl px-3 py-2 text-xs font-semibold text-slate-900 dark:text-white outline-none focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all" 
@@ -385,6 +394,7 @@ const InvoiceSetting: React.FC<{ onBack: () => void }> = ({ onBack }) => {
               <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider mb-1.5 block">Terms & Conditions</label>
               <textarea 
                 className="w-full bg-slate-50/90 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 rounded-xl px-3 py-2 text-xs font-normal text-slate-900 dark:text-white outline-none focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all min-h-[90px]"
+                placeholder="Enter custom terms & conditions (one per line). If left blank, standard compliance terms will be used."
                 value={settings.terms || ''} 
                 onChange={e => setSettings({...settings, terms: e.target.value})} 
               />
