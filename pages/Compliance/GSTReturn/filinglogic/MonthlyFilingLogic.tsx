@@ -38,11 +38,11 @@ export const FY_QUARTERS = [
 ];
 
 const getDynamicYears = () => {
-  const startYear = 2023;
+  const startYear = 2017; // GST launched in India July 2017 (FY 2017-18)
   const now = new Date();
   const currentYear = now.getFullYear();
   const currentMonth = now.getMonth();
-  const latestStartYear = currentMonth >= 3 ? currentYear : currentYear - 1;
+  const latestStartYear = currentMonth >= 3 ? currentYear + 1 : currentYear;
   const list = [];
   for (let y = startYear; y <= latestStartYear; y++) {
     list.push(`${y}-${(y + 1).toString().slice(-2)}`);
@@ -67,13 +67,31 @@ export const parseDateString = (dateStr?: string): Date | null => {
     return isNaN(d.getTime()) ? null : d;
   }
 
-  // Format YYYY-MM-DD
-  const yyyymmddMatch = str.match(/^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})$/);
+  // Format YYYY-MM-DD or YYYY/MM/DD
+  const yyyymmddMatch = str.match(/^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})/);
   if (yyyymmddMatch) {
     const year = parseInt(yyyymmddMatch[1], 10);
     const month = parseInt(yyyymmddMatch[2], 10) - 1;
     const day = parseInt(yyyymmddMatch[3], 10);
     const d = new Date(year, month, day);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  // Format YYYY-MM or YYYY/MM (e.g. "2019-05")
+  const yyyymmMatch = str.match(/^(\d{4})[/.-](\d{1,2})$/);
+  if (yyyymmMatch) {
+    const year = parseInt(yyyymmMatch[1], 10);
+    const month = parseInt(yyyymmMatch[2], 10) - 1;
+    const d = new Date(year, month, 1);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  // Format MM/YYYY or MM-YYYY (e.g. "05/2019")
+  const mmyyyyMatch = str.match(/^(\d{1,2})[/.-](\d{4})$/);
+  if (mmyyyyMatch) {
+    const month = parseInt(mmyyyyMatch[1], 10) - 1;
+    const year = parseInt(mmyyyyMatch[2], 10);
+    const d = new Date(year, month, 1);
     return isNaN(d.getTime()) ? null : d;
   }
 
@@ -88,11 +106,33 @@ export const periodToDate = (fy: string, monthName: string) => {
   if (!fy) return new Date();
   const [startYearStr] = fy.split('-');
   let year = parseInt(startYearStr, 10);
-  const monthIdx = MONTHS.indexOf(monthName);
-  if (monthIdx >= 0 && monthIdx <= 2) {
-    year += 1;
+  if (isNaN(year)) year = new Date().getFullYear();
+
+  const mn = (monthName || '').trim().toLowerCase();
+
+  // If a quarter string is passed (e.g. "April-June (Q1)", "Q1", etc.)
+  if (mn.includes('q1') || (mn.includes('apr') && mn.includes('jun'))) {
+    return new Date(year, 5, 1); // June (end of Q1)
   }
-  return new Date(year, monthIdx >= 0 ? monthIdx : 0, 1);
+  if (mn.includes('q2') || (mn.includes('jul') && mn.includes('sep'))) {
+    return new Date(year, 8, 1); // September (end of Q2)
+  }
+  if (mn.includes('q3') || (mn.includes('oct') && mn.includes('dec'))) {
+    return new Date(year, 11, 1); // December (end of Q3)
+  }
+  if (mn.includes('q4') || (mn.includes('jan') && mn.includes('mar'))) {
+    return new Date(year + 1, 2, 1); // March (end of Q4)
+  }
+
+  const monthIdx = MONTHS.findIndex(m => m.toLowerCase() === mn);
+  if (monthIdx >= 0) {
+    if (monthIdx >= 0 && monthIdx <= 2) {
+      year += 1;
+    }
+    return new Date(year, monthIdx, 1);
+  }
+
+  return new Date(year, 3, 1); // fallback April
 };
 
 /**
@@ -109,21 +149,24 @@ export const isClientVisibleInPeriod = (client: Client, selectedYear: string, se
   const periodDate = periodToDate(selectedYear, selectedMonth);
   
   // 2. Check Registration Date - Only show from registration month onwards
-  if (client.gstProfile.regDate && client.gstProfile.regDate.trim() !== "") {
-    const parsedReg = parseDateString(client.gstProfile.regDate);
+  const regDateStr = client.gstProfile.regDate || (client as any).regDate;
+  if (regDateStr && typeof regDateStr === 'string' && regDateStr.trim() !== "") {
+    const parsedReg = parseDateString(regDateStr);
     if (parsedReg) {
       const regMonthStart = new Date(parsedReg.getFullYear(), parsedReg.getMonth(), 1);
       if (periodDate < regMonthStart) return false;
     }
   }
 
-  // 3. Check Cancellation / Suspension Date
+  // 3. Check Cancellation / Suspension Date - Hide from that cancellation month onwards
+  const cancelDateStr = client.gstProfile.cancelDate || (client as any).cancelDate;
   const status = client.gstProfile.gstStatus;
-  if (client.gstProfile.cancelDate && client.gstProfile.cancelDate.trim() !== "") {
-    const parsedCancel = parseDateString(client.gstProfile.cancelDate);
+  if (cancelDateStr && typeof cancelDateStr === 'string' && cancelDateStr.trim() !== "") {
+    const parsedCancel = parseDateString(cancelDateStr);
     if (parsedCancel) {
       const cancelMonthStart = new Date(parsedCancel.getFullYear(), parsedCancel.getMonth(), 1);
-      if (periodDate > cancelMonthStart) return false;
+      // When registration is cancelled, hide from that cancellation month onwards
+      if (periodDate >= cancelMonthStart) return false;
     }
   } else if (status === 'Closed' || status === 'Cancelled') {
     return false;
@@ -153,19 +196,22 @@ export const isClientVisibleInFY = (client: Client, fy: string): boolean => {
   const fyEnd = new Date(startYear + 1, 2, 31, 23, 59, 59); // March 31st
 
   // 2. Check Registration Date
-  if (client.gstProfile.regDate && client.gstProfile.regDate.trim() !== "") {
-    const parsedReg = parseDateString(client.gstProfile.regDate);
+  const regDateStr = client.gstProfile.regDate || (client as any).regDate;
+  if (regDateStr && typeof regDateStr === 'string' && regDateStr.trim() !== "") {
+    const parsedReg = parseDateString(regDateStr);
     if (parsedReg) {
       if (parsedReg > fyEnd) return false;
     }
   }
 
   // 3. Check Cancellation / Suspension Date
+  const cancelDateStr = client.gstProfile.cancelDate || (client as any).cancelDate;
   const status = client.gstProfile.gstStatus;
-  if (client.gstProfile.cancelDate && client.gstProfile.cancelDate.trim() !== "") {
-    const parsedCancel = parseDateString(client.gstProfile.cancelDate);
+  if (cancelDateStr && typeof cancelDateStr === 'string' && cancelDateStr.trim() !== "") {
+    const parsedCancel = parseDateString(cancelDateStr);
     if (parsedCancel) {
-      if (parsedCancel < fyStart) return false;
+      const cancelMonthStart = new Date(parsedCancel.getFullYear(), parsedCancel.getMonth(), 1);
+      if (cancelMonthStart <= fyStart) return false;
     }
   } else if (status === 'Closed' || status === 'Cancelled') {
     return false;
@@ -192,15 +238,24 @@ export const getClientSchemeForPeriod = (
     filingFreq: client.gstProfile?.filingFreq || 'Monthly'
   };
 
-  const history = client.gstProfile?.filingHistory;
+  const history = client.gstProfile?.filingHistory || client.filingHistory;
   if (!history || !Array.isArray(history) || history.length === 0) {
     return defaultScheme;
   }
 
   const periodDate = periodToDate(selectedYear, selectedMonth);
 
-  for (const entry of history) {
-    if (!entry.startDate || !entry.startDate.trim()) continue;
+  const sorted = [...history]
+    .filter(h => h.startDate && h.startDate.trim() !== '')
+    .sort((a, b) => {
+      const da = parseDateString(a.startDate)?.getTime() || 0;
+      const db = parseDateString(b.startDate)?.getTime() || 0;
+      return da - db;
+    });
+
+  if (sorted.length === 0) return defaultScheme;
+
+  for (const entry of sorted) {
     const start = parseDateString(entry.startDate);
     if (!start) continue;
 
@@ -219,6 +274,28 @@ export const getClientSchemeForPeriod = (
         filingFreq: entry.filingFreq
       };
     }
+  }
+
+  // If periodDate is earlier than the earliest history entry, return earliest entry's scheme
+  const earliest = sorted[0];
+  const earliestStart = parseDateString(earliest.startDate);
+  if (earliestStart) {
+    const earliestMonth = new Date(earliestStart.getFullYear(), earliestStart.getMonth(), 1);
+    if (periodDate < earliestMonth) {
+      return {
+        regType: earliest.regType,
+        filingFreq: earliest.filingFreq
+      };
+    }
+  }
+
+  // If periodDate is after the latest history entry, return latest entry's scheme
+  const latest = sorted[sorted.length - 1];
+  if (latest) {
+    return {
+      regType: latest.regType,
+      filingFreq: latest.filingFreq
+    };
   }
 
   return defaultScheme;

@@ -154,6 +154,7 @@ const GSTR9_9C: React.FC = () => {
     const list = allClients.filter(c => {
       const inWatchlist = (watchlist[selectedYear] || []).includes(c.id);
       if (!inWatchlist) return false;
+      if (!isClientVisibleInFY(c, selectedYear)) return false;
       
       return (c.legalName || '').toLowerCase().includes(s) || 
              (c.tradeName || '').toLowerCase().includes(s) || 
@@ -1136,6 +1137,7 @@ const GSTR9_9C: React.FC = () => {
                         {(() => {
                           const results = allClients
                             .filter(c => !((watchlist[selectedYear] || []).includes(c.id)))
+                            .filter(c => isClientVisibleInFY(c, selectedYear))
                             .filter(c => ((c.tradeName || c.legalName || '').toLowerCase().includes(addSearch.toLowerCase()) || (c.gstProfile?.gstin || '').toLowerCase().includes(addSearch.toLowerCase())))
                             .slice(0, 15);
 

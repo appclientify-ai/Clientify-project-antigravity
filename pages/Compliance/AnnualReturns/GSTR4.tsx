@@ -16,7 +16,7 @@ import { TableFilter } from '../../../components/TableFilter';
 import { SectorJurisdictionFilter, filterClientsBySectorJurisdiction } from '../../../components/SectorJurisdictionFilter';
 import { useGSTR4Logic } from './GSTR4logic';
 import { EditableRemark } from '../../../components/EditableRemark';
-import { YEARS, isClientVisibleInFY } from '../GSTReturn/filinglogic/MonthlyFilingLogic';
+import { YEARS, isClientVisibleInFY, hasClientSchemeInFY } from '../GSTReturn/filinglogic/MonthlyFilingLogic';
 import { toast } from 'sonner';
 import { ExportMenu } from '../../../components/ExportMenu';
 import { exportToCSV, printList, getSectorGroupLabel, getClientColorTheme } from '../../../exportUtils';
@@ -134,7 +134,7 @@ const GSTR4: React.FC = () => {
 
   const stats = useMemo(() => {
     let total = 0, filed = 0, pending = 0;
-    const baseClients = clients.filter(c => isClientVisibleInFY(c, selectedYear));
+    const baseClients = clients.filter(c => isClientVisibleInFY(c, selectedYear) && hasClientSchemeInFY(c, selectedYear, 'Composition'));
     total = baseClients.length;
     baseClients.forEach(c => {
       if (getStatus(c.id).filed) filed++;
@@ -160,6 +160,7 @@ const GSTR4: React.FC = () => {
   const filteredClients = useMemo(() => {
     let list = clients.filter(c => 
       isClientVisibleInFY(c, selectedYear) &&
+      hasClientSchemeInFY(c, selectedYear, 'Composition') &&
       ((c.legalName || '').toLowerCase().includes(search.toLowerCase()) || 
        (c.tradeName || '').toLowerCase().includes(search.toLowerCase()) || 
        (c.gstProfile?.gstin || '').toLowerCase().includes(search.toLowerCase()))

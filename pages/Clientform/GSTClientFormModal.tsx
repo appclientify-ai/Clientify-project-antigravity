@@ -677,7 +677,7 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
     const curFreq = formData.gstProfile?.filingFreq || 'Monthly';
     if (curType === type) return;
 
-    const newFreq: GstFilingFreq = type === 'Composition' ? 'Quarterly' : curFreq;
+    const newFreq: GstFilingFreq = type === 'Composition' ? 'Quarterly' : (curType === 'Composition' ? 'Monthly' : curFreq);
 
     const now = new Date();
     const currentYear = now.getFullYear();
