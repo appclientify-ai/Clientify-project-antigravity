@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { useModuleData } from '../../../hooks/useModuleData.ts';
 import { formatDate } from '../../../exportUtils';
-import { Client } from '../../../types';
+import { Client, GstReturnLookupResult } from '../../../types';
 import { api } from '../../../services/api.ts';
 import Loader from '../../../components/Loader';
 import GSTViewIcon from '../../../components/GSTViewIcon';
@@ -24,6 +24,7 @@ import { useGlobalDueDates } from '../../../hooks/useGlobalDueDates';
 import { formatISOToDDMMYYYY } from '../../../dateUtils';
 import { ViewControl } from '../../../components/ViewControl';
 import { CustomSelect } from '../../../components/CustomSelect';
+import { GSTReturnFetchButton, GSTReturnFetchModal } from '../../../components/GSTReturnFetchModal';
 
 const GSTR9_9C: React.FC = () => {
   const queryClient = useQueryClient();
@@ -66,6 +67,7 @@ const GSTR9_9C: React.FC = () => {
 
   // Actions Menu State & Refs
   const [activeActionsId, setActiveActionsId] = useState<string | null>(null);
+  const [returnFetchClient, setReturnFetchClient] = useState<Client | null>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const filterDropdownRef = useRef<HTMLDivElement>(null);
@@ -87,7 +89,7 @@ const GSTR9_9C: React.FC = () => {
   const [loginPortalType, setLoginPortalType] = useState<'gst' | 'eway' | 'gstat'>('gst');
 
   const { 
-    getStatus, toggleStatus, updateRemark, watchlist, addToWatchlist, 
+    getStatus, toggleStatus, setAnnualStatuses, updateRemark, watchlist, addToWatchlist, 
     removeFromWatchlist, is9CApplicable, update9CApplicability
   } = useGSTR9Logic(
     selectedYear,
@@ -96,6 +98,25 @@ const GSTR9_9C: React.FC = () => {
     pageData?.filingData,
     pageData?.dueDates
   );
+
+  const handleApplyPortalReturnStatus = useCallback(async (
+    result: GstReturnLookupResult
+  ): Promise<number> => {
+    if (!returnFetchClient) return 0;
+    const g9 = result.annual.GSTR9;
+    const g9c = result.annual.GSTR9C;
+    const applicable9c = is9CApplicable(returnFetchClient.id) || Boolean(g9c?.filed);
+    if (g9c?.filed && !is9CApplicable(returnFetchClient.id)) {
+      update9CApplicability(returnFetchClient.id, true);
+    }
+    await setAnnualStatuses(returnFetchClient.id, {
+      gstr9: Boolean(g9?.filed),
+      gstr9Date: g9?.dof,
+      ...(applicable9c ? { gstr9c: Boolean(g9c?.filed), gstr9cDate: g9c?.dof } : {}),
+    });
+    queryClient.invalidateQueries({ queryKey: ['gstr9_filing_page_data'] });
+    return applicable9c ? 2 : 1;
+  }, [returnFetchClient, is9CApplicable, update9CApplicability, setAnnualStatuses, queryClient]);
 
   const isClientsLoading = isPageLoading && !pageData;
 
@@ -536,7 +557,10 @@ const GSTR9_9C: React.FC = () => {
                   </div>
 
                   <div className="flex items-center justify-between pt-2 border-t border-slate-200/60">
-                    <GSTViewIcon client={client} onDataChange={handleRefreshClients} />
+                    <div className="flex items-center gap-1.5">
+                      <GSTReturnFetchButton client={client} onClick={setReturnFetchClient} />
+                      <GSTViewIcon client={client} onDataChange={handleRefreshClients} />
+                    </div>
                     <button onClick={(e) => openActionsMenu(e, client)} className="px-2.5 py-1 text-[10px] font-black uppercase bg-indigo-600 text-white rounded-lg shadow-xs hover:bg-slate-900 transition-colors cursor-pointer">
                       Actions
                     </button>
@@ -570,7 +594,7 @@ const GSTR9_9C: React.FC = () => {
                 <th className="px-3 py-2 w-[12%] min-w-[110px] whitespace-nowrap">User ID</th>
                 <th className="px-3 py-2 w-[12%] min-w-[110px] whitespace-nowrap">Password</th>
                 <th className="px-3 py-2 w-[15%] min-w-[150px]">Remark</th>
-                <th className="sticky top-0 right-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 border-b border-slate-200/90 dark:border-slate-700/90 text-right min-w-[115px] w-[115px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">Action</th>
+                <th className="sticky top-0 right-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 border-b border-slate-200/90 dark:border-slate-700/90 text-right min-w-[148px] w-[148px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
@@ -680,8 +704,9 @@ const GSTR9_9C: React.FC = () => {
                     <td className="px-3 py-1.5 truncate" title={st.remark || 'Add remark...'}>
                        <EditableRemark value={st.remark || ''} onSave={val => updateRemark(client.id, val)} />
                     </td>
-                    <td className="sticky right-0 bg-white/95 dark:bg-slate-900/95 group-hover:bg-indigo-50/40 dark:group-hover:bg-slate-850 backdrop-blur-md z-20 px-3 py-1.5 text-right min-w-[115px] w-[115px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">
+                    <td className="sticky right-0 bg-white/95 dark:bg-slate-900/95 group-hover:bg-indigo-50/40 dark:group-hover:bg-slate-850 backdrop-blur-md z-20 px-3 py-1.5 text-right min-w-[148px] w-[148px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">
                        <div className="flex items-center justify-end gap-1.5">
+                          <GSTReturnFetchButton client={client} onClick={setReturnFetchClient} />
                           <GSTViewIcon client={client} onDataChange={handleRefreshClients} />
                           <button onClick={(e) => openActionsMenu(e, client)} className="h-8 w-8 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-white dark:hover:bg-slate-700 flex items-center justify-center shadow-2xs transition-all cursor-pointer"><svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z" /></svg></button>
                        </div>
@@ -1303,6 +1328,17 @@ const GSTR9_9C: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* GST Portal Live Return Filing Fetch Modal */}
+      <GSTReturnFetchModal
+        isOpen={Boolean(returnFetchClient)}
+        onClose={() => setReturnFetchClient(null)}
+        client={returnFetchClient}
+        mode="gstr9"
+        selectedYear={selectedYear}
+        selectedPeriod="Annual"
+        onApplyUpdates={handleApplyPortalReturnStatus}
+      />
     </div>
   );
 };

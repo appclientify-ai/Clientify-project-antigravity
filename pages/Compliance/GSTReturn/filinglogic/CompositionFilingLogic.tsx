@@ -108,5 +108,30 @@ export const useCompositionFilingLogic = (
 
   const getDueDate = () => dueDates[periodKey] || '';
 
-  return { getStatus, toggleStatus, updateRemark, updateDueDate, getDueDate, isDataLoaded };
+  const applyBulkQuarterStatuses = useCallback(async (
+    updates: Array<{ periodKey: string; clientId: string; cmp08: 'Pending' | 'Challan' | 'Filed' }>
+  ) => {
+    if (!updates || updates.length === 0) return;
+
+    setAllData(prev => {
+      const next = { ...prev };
+      for (const { periodKey: pKey, clientId, cmp08 } of updates) {
+        const pData = { ...(next[pKey] || {}) };
+        const cData = { ...(pData[clientId] || { cmp08: 'Pending' }), cmp08 };
+        pData[clientId] = cData;
+        next[pKey] = pData;
+      }
+      return next;
+    });
+
+    const dbUpdates: Record<string, any> = {};
+    for (const { periodKey: pKey, clientId, cmp08 } of updates) {
+      dbUpdates[`data.${pKey}.${clientId}.cmp08`] = cmp08;
+    }
+    if (Object.keys(dbUpdates).length > 0) {
+      await api.patchAppData(STORAGE_KEY, dbUpdates);
+    }
+  }, []);
+
+  return { getStatus, toggleStatus, applyBulkQuarterStatuses, updateRemark, updateDueDate, getDueDate, isDataLoaded };
 };

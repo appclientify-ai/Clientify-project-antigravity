@@ -351,3 +351,68 @@ export interface PortalCredentialRecord {
   updatedAt?: number;
 }
 
+export interface GstLookupMappedData {
+  gstin: string;
+  pan: string;
+  legalName: string;
+  tradeName: string;
+  constitution: ConstitutionType;
+  rawConstitution?: string;
+  gstStatus: GstStatus;
+  rawStatus?: string;
+  regType: GstRegType;
+  rawTaxpayerType?: string;
+  filingFreq?: GstFilingFreq;
+  regDate: string;
+  cancelDate: string;
+  address: string;
+  sector: string;
+  range: string;
+  rawStateJurisdiction?: string;
+  rawCentreJurisdiction?: string;
+  jurisdictionType: JurisdictionType;
+  einvoiceStatus?: string;
+  nba?: string[];
+}
+
+export interface GstReturnEntry {
+  rtntype: string;
+  period: string;
+  periodType: 'month' | 'quarter' | 'annual';
+  fy: string;
+  status: string;
+  isFiled: boolean;
+  dof?: string;
+  arn?: string;
+  mof?: string;
+}
+
+export interface GstReturnPeriodStatus {
+  filed: boolean;
+  dof?: string;
+  arn?: string;
+  status: string;
+}
+
+export interface GstReturnLookupResult {
+  gstin: string;
+  fy: string;
+  portalFy: string;
+  noRecords?: boolean;
+  records: GstReturnEntry[];
+  monthly: {
+    GSTR1: Record<string, GstReturnPeriodStatus>;
+    GSTR3B: Record<string, GstReturnPeriodStatus>;
+  };
+  quarterly: {
+    GSTR1: Record<string, GstReturnPeriodStatus>;
+    GSTR3B: Record<string, GstReturnPeriodStatus>;
+    CMP08: Record<string, GstReturnPeriodStatus>;
+  };
+  annual: {
+    GSTR4?: GstReturnPeriodStatus;
+    GSTR9?: GstReturnPeriodStatus;
+    GSTR9C?: GstReturnPeriodStatus;
+  };
+}
+

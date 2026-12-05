@@ -160,8 +160,42 @@ export const useGSTR9Logic = (
 
   const getDueDate = () => dueDates[selectedYear] || '';
 
+  const setAnnualStatuses = useCallback(async (
+    clientId: string,
+    patch: { gstr9?: boolean; gstr9Date?: string; gstr9c?: boolean; gstr9cDate?: string }
+  ) => {
+    const yearData = filingData[selectedYear] || {};
+    const prevClient = yearData[clientId] || { gstr9: false, gstr9c: false };
+    const clientData: GSTR9FilingStatus = { ...prevClient };
+
+    if (patch.gstr9 !== undefined) {
+      clientData.gstr9 = patch.gstr9;
+      if (patch.gstr9) {
+        clientData.gstr9Date = patch.gstr9Date || prevClient.gstr9Date || new Date().toISOString().split('T')[0];
+      } else {
+        delete clientData.gstr9Date;
+      }
+    }
+    if (patch.gstr9c !== undefined) {
+      clientData.gstr9c = patch.gstr9c;
+      if (patch.gstr9c) {
+        clientData.gstr9cDate = patch.gstr9cDate || prevClient.gstr9cDate || new Date().toISOString().split('T')[0];
+      } else {
+        delete clientData.gstr9cDate;
+      }
+    }
+
+    setFilingData(prev => {
+      const yData = { ...(prev[selectedYear] || {}) };
+      yData[clientId] = clientData;
+      return { ...prev, [selectedYear]: yData };
+    });
+
+    await api.patchAppData(STORAGE_KEY_DATA, { [`data.${selectedYear}.${clientId}`]: clientData });
+  }, [filingData, selectedYear]);
+
   return { 
-    getStatus, toggleStatus, updateRemark, watchlist, addToWatchlist, 
+    getStatus, toggleStatus, setAnnualStatuses, updateRemark, watchlist, addToWatchlist, 
     update9CApplicability, removeFromWatchlist, hasFilingInYear, 
     is9CApplicable, updateDueDate, getDueDate, filingData, isDataLoaded 
   };

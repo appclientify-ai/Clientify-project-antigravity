@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { 
@@ -10,7 +10,8 @@ import {
   Stakeholder, 
   GstStatus, 
   JurisdictionType,
-  GSTFilingHistoryEntry 
+  GSTFilingHistoryEntry,
+  GstLookupMappedData
 } from '../../types.ts';
 import { api } from '../../services/api.ts';
 import { toast } from 'sonner';
@@ -57,6 +58,18 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
   const [showGstatPass, setShowGstatPass] = useState(false);
   const [isDataLinked, setIsDataLinked] = useState(false);
   const [linkedClientName, setLinkedClientName] = useState<string>('');
+
+  // Official GST Portal CAPTCHA Lookup state (Option B)
+  const [showGstFetchBox, setShowGstFetchBox] = useState(false);
+  const [captchaSessionId, setCaptchaSessionId] = useState('');
+  const [captchaImage, setCaptchaImage] = useState('');
+  const [captchaInput, setCaptchaInput] = useState('');
+  const [isLoadingCaptcha, setIsLoadingCaptcha] = useState(false);
+  const [isFetchingGstin, setIsFetchingGstin] = useState(false);
+  const [gstLookupError, setGstLookupError] = useState<string | null>(null);
+  const [gstLookupSuccess, setGstLookupSuccess] = useState<GstLookupMappedData | null>(null);
+  const captchaInputRef = useRef<HTMLInputElement>(null);
+  const autoOpenedGstinRef = useRef<string>('');
 
   useEffect(() => {
     if (!isOpen) return;
@@ -159,6 +172,13 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
     if (isOpen) {
       setActiveTabStep(1);
       setError(null);
+      setShowGstFetchBox(false);
+      setCaptchaSessionId('');
+      setCaptchaImage('');
+      setCaptchaInput('');
+      setGstLookupError(null);
+      setGstLookupSuccess(null);
+      autoOpenedGstinRef.current = initialData?.gstProfile?.gstin?.trim().toUpperCase() || '';
       if (initialData) {
         const existingStakeholders = initialData.gstProfile?.stakeholders;
         const validStakeholders = (Array.isArray(existingStakeholders) && existingStakeholders.length > 0)
@@ -265,6 +285,140 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
     setError(null);
     setIsDataLinked(false);
     setLinkedClientName('');
+    setShowGstFetchBox(false);
+    setCaptchaSessionId('');
+    setCaptchaImage('');
+    setCaptchaInput('');
+    setGstLookupError(null);
+    setGstLookupSuccess(null);
+    autoOpenedGstinRef.current = '';
+  };
+
+  const resetGstFetchState = () => {
+    setCaptchaSessionId('');
+    setCaptchaImage('');
+    setCaptchaInput('');
+    setGstLookupError(null);
+  };
+
+  const loadGstCaptcha = async (focusInput = true, preserveError = false) => {
+    setShowGstFetchBox(true);
+    setIsLoadingCaptcha(true);
+    if (!preserveError) setGstLookupError(null);
+    setCaptchaInput('');
+    try {
+      const { sessionId, captchaImage: img } = await api.getGstCaptcha();
+      setCaptchaSessionId(sessionId);
+      setCaptchaImage(img);
+      if (focusInput) {
+        setTimeout(() => captchaInputRef.current?.focus(), 60);
+      }
+    } catch (err: any) {
+      setCaptchaSessionId('');
+      setCaptchaImage('');
+      setGstLookupError(err?.message || 'Unable to load CAPTCHA from GST Portal.');
+    } finally {
+      setIsLoadingCaptcha(false);
+    }
+  };
+
+  const applyGstLookupData = (mapped: GstLookupMappedData) => {
+    setFormData(prev => {
+      const prevProfile = prev.gstProfile!;
+      const nextConstitution: ConstitutionType = mapped.constitution || prevProfile.constitution || 'Proprietorship';
+      const nextLegalName = mapped.legalName || prev.legalName || mapped.tradeName || '';
+      const nextTradeName = mapped.tradeName || prev.tradeName || nextLegalName;
+      const nextPan = mapped.pan || prevProfile.pan || '';
+      const nextAddress = mapped.address || prev.address || '';
+      const nextRegType: GstRegType = mapped.regType || prevProfile.regType || 'Regular';
+      const nextFilingFreq: GstFilingFreq =
+        nextRegType === 'Composition'
+          ? 'Quarterly'
+          : (prevProfile.regType === 'Composition' ? 'Monthly' : (prevProfile.filingFreq || 'Monthly'));
+
+      const curStakeholders = prevProfile.stakeholders && prevProfile.stakeholders.length > 0
+        ? [...prevProfile.stakeholders]
+        : [createStakeholder()];
+
+      curStakeholders[0] = {
+        ...curStakeholders[0],
+        pan: nextPan || curStakeholders[0].pan,
+        name: nextConstitution === 'Proprietorship'
+          ? (nextLegalName || curStakeholders[0].name)
+          : (curStakeholders[0].name || ''),
+      };
+
+      const nextGstStatus: GstStatus = mapped.gstStatus || prevProfile.gstStatus || 'Active';
+      const nextCancelDate = mapped.cancelDate || (nextGstStatus === 'Active' ? '' : (prevProfile.cancelDate || ''));
+
+      return {
+        ...prev,
+        legalName: nextLegalName,
+        tradeName: nextTradeName,
+        address: nextAddress,
+        status: prev.status || 'Active',
+        gstProfile: {
+          ...prevProfile,
+          gstin: mapped.gstin || prevProfile.gstin,
+          pan: nextPan,
+          constitution: nextConstitution,
+          gstStatus: nextGstStatus,
+          regDate: mapped.regDate || prevProfile.regDate || '',
+          cancelDate: nextCancelDate,
+          regType: nextRegType,
+          filingFreq: nextFilingFreq,
+          address: nextAddress || prevProfile.address || '',
+          sector: mapped.sector || prevProfile.sector || '',
+          range: mapped.range || prevProfile.range || '',
+          jurisdictionType: mapped.jurisdictionType || prevProfile.jurisdictionType || 'State',
+          stakeholders: curStakeholders,
+        }
+      };
+    });
+  };
+
+  const handleFetchGstinDetails = async () => {
+    const cleanGstin = (formData.gstProfile?.gstin || '').trim().toUpperCase();
+    if (cleanGstin.length !== 15 || !/^[0-9]{2}[A-Z0-9]{13}$/.test(cleanGstin)) {
+      setGstLookupError('Please enter a valid 15-character GSTIN first.');
+      return;
+    }
+    if (!captchaSessionId) {
+      await loadGstCaptcha(true);
+      return;
+    }
+    if (!captchaInput.trim()) {
+      setGstLookupError('Please enter the CAPTCHA characters shown above.');
+      captchaInputRef.current?.focus();
+      return;
+    }
+
+    setIsFetchingGstin(true);
+    setGstLookupError(null);
+    try {
+      const { mapped } = await api.lookupGstin({
+        gstin: cleanGstin,
+        captcha: captchaInput.trim(),
+        sessionId: captchaSessionId,
+      });
+      applyGstLookupData(mapped);
+      setGstLookupSuccess(mapped);
+      setShowGstFetchBox(false);
+      resetGstFetchState();
+      toast.success(`Fetched official GST details for ${mapped.tradeName || mapped.legalName}!`);
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to fetch details from GST Portal.';
+      setGstLookupError(msg);
+      if (err?.code === 'INVALID_CAPTCHA' || err?.code === 'SESSION_EXPIRED' || err?.code === 'PORTAL_TIMEOUT') {
+        await loadGstCaptcha(true, true);
+      } else {
+        setCaptchaSessionId('');
+        setCaptchaImage('');
+        setCaptchaInput('');
+      }
+    } finally {
+      setIsFetchingGstin(false);
+    }
   };
 
   // State detection helper
@@ -371,6 +525,29 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
         toast.info("Existing client found! Details auto-filled from database.");
       } else {
         setIsDataLinked(false);
+      }
+    }
+
+    if (gstin.length < 15) {
+      setGstLookupSuccess(null);
+      setGstLookupError(null);
+      if (showGstFetchBox) {
+        setShowGstFetchBox(false);
+        resetGstFetchState();
+      }
+      autoOpenedGstinRef.current = '';
+    } else if (
+      gstin.length === 15 &&
+      /^[0-9]{2}[A-Z0-9]{13}$/.test(gstin) &&
+      autoOpenedGstinRef.current !== gstin
+    ) {
+      autoOpenedGstinRef.current = gstin;
+      const alreadyHasNames = Boolean(formData.legalName?.trim() || formData.tradeName?.trim());
+      const alreadySavedSameGstin = existingClients.some(
+        c => c.gstProfile?.gstin?.trim().toUpperCase() === gstin
+      );
+      if (!initialData && !alreadyHasNames && !alreadySavedSameGstin) {
+        loadGstCaptcha(true);
       }
     }
   };
@@ -1233,11 +1410,29 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
                   <h3 className="text-xs font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-2">
                     <span>🔐</span> GST Number & Portal Login
                   </h3>
-                  {detectedState && (
-                    <span className="text-[11px] font-semibold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 px-2.5 py-0.5 rounded-full border border-indigo-200 dark:border-indigo-800">
-                      📍 {detectedState}
-                    </span>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {detectedState && (
+                      <span className="text-[11px] font-semibold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 px-2.5 py-0.5 rounded-full border border-indigo-200 dark:border-indigo-800">
+                        📍 {detectedState}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={(formData.gstProfile?.gstin || '').trim().length !== 15}
+                      onClick={() => {
+                        if (showGstFetchBox) {
+                          setShowGstFetchBox(false);
+                        } else {
+                          loadGstCaptcha(true);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-700 dark:disabled:text-slate-500 text-white transition-all flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:cursor-not-allowed"
+                      title="Fetch Legal Name, Trade Name, Address, Reg Date & Status from official GST Portal via CAPTCHA"
+                    >
+                      <span>🔍</span>
+                      <span>{showGstFetchBox ? 'Hide GST Fetch' : gstLookupSuccess ? 'Re-fetch Govt Data' : 'Fetch Govt Data'}</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
@@ -1315,6 +1510,132 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
                     </div>
                   </div>
                 </div>
+
+                {/* Live GST Portal CAPTCHA Lookup Box (Option B) */}
+                {showGstFetchBox && (
+                  <div className="mt-2 p-4 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800/80 shadow-sm space-y-3 animate-in fade-in duration-150">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm">🏛️</span>
+                        <div>
+                          <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                            Fetch Live Details from Official GST Portal
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Enter CAPTCHA for <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400">{formData.gstProfile?.gstin}</span> to auto-fill Name, Address, Scheme, Status, Jurisdiction & Reg Date.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowGstFetchBox(false)}
+                        className="text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 px-2 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        title="Close"
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    {gstLookupError && (
+                      <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-xs text-rose-600 dark:text-rose-400 flex flex-wrap items-center justify-between gap-2">
+                        <span>⚠️ {gstLookupError}</span>
+                        <a
+                          href="https://services.gst.gov.in/services/searchtp"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[11px] font-semibold underline hover:text-rose-700 dark:hover:text-rose-300 shrink-0"
+                        >
+                          Open GST Portal ↗
+                        </a>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      {/* CAPTCHA Image Preview */}
+                      <div className="flex items-center gap-2">
+                        <div className="h-11 w-40 rounded-lg border border-slate-300 dark:border-slate-700 bg-white flex items-center justify-center overflow-hidden shrink-0">
+                          {isLoadingCaptcha ? (
+                            <span className="text-[11px] text-slate-500 font-medium animate-pulse">Loading CAPTCHA...</span>
+                          ) : captchaImage ? (
+                            <img
+                              src={captchaImage}
+                              alt="GST Portal CAPTCHA"
+                              className="h-full w-full object-contain select-none"
+                            />
+                          ) : (
+                            <span className="text-[11px] text-slate-400">No CAPTCHA</span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => loadGstCaptcha(true)}
+                          disabled={isLoadingCaptcha || isFetchingGstin}
+                          className="h-11 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+                          title="Refresh CAPTCHA Image"
+                        >
+                          ↻ Refresh
+                        </button>
+                      </div>
+
+                      {/* CAPTCHA Input + Fetch Button */}
+                      <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+                        <input
+                          ref={captchaInputRef}
+                          type="text"
+                          value={captchaInput}
+                          onChange={e => setCaptchaInput(e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleFetchGstinDetails();
+                            }
+                          }}
+                          disabled={isLoadingCaptcha || isFetchingGstin}
+                          placeholder="Enter CAPTCHA text"
+                          autoComplete="off"
+                          className="flex-1 h-11 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3.5 rounded-lg font-mono font-bold text-sm tracking-widest text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleFetchGstinDetails}
+                          disabled={isLoadingCaptcha || isFetchingGstin || !captchaInput.trim()}
+                          className="h-11 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+                        >
+                          <span>{isFetchingGstin ? 'Fetching...' : 'Verify & Auto-Fill'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Fetched Verification Summary Banner */}
+                {gstLookupSuccess && !showGstFetchBox && (
+                  <div className="p-3 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60 text-xs text-emerald-800 dark:text-emerald-300 flex flex-wrap items-center justify-between gap-2 animate-in fade-in duration-150">
+                    <div className="space-y-0.5">
+                      <p className="font-semibold flex items-center gap-1.5">
+                        <span>✅ Auto-Filled from GST Portal:</span>
+                        <span>{gstLookupSuccess.tradeName || gstLookupSuccess.legalName}</span>
+                        <span className="px-1.5 py-0.5 text-[10px] rounded bg-white/80 dark:bg-slate-900/60 border border-emerald-200 dark:border-emerald-800">
+                          {gstLookupSuccess.rawStatus || gstLookupSuccess.gstStatus} · {gstLookupSuccess.regType}
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-emerald-700/90 dark:text-emerald-400/90">
+                        Constitution: <strong>{gstLookupSuccess.constitution}</strong>
+                        {gstLookupSuccess.jurisdictionType ? ` · Jurisdiction: ${gstLookupSuccess.jurisdictionType}` : ''}
+                        {gstLookupSuccess.regDate ? ` · Reg Date: ${gstLookupSuccess.regDate}` : ''}
+                        {gstLookupSuccess.cancelDate ? ` · Cancel Date: ${gstLookupSuccess.cancelDate}` : ''}
+                        {gstLookupSuccess.regType === 'Regular' ? ' · Verify Monthly vs QRMP Quarterly in Step 2.' : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => loadGstCaptcha(true)}
+                      className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer shrink-0"
+                    >
+                      Re-sync
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Quick Contact Info */}

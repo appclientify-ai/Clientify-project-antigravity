@@ -98,5 +98,24 @@ export const useGSTR4Logic = (
 
   const getDueDate = () => dueDates[selectedYear] || '';
 
-  return { getStatus, toggleStatus, updateRemark, updateDueDate, getDueDate, isDataLoaded };
+  const setFiledStatus = useCallback(async (clientId: string, filed: boolean, dof?: string) => {
+    const yearData = allData[selectedYear] || {};
+    const prevClient = yearData[clientId] || { filed: false };
+    const clientData: GSTR4FilingStatus = {
+      ...prevClient,
+      filed,
+      ...(filed ? { date: dof || prevClient.date || new Date().toISOString().split('T')[0] } : {}),
+    };
+    if (!filed) delete clientData.date;
+
+    setAllData(prev => {
+      const yData = { ...(prev[selectedYear] || {}) };
+      yData[clientId] = clientData;
+      return { ...prev, [selectedYear]: yData };
+    });
+
+    await api.patchAppData(STORAGE_KEY, { [`data.${selectedYear}.${clientId}`]: clientData });
+  }, [selectedYear, allData]);
+
+  return { getStatus, toggleStatus, setFiledStatus, updateRemark, updateDueDate, getDueDate, isDataLoaded };
 };

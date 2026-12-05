@@ -2,7 +2,8 @@ import { API_BASE_URL } from '../constants.ts';
 import { 
   Client, LitigationRecord, InvoiceRecord, PaymentRecord, 
   InvoiceSettings, GSTRegistrationRecord, FoodLicenseRecord, 
-  MSMERegistrationRecord, MiscWorkRecord, PortalCredentialRecord, User
+  MSMERegistrationRecord, MiscWorkRecord, PortalCredentialRecord, User,
+  GstLookupMappedData, GstReturnLookupResult
 } from '../types.ts';
 
 function getFinancialYear(): string {
@@ -1444,6 +1445,76 @@ class ApiService {
   async deletePortalCredential(id: string): Promise<void> {
     await this.delete(`/items/${id}`);
     if (typeof window !== 'undefined') window.dispatchEvent(new Event('clientify_db_change'));
+  }
+
+  // --- Official GST Portal Public Taxpayer & Return Lookup (CAPTCHA Proxy) ---
+  private async callGstEndpoint<T>(endpoint: string, options: RequestInit, errorPrefix: string): Promise<T> {
+    const headers: HeadersInit = {
+      ...(options.headers || {}),
+      ...(this.token ? { 'Authorization': `Bearer ${this.token}` } : {}),
+    };
+    const url = this.getFullUrl(endpoint);
+    let res: Response;
+    try {
+      res = await fetch(url, { ...options, headers });
+    } catch {
+      throw new Error(`Connection Failed: Could not reach backend (${url}). Check if server is running or VITE_BACKEND_URL is set.`);
+    }
+    if (res.status === 401) {
+      document.cookie = 'clientify_token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;';
+      window.location.reload();
+      throw new Error('Unauthorized');
+    }
+    const text = await res.text();
+    let result: any = {};
+    try {
+      result = text ? JSON.parse(text) : {};
+    } catch {
+      throw new Error(`${errorPrefix} (${res.status}).`);
+    }
+    if (!res.ok) {
+      const err: any = new Error(result.error || result.message || `${errorPrefix} (${res.status})`);
+      err.code = result.code;
+      throw err;
+    }
+    return result as T;
+  }
+
+  async getGstCaptcha(): Promise<{ sessionId: string; captchaImage: string }> {
+    return this.callGstEndpoint('/gst/captcha', { method: 'GET', cache: 'no-store' }, 'Failed to load GST CAPTCHA');
+  }
+
+  async lookupGstin(payload: {
+    gstin: string;
+    captcha: string;
+    sessionId: string;
+  }): Promise<{ raw: any; mapped: GstLookupMappedData }> {
+    return this.callGstEndpoint(
+      '/gst/lookup',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      'GST lookup failed'
+    );
+  }
+
+  async lookupGstinReturns(payload: {
+    gstin: string;
+    fy: string;
+    captcha: string;
+    sessionId: string;
+  }): Promise<GstReturnLookupResult> {
+    return this.callGstEndpoint(
+      '/gst/returns',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      'GST return lookup failed'
+    );
   }
 
 }

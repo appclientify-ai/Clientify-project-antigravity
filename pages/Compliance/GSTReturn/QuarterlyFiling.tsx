@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { useModuleData } from '../../../hooks/useModuleData.ts';
 import { formatDate } from '../../../exportUtils';
-import { Client } from '../../../types';
+import { Client, GstReturnLookupResult } from '../../../types';
 import { api } from '../../../services/api.ts';
 import Loader from '../../../components/Loader';
 import GSTViewIcon from '../../../components/GSTViewIcon';
@@ -19,6 +19,7 @@ import { useMonthlyFilingLogic, MONTHS, YEARS, getDefaultPeriod, isClientVisible
 import { ViewControl } from '../../../components/ViewControl';
 import { ExportMenu } from '../../../components/ExportMenu';
 import { CustomSelect } from '../../../components/CustomSelect';
+import { GSTReturnFetchButton, GSTReturnFetchModal } from '../../../components/GSTReturnFetchModal';
 
 const QUARTERLY_PERIOD_OPTIONS = [
   'All Quarters',
@@ -148,6 +149,7 @@ const QuarterlyFiling: React.FC = () => {
   const [newPassVal, setNewPassVal] = useState('');
 
   const [activeActionsId, setActiveActionsId] = useState<string | null>(null);
+  const [returnFetchClient, setReturnFetchClient] = useState<Client | null>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const filterDropdownRef = useRef<HTMLDivElement>(null);
@@ -183,13 +185,78 @@ const QuarterlyFiling: React.FC = () => {
   const clients = useMemo(() => pageData?.clients || [], [pageData]);
   const allClientsBase = clients;
 
-  const { getStatus, toggleStatus, updateRemark } = useMonthlyFilingLogic(
+  const { getStatus, toggleStatus, applyBulkPeriodStatuses, updateRemark } = useMonthlyFilingLogic(
     selectedYear, 
     selectedMonth, 
     'clientify_quarterly_filing_v3', 
     pageData?.filingData || {}, 
     pageData?.dueDates || {}
   );
+
+  const handleApplyPortalReturnStatus = useCallback(async (
+    result: GstReturnLookupResult,
+    applyFullFy: boolean
+  ): Promise<number> => {
+    if (!returnFetchClient) return 0;
+    const QKEY_TO_OPTION: Record<string, string> = {
+      Q1: 'April-June (Q1)',
+      Q2: 'July-September (Q2)',
+      Q3: 'October-December (Q3)',
+      Q4: 'January-March (Q4)',
+    };
+
+    const configs = (applyFullFy || selectedMonth === 'All Quarters')
+      ? QUARTER_CONFIGS
+      : QUARTER_CONFIGS.filter(q => QKEY_TO_OPTION[q.key] === selectedMonth);
+
+    const updates: Array<{
+      periodKey: string;
+      clientId: string;
+      patch: { r1: boolean; r3b?: 'Pending' | 'Challan' | 'Filed' };
+    }> = [];
+
+    for (const qConfig of configs) {
+      if (!isClientVisibleInPeriod(returnFetchClient, selectedYear, qConfig.r3bMonth)) continue;
+      const scheme = getClientSchemeForPeriod(returnFetchClient, selectedYear, qConfig.r3bMonth);
+      if (scheme.regType !== 'Regular' || scheme.filingFreq !== 'Quarterly') continue;
+
+      const quarterOpt = QKEY_TO_OPTION[qConfig.key];
+      const r3bEntry = result.quarterly.GSTR3B[quarterOpt] ?? result.monthly.GSTR3B[qConfig.r3bMonth];
+
+      for (const m of qConfig.months) {
+        if (!isClientVisibleInPeriod(returnFetchClient, selectedYear, m.name)) continue;
+        const mPeriod = `${selectedYear}_${m.name}`;
+        const r1Entry =
+          result.monthly.GSTR1[m.name] ??
+          (m.type === 'GSTR-1' ? result.quarterly.GSTR1[quarterOpt] : undefined);
+
+        const patch: { r1: boolean; r3b?: 'Pending' | 'Challan' | 'Filed' } = {
+          r1: r1Entry ? r1Entry.filed : false,
+        };
+
+        if (m.name === qConfig.r3bMonth) {
+          const existing3b = getStatusLabel(getStatus(returnFetchClient.id, mPeriod).r3b);
+          patch.r3b = r3bEntry?.filed
+            ? 'Filed'
+            : existing3b === 'Challan'
+              ? 'Challan'
+              : 'Pending';
+        }
+
+        updates.push({
+          periodKey: mPeriod,
+          clientId: returnFetchClient.id,
+          patch,
+        });
+      }
+    }
+
+    if (updates.length > 0) {
+      await applyBulkPeriodStatuses(updates);
+      queryClient.invalidateQueries({ queryKey: ['quarterly_filing_page_data'] });
+    }
+    return updates.length;
+  }, [returnFetchClient, selectedMonth, selectedYear, getStatus, applyBulkPeriodStatuses, queryClient]);
 
   const isLoading = isPageLoading && !pageData;
 
@@ -794,9 +861,12 @@ const QuarterlyFiling: React.FC = () => {
 
                   <div className="flex items-center justify-between pt-2 border-t border-slate-200 dark:border-slate-800">
                     <span className="text-[10px] font-bold uppercase text-slate-400">{client.gstProfile?.regType || 'QRMP'}</span>
-                    <button onClick={(e) => openActionsMenu(e, client)} className="px-2.5 py-1 text-xs font-semibold bg-indigo-600 text-white rounded-lg shadow-2xs hover:bg-slate-900 transition-colors cursor-pointer">
-                      Actions
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <GSTReturnFetchButton client={client} compact onClick={setReturnFetchClient} />
+                      <button onClick={(e) => openActionsMenu(e, client)} className="px-2.5 py-1 text-xs font-semibold bg-indigo-600 text-white rounded-lg shadow-2xs hover:bg-slate-900 transition-colors cursor-pointer">
+                        Actions
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -875,7 +945,7 @@ const QuarterlyFiling: React.FC = () => {
                   </>
                 )}
 
-                <th className="px-3 py-3 text-right sticky top-0 right-0 bg-slate-50 dark:bg-slate-800 z-40 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)] min-w-[120px] whitespace-nowrap">Actions</th>
+                <th className="px-3 py-3 text-right sticky top-0 right-0 bg-slate-50 dark:bg-slate-800 z-40 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)] min-w-[148px] whitespace-nowrap">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 text-xs font-sans">
@@ -890,7 +960,7 @@ const QuarterlyFiling: React.FC = () => {
                       <span className="uppercase text-[11px] font-bold text-slate-700 dark:text-slate-200">{sector}</span>
                     </div>
                   </td>
-                  <td className="sticky top-[41px] right-0 z-20 bg-slate-100 dark:bg-slate-800 py-2 px-3 text-right whitespace-nowrap min-w-[120px] border-y border-slate-200 dark:border-slate-750 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.04)]">
+                  <td className="sticky top-[41px] right-0 z-20 bg-slate-100 dark:bg-slate-800 py-2 px-3 text-right whitespace-nowrap min-w-[148px] border-y border-slate-200 dark:border-slate-750 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.04)]">
                     <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold font-mono tabular-nums">
                       {sectorClients.length} {sectorClients.length === 1 ? 'client' : 'clients'}
                     </span>
@@ -1130,8 +1200,9 @@ const QuarterlyFiling: React.FC = () => {
                          </td>
                       </>
                     )}
-                     <td className="px-3 py-2 text-right overflow-visible whitespace-nowrap min-w-[120px] sticky right-0 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-850 z-10 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.04)]">
+                     <td className="px-3 py-2 text-right overflow-visible whitespace-nowrap min-w-[148px] sticky right-0 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-850 z-10 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.04)]">
                        <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
+                          <GSTReturnFetchButton client={client} compact onClick={setReturnFetchClient} />
                           <GSTViewIcon client={client} showLabel onDataChange={handleRefreshClients} />
                           <button 
                             type="button"
@@ -1466,6 +1537,17 @@ const QuarterlyFiling: React.FC = () => {
           setIsEditModalOpen(true);
         }}
         onDataChange={handleRefreshClients}
+      />
+
+      {/* GST Portal Live Return Filing Fetch Modal */}
+      <GSTReturnFetchModal
+        isOpen={Boolean(returnFetchClient)}
+        onClose={() => setReturnFetchClient(null)}
+        client={returnFetchClient}
+        mode="quarterly"
+        selectedYear={selectedYear}
+        selectedPeriod={selectedMonth}
+        onApplyUpdates={handleApplyPortalReturnStatus}
       />
     </div>
   );

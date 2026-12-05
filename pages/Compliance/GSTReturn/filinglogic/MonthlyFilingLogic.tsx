@@ -466,5 +466,32 @@ export const useMonthlyFilingLogic = (
 
   const getDueDate = () => dueDates[`${selectedYear}_${selectedMonth}`] || '';
 
-  return { getStatus, toggleStatus, updateRemark, updateDueDate, getDueDate, isDataLoaded };
+  const applyBulkPeriodStatuses = useCallback(async (
+    updates: Array<{ periodKey: string; clientId: string; patch: Partial<FilingStatus> }>
+  ) => {
+    if (!updates || updates.length === 0) return;
+
+    setAllData(prev => {
+      const next = { ...prev };
+      for (const { periodKey, clientId, patch } of updates) {
+        const pData = { ...(next[periodKey] || {}) };
+        const existing = pData[clientId] || { r1: false, r3b: 'Pending', cmp08: 'Pending' };
+        pData[clientId] = { ...existing, ...patch };
+        next[periodKey] = pData;
+      }
+      return next;
+    });
+
+    const dbUpdates: Record<string, any> = {};
+    for (const { periodKey, clientId, patch } of updates) {
+      if (patch.r1 !== undefined) dbUpdates[`data.${periodKey}.${clientId}.r1`] = patch.r1;
+      if (patch.r3b !== undefined) dbUpdates[`data.${periodKey}.${clientId}.r3b`] = patch.r3b;
+      if (patch.cmp08 !== undefined) dbUpdates[`data.${periodKey}.${clientId}.cmp08`] = patch.cmp08;
+    }
+    if (Object.keys(dbUpdates).length > 0) {
+      await api.patchAppData(storageKey, dbUpdates);
+    }
+  }, [storageKey]);
+
+  return { getStatus, toggleStatus, applyBulkPeriodStatuses, updateRemark, updateDueDate, getDueDate, isDataLoaded };
 };

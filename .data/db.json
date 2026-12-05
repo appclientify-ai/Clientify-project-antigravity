@@ -1512,10 +1512,136 @@
       "createdAt": "2026-09-29T13:57:16.808Z",
       "updatedAt": "2026-09-29T15:11:21.506Z",
       "_id": "6abbc3bcbab548979d11bff9"
+    },
+    {
+      "name": "client",
+      "data": {
+        "legalName": "MUVEEN KHAN",
+        "tradeName": "RAIYAN TRADERS",
+        "email": "",
+        "mobile": "",
+        "address": "., GALLA MANDI RAOD, MEHRONI, Lalitpur, Uttar Pradesh, 284405",
+        "dob": "",
+        "doi": "",
+        "status": "Active",
+        "gstProfile": {
+          "gstin": "09GKFPK9970N1Z3",
+          "pan": "GKFPK9970N",
+          "username": "Advprakhar_gupta",
+          "password": "Adv@1234",
+          "gstStatus": "Closed",
+          "regDate": "2018-12-20",
+          "cancelDate": "2019-10-15",
+          "regType": "Composition",
+          "filingFreq": "Quarterly",
+          "constitution": "Proprietorship",
+          "dob": "",
+          "doi": "",
+          "filingHistory": [],
+          "stakeholders": [
+            {
+              "id": "ucti9kha9",
+              "name": "MUVEEN KHAN",
+              "mobile": "",
+              "pan": "GKFPK9970N",
+              "email": "",
+              "itPassword": "",
+              "address": "",
+              "dob": "",
+              "designation": ""
+            }
+          ],
+          "accountantName": "",
+          "accountantMobile": "",
+          "address": "., GALLA MANDI RAOD, MEHRONI, Lalitpur, Uttar Pradesh, 284405",
+          "jurisdictionType": "Center",
+          "sector": "Lalitpur",
+          "range": "LALITPUR",
+          "ewayBillId": "Advprakhar_gupta",
+          "ewayBillPass": "Adv@1234",
+          "gstatId": "",
+          "gstatPass": ""
+        },
+        "bankDetails": {
+          "bankName": "",
+          "accountNo": "",
+          "ifsc": ""
+        },
+        "remarks": "",
+        "filingHistory": []
+      },
+      "createdBy": "6ab82d13a65b15bc86d3775b",
+      "creatorName": "Advprakhar_gupta",
+      "createdAt": "2026-12-03T19:05:35.269Z",
+      "updatedAt": "2026-12-03T19:05:35.269Z",
+      "_id": "6b11bd7fe39a8adbbab925f2"
+    },
+    {
+      "name": "client",
+      "data": {
+        "legalName": "DIGI EMINENCE",
+        "tradeName": "DIGI EMINENCE",
+        "email": "",
+        "mobile": "",
+        "address": "Nai Basti, Dobhonva, Chaka Blockalld, Prayagraj, Uttar Pradesh, 211008",
+        "dob": "",
+        "doi": "",
+        "status": "Active",
+        "gstProfile": {
+          "gstin": "09ABAFD3008J1ZO",
+          "pan": "ABAFD3008J",
+          "username": "Advprakhar_gupta",
+          "password": "Adv@1234",
+          "gstStatus": "Active",
+          "regDate": "2026-09-14",
+          "cancelDate": "",
+          "regType": "Regular",
+          "filingFreq": "Monthly",
+          "constitution": "Partnership",
+          "dob": "",
+          "doi": "",
+          "filingHistory": [],
+          "stakeholders": [
+            {
+              "id": "1wpkbcz9i",
+              "name": "",
+              "mobile": "",
+              "pan": "ABAFD3008J",
+              "email": "",
+              "itPassword": "",
+              "address": "",
+              "dob": "",
+              "designation": ""
+            }
+          ],
+          "accountantName": "",
+          "accountantMobile": "",
+          "address": "Nai Basti, Dobhonva, Chaka Blockalld, Prayagraj, Uttar Pradesh, 211008",
+          "jurisdictionType": "Center",
+          "sector": "Prayagraj Sector-12",
+          "range": "NAINI-II",
+          "ewayBillId": "Advprakhar_gupta",
+          "ewayBillPass": "Adv@1234",
+          "gstatId": "",
+          "gstatPass": ""
+        },
+        "bankDetails": {
+          "bankName": "",
+          "accountNo": "",
+          "ifsc": ""
+        },
+        "remarks": "",
+        "filingHistory": []
+      },
+      "createdBy": "6ab82d13a65b15bc86d3775b",
+      "creatorName": "Advprakhar_gupta",
+      "createdAt": "2026-12-03T19:06:36.583Z",
+      "updatedAt": "2026-12-03T19:06:36.583Z",
+      "_id": "6b11bdbce39a8adbbab925f3"
     }
   ],
-  "litigation": [],
-  "misc_work": [],
   "tribunal_records": [],
-  "highcourt_records": []
+  "highcourt_records": [],
+  "litigation": [],
+  "misc_work": []
 }
