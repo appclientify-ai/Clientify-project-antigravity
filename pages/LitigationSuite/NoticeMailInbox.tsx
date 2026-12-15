@@ -17,6 +17,7 @@ import {
   ChallanReturnMailLogItem,
   CHALLAN_AND_RETURN_MAIL_LOG_KEY,
   GstMailQueueItem,
+  loadCloudMailQueueItems,
   scanGstMailboxAndSyncReturns,
   syncLitigationEmailItem,
 } from '../../services/gstMailSyncService';
@@ -82,6 +83,13 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
     setVaultSettings(loadedVault);
     if (loadedVault.monitorLookbackDays) {
       setLookbackDays(loadedVault.monitorLookbackDays);
+    }
+    const cloudQueued = await loadCloudMailQueueItems({
+      clients: cList || [],
+      litigation: lList || [],
+    }).catch(() => []);
+    if (cloudQueued.length > 0) {
+      setQueueItems(cloudQueued);
     }
     return { cList: cList || [], lList: lList || [] };
   }, []);
@@ -423,6 +431,11 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                   ? `Monitoring: ${getGoogleAccountEmail() || vaultSettings.monitoredEmail || 'Active'}`
                   : 'Gmail Inbox Permission Required'}
               </span>
+              {vaultSettings.lastWebhookSyncAt && (
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300">
+                  24x7 Cloud Watch: {new Date(vaultSettings.lastWebhookSyncAt).toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                </span>
+              )}
               {vaultSettings.monitoredEmail &&
                 getGoogleAccountEmail() &&
                 vaultSettings.monitoredEmail.toLowerCase() !==

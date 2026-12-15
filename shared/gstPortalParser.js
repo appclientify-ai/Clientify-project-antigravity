@@ -1675,3 +1675,89 @@ export function parseGstEmailMessage(input) {
   };
 }
 
+export const GST_MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+export const GST_FY_QUARTERS = [
+  'April-June (Q1)',
+  'July-September (Q2)',
+  'October-December (Q3)',
+  'January-March (Q4)',
+];
+
+function parseHistoryDate(dateStr) {
+  if (!dateStr || typeof dateStr !== 'string') return null;
+  const s = dateStr.trim();
+  const dmy = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/);
+  if (dmy) {
+    const d = new Date(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]));
+    return isNaN(d.getTime()) ? null : d;
+  }
+  const iso = normalizeGstDateToISO(s);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+    const [y, m, day] = iso.split('-').map(Number);
+    const d = new Date(y, m - 1, day);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  return null;
+}
+
+function fyMonthToDate(selectedYear, selectedMonth) {
+  const startYr = parseInt(String(selectedYear || '').split('-')[0], 10);
+  const monthIdx = GST_MONTH_NAMES.indexOf(selectedMonth);
+  if (isNaN(startYr) || monthIdx < 0) return new Date();
+  const actualYr = monthIdx < 3 ? startYr + 1 : startYr;
+  return new Date(actualYr, monthIdx, 1);
+}
+
+/**
+ * Resolves a client's effective GST scheme & filing frequency (Regular/Composition,
+ * Monthly/Quarterly) for a specific FY + Month using filingHistory timeline.
+ */
+export function resolveGstClientSchemeForPeriod(client, selectedYear, selectedMonth) {
+  const defaultScheme = {
+    regType: client?.gstProfile?.regType || 'Regular',
+    filingFreq: client?.gstProfile?.filingFreq || 'Monthly',
+  };
+  const history = client?.gstProfile?.filingHistory || client?.filingHistory;
+  if (!Array.isArray(history) || history.length === 0) return defaultScheme;
+
+  const periodDate = fyMonthToDate(selectedYear, selectedMonth);
+  const sorted = [...history]
+    .filter((h) => h?.startDate && String(h.startDate).trim() !== '')
+    .sort((a, b) => (parseHistoryDate(a.startDate)?.getTime() || 0) - (parseHistoryDate(b.startDate)?.getTime() || 0));
+  if (sorted.length === 0) return defaultScheme;
+
+  for (const entry of sorted) {
+    const start = parseHistoryDate(entry.startDate);
+    if (!start) continue;
+    const startMonth = new Date(start.getFullYear(), start.getMonth(), 1);
+    let endMonth = null;
+    if (entry.endDate && String(entry.endDate).trim() !== '') {
+      const end = parseHistoryDate(entry.endDate);
+      if (end) endMonth = new Date(end.getFullYear(), end.getMonth(), 1);
+    }
+    if (periodDate >= startMonth && (!endMonth || periodDate <= endMonth)) {
+      return {
+        regType: entry.regType || defaultScheme.regType,
+        filingFreq: entry.filingFreq || defaultScheme.filingFreq,
+      };
+    }
+  }
+
+  const earliest = sorted[0];
+  const earliestStart = parseHistoryDate(earliest.startDate);
+  if (earliestStart && periodDate < new Date(earliestStart.getFullYear(), earliestStart.getMonth(), 1)) {
+    return {
+      regType: earliest.regType || defaultScheme.regType,
+      filingFreq: earliest.filingFreq || defaultScheme.filingFreq,
+    };
+  }
+  const latest = sorted[sorted.length - 1];
+  return latest
+    ? { regType: latest.regType || defaultScheme.regType, filingFreq: latest.filingFreq || defaultScheme.filingFreq }
+    : defaultScheme;
+}
+

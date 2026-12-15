@@ -722,6 +722,9 @@ export interface GmailAttachmentMeta {
   filename: string;
   mimeType: string;
   size: number;
+  driveId?: string;
+  driveUrl?: string;
+  base64DataUrl?: string;
 }
 
 export interface RawGmailMessage {

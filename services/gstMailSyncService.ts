@@ -9,6 +9,7 @@ import {
 import {
   archiveLitigationDocToGoogleVault,
   deleteFileFromDrive,
+  downloadCertificateFromDrive,
   fetchGmailAttachmentAsDataUrl,
   fetchGstGmailMessages,
   getGoogleAccessToken,
@@ -21,6 +22,7 @@ import {
 import { ParsedGstEmail, parseGstEmailMessage } from '../shared/gstPortalParser';
 
 export const CHALLAN_AND_RETURN_MAIL_LOG_KEY = 'clientify_gst_challan_return_mail_log_v1';
+export const CLOUD_MAIL_QUEUE_KEY = 'clientify_cloud_mail_queue_v1';
 
 export interface ChallanReturnMailLogItem {
   id: string;
@@ -266,15 +268,24 @@ export async function syncLitigationEmailItem(
   let activeDocName = '';
 
   const att = getPreferredPdfAttachment(item.mail);
+  let preSavedDriveId = att?.driveId || '';
+  let preSavedDriveUrl = att?.driveUrl || '';
+
   if (att && (settings.autoDownloadMailPdfs ?? true)) {
     try {
-      activeDocData = await fetchGmailAttachmentAsDataUrl(
-        item.mail.id,
-        att.attachmentId,
-        att.mimeType || 'application/pdf'
-      );
       activeDocName = att.filename || 'gst_document.pdf';
-      if (activeDocName.toLowerCase().endsWith('.pdf')) {
+      if (att.base64DataUrl) {
+        activeDocData = att.base64DataUrl;
+      } else if (getGoogleAccessToken() && hasGoogleScope('gmail.readonly') && att.attachmentId) {
+        activeDocData = await fetchGmailAttachmentAsDataUrl(
+          item.mail.id,
+          att.attachmentId,
+          att.mimeType || 'application/pdf'
+        );
+      } else if (preSavedDriveId && getGoogleAccessToken() && hasGoogleScope('drive.file')) {
+        activeDocData = await downloadCertificateFromDrive(preSavedDriveId);
+      }
+      if (activeDocData && activeDocName.toLowerCase().endsWith('.pdf')) {
         try {
           const parsedRes = await api.parseLitigationPdf(activeDocData, activeDocName, targetCategory);
           lit = {
@@ -306,7 +317,18 @@ export async function syncLitigationEmailItem(
   );
 
   let cloudPatch: Partial<LitigationRecord> = {};
-  if (activeDocData && getGoogleAccessToken()) {
+  if (preSavedDriveId && preSavedDriveUrl) {
+    cloudPatch = {
+      activeDocDriveId: preSavedDriveId,
+      activeDocDriveUrl: preSavedDriveUrl,
+      activeDocGmailId: item.mail.id,
+      activeDocGmailUrl: item.mail.gmailUrl,
+      activeDocSavedAt: new Date().toISOString(),
+    };
+    if (priorNoticeDriveId && priorNoticeDriveId !== preSavedDriveId && getGoogleAccessToken()) {
+      await deleteFileFromDrive(priorNoticeDriveId, { interactive: false });
+    }
+  } else if (activeDocData && getGoogleAccessToken()) {
     try {
       const archived = await archiveLitigationDocToGoogleVault({
         dataUrl: activeDocData,
@@ -391,10 +413,10 @@ export async function syncLitigationEmailItem(
       : `[Gmail Sync] ${item.mail.subject}`,
   };
 
-  if (activeDocData) {
+  if (activeDocData || cloudPatch.activeDocDriveUrl) {
     mergedRecord.activeDocType = docType;
-    mergedRecord.activeDocData = activeDocData;
-    mergedRecord.activeDocName = activeDocName;
+    if (activeDocData) mergedRecord.activeDocData = activeDocData;
+    mergedRecord.activeDocName = activeDocName || `${docType}_${mergedRecord.referenceNo || Date.now()}.pdf`;
     mergedRecord.activeDocDriveId = cloudPatch.activeDocDriveId || '';
     mergedRecord.activeDocDriveUrl = cloudPatch.activeDocDriveUrl || '';
     mergedRecord.activeDocGmailId = cloudPatch.activeDocGmailId || item.mail.id;
@@ -643,6 +665,30 @@ export async function applyReturnAndChallanEmailsToAppData(
 }
 
 /**
+ * Loads Notice / Order emails queued by the 24x7 Google Apps Script Cloud Watcher
+ * (works even when the user's browser does not currently hold a Google OAuth token).
+ */
+export async function loadCloudMailQueueItems(options?: {
+  clients: Client[];
+  litigation: LitigationRecord[];
+}): Promise<GstMailQueueItem[]> {
+  const [cloudRaw, processedIds] = await Promise.all([
+    api.getAppData(CLOUD_MAIL_QUEUE_KEY).catch(() => []),
+    loadProcessedGstMailIds(),
+  ]);
+  const cloudMsgs: RawGmailMessage[] = Array.isArray(cloudRaw) ? cloudRaw : [];
+  if (cloudMsgs.length === 0) return [];
+  const res = await buildQueueFromMessages(cloudMsgs, {
+    clients: options?.clients || [],
+    litigation: options?.litigation || [],
+    autoApplyReturns: false,
+    skipCloudMerge: true,
+    processedIdsOverride: processedIds,
+  });
+  return res.queueItems;
+}
+
+/**
  * Loads full Gmail inbox scan, optionally auto-syncs Return/Challan statuses,
  * and builds the actionable Notice / Reply / Order Mail Queue (hiding processed items).
  */
@@ -681,11 +727,13 @@ async function buildQueueFromMessages(
     clients: Client[];
     litigation: LitigationRecord[];
     autoApplyReturns?: boolean;
+    skipCloudMerge?: boolean;
+    processedIdsOverride?: Set<string>;
   }
 ) {
   const clients = options?.clients || [];
   const litigation = options?.litigation || [];
-  let processedIds = await loadProcessedGstMailIds();
+  let processedIds = options?.processedIdsOverride || (await loadProcessedGstMailIds());
 
   let returnsUpdated = 0;
   let challansLogged = 0;
@@ -699,11 +747,37 @@ async function buildQueueFromMessages(
     }
   }
 
-  const recentLogsRaw = await api.getAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY).catch(() => []);
+  const [recentLogsRaw, cloudQueueRaw] = await Promise.all([
+    api.getAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY).catch(() => []),
+    options?.skipCloudMerge ? Promise.resolve([]) : api.getAppData(CLOUD_MAIL_QUEUE_KEY).catch(() => []),
+  ]);
   const recentLogs: ChallanReturnMailLogItem[] = Array.isArray(recentLogsRaw) ? recentLogsRaw : [];
+  const cloudMsgs: RawGmailMessage[] = Array.isArray(cloudQueueRaw) ? cloudQueueRaw : [];
+
+  const mergedById = new Map<string, RawGmailMessage>();
+  for (const cm of cloudMsgs) {
+    if (cm && cm.id) mergedById.set(cm.id, cm);
+  }
+  for (const rm of rawMessages) {
+    if (!rm || !rm.id) continue;
+    const prev = mergedById.get(rm.id);
+    if (!prev) {
+      mergedById.set(rm.id, rm);
+    } else {
+      // Preserve Drive pre-archived metadata from 24x7 Apps Script if live Gmail item lacks driveUrl
+      const prevAtts = Array.isArray(prev.attachments) ? prev.attachments : [];
+      const mergedAtts = (rm.attachments || []).map((a, idx) => ({
+        ...a,
+        ...(prevAtts[idx]?.driveId ? { driveId: prevAtts[idx].driveId, driveUrl: prevAtts[idx].driveUrl } : {}),
+      }));
+      mergedById.set(rm.id, { ...prev, ...rm, attachments: mergedAtts.length > 0 ? mergedAtts : prevAtts });
+    }
+  }
+
+  const allMsgs = Array.from(mergedById.values()).sort((a, b) => b.internalDate - a.internalDate);
 
   const queueItems: GstMailQueueItem[] = [];
-  for (const mail of rawMessages) {
+  for (const mail of allMsgs) {
     const parsed = parseGstEmailMessage(mail);
     if (
       parsed.emailType !== 'NOTICE_ISSUED' &&

@@ -157,3 +157,11 @@ export function buildHistoryFromReturnRecords(
   regDate?: string,
   cancelDate?: string
 ): ReturnHistoryAnalysis;
+
+export const GST_MONTH_NAMES: string[];
+export const GST_FY_QUARTERS: string[];
+export function resolveGstClientSchemeForPeriod(
+  client: any,
+  selectedYear: string,
+  selectedMonth: string
+): { regType: 'Regular' | 'Composition'; filingFreq: 'Monthly' | 'Quarterly' };

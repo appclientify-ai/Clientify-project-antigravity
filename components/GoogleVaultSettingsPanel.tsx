@@ -10,8 +10,9 @@ import {
   loadGoogleVaultSettings,
   saveGoogleVaultSettings,
 } from '../services/googleWorkspace';
+import { api } from '../services/api';
 import { GoogleVaultSettings } from '../types';
-import { CheckCircle2, FolderOpen, Globe, LogOut, Mail, RefreshCw, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, Clock, Copy, FolderOpen, Globe, KeyRound, LogOut, Mail, RefreshCw, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 
 interface GoogleVaultSettingsPanelProps {
@@ -27,6 +28,17 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
   const [hasGmailReadScope, setHasGmailReadScope] = useState<boolean>(hasGoogleScope('gmail.readonly'));
   const [isConnecting, setIsConnecting] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isGeneratingScript, setIsGeneratingScript] = useState(false);
+  const [webhookScriptData, setWebhookScriptData] = useState<{
+    webhookUrl: string;
+    webhookToken: string;
+    noticeFolderName: string;
+    certFolderName: string;
+    appsScriptCode: string;
+    lastWebhookSyncAt?: string;
+    lastWebhookSummary?: string;
+  } | null>(null);
+  const [copiedScript, setCopiedScript] = useState(false);
 
   const refreshAuthStatus = () => {
     setIsConnected(Boolean(getGoogleAccessToken()));
@@ -86,6 +98,44 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
       toast.error(err?.message || 'Failed to save Google Vault settings.');
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleGenerateCloudScript = async (rotate = false) => {
+    setIsGeneratingScript(true);
+    try {
+      // Save current folder / filter settings first so generated Apps Script embeds latest folder names
+      const saved = await saveGoogleVaultSettings(settings);
+      setSettings(saved);
+      const res = await api.generateMailWebhookScript(rotate);
+      setWebhookScriptData(res);
+      setSettings(prev => ({
+        ...prev,
+        mailWebhookToken: res.webhookToken,
+        lastWebhookSyncAt: res.lastWebhookSyncAt || prev.lastWebhookSyncAt,
+        lastWebhookSummary: res.lastWebhookSummary || prev.lastWebhookSummary,
+      }));
+      toast.success(
+        rotate
+          ? 'New 24x7 Watcher token rotated & Apps Script regenerated!'
+          : '24x7 Google Apps Script (Every 10 Min) ready — copy and paste at script.google.com!'
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to generate 24x7 Apps Script.');
+    } finally {
+      setIsGeneratingScript(false);
+    }
+  };
+
+  const handleCopyAppsScript = async () => {
+    if (!webhookScriptData?.appsScriptCode) return;
+    try {
+      await navigator.clipboard.writeText(webhookScriptData.appsScriptCode);
+      setCopiedScript(true);
+      toast.success('Apps Script copied! Paste at script.google.com & run installEvery10MinTrigger().');
+      setTimeout(() => setCopiedScript(false), 3000);
+    } catch {
+      toast.error('Copy failed — please select and copy the script box manually.');
     }
   };
 
@@ -356,10 +406,10 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
             <label className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 cursor-pointer">
               <div>
                 <div className="text-xs font-bold text-slate-900 dark:text-white">
-                  Auto-Watch Gmail Inbox in Background (Har 15 Min Jab App Open Rahe)
+                  Auto-Watch Gmail Inbox in Background (Har 10 Min Jab App Open Rahe)
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  App open hote hi aur har 15 min me Gmail check karke naye Return/Challan auto-update karega aur naye Notice/Order mail aane par alert dega.
+                  App open hote hi aur har 10 min me Gmail check karke naye Return/Challan auto-update karega aur naye Notice/Order mail aane par alert dega.
                 </div>
               </div>
               <input
@@ -369,6 +419,93 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
                 className="h-4 w-4 text-indigo-600 rounded focus:ring-indigo-500 ml-3 shrink-0"
               />
             </label>
+
+            {/* 24x7 Cloud Apps Script Watcher (Runs Every 10 Min Even When App & Laptop Are Closed) */}
+            <div className="p-4 rounded-2xl bg-gradient-to-br from-slate-900 to-indigo-950 text-white border border-indigo-500/30 space-y-3 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Clock className="h-4 w-4 text-emerald-400" />
+                    <span className="text-xs font-black tracking-wide uppercase">
+                      24×7 Cloud Gmail Watcher (Every 10 Min — App Band Hone Par Bhi)
+                    </span>
+                    {settings.lastWebhookSyncAt ? (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
+                        Active • Last Sync {new Date(settings.lastWebhookSyncAt).toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                      </span>
+                    ) : settings.mailWebhookToken ? (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/30">
+                        Token Ready — Trigger Pending
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    Google ke Cloud par har 10 minute me chalega: <strong>Return &amp; Challan</strong> seedha database me auto-update honge, aur <strong>Notice / Order PDFs</strong> seedhe <strong>{settings.noticeDriveFolderName || 'Clientify GST Notices & Orders'}</strong> Drive folder me save hokar <strong>Notice &amp; Mail Inbox</strong> me review ke liye aa jayenge.
+                  </p>
+                  {settings.lastWebhookSummary && (
+                    <p className="text-[10px] font-mono text-emerald-300">
+                      Last 24×7 Run: {settings.lastWebhookSummary}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleGenerateCloudScript(false)}
+                    disabled={isGeneratingScript}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {isGeneratingScript ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
+                    <span>{webhookScriptData ? 'Refresh 10-Min Script' : 'Generate 10-Min Apps Script'}</span>
+                  </button>
+                  {webhookScriptData && (
+                    <button
+                      type="button"
+                      onClick={() => handleGenerateCloudScript(true)}
+                      disabled={isGeneratingScript}
+                      className="px-2.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-[11px] font-bold transition-colors cursor-pointer"
+                      title="Generate new secret webhook token (invalidates previous script)"
+                    >
+                      Rotate Key
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {webhookScriptData && (
+                <div className="space-y-2.5 pt-2 border-t border-white/10">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
+                    <span>
+                      Webhook URL: <code className="text-emerald-300 font-mono">{webhookScriptData.webhookUrl}</code>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyAppsScript}
+                      className="px-3 py-1 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Copy className="h-3 w-3" />
+                      <span>{copiedScript ? 'Copied!' : 'Copy Full Script'}</span>
+                    </button>
+                  </div>
+
+                  <textarea
+                    readOnly
+                    value={webhookScriptData.appsScriptCode}
+                    rows={7}
+                    className="w-full rounded-xl bg-slate-950/90 border border-white/15 p-3 text-[11px] font-mono text-emerald-200 outline-none select-all"
+                  />
+
+                  <div className="text-[11px] text-slate-300 space-y-0.5 bg-white/5 rounded-xl p-2.5">
+                    <div className="font-bold text-white">Setup Steps (Sirf 1 Baar Karna Hai):</div>
+                    <div>1. Apne Gmail account se <a href="https://script.google.com" target="_blank" rel="noopener noreferrer" className="underline text-emerald-300 font-bold">script.google.com</a> kholein → <strong>New Project</strong> click karein.</div>
+                    <div>2. Purana code hata kar upar wala copied script paste karein aur <strong>Save (Ctrl+S)</strong> dabayein.</div>
+                    <div>3. Function dropdown me <code className="text-emerald-300">installEvery10MinTrigger</code> select karke <strong>Run</strong> dabayein → Google Permissions (Gmail + Drive) <strong>Allow</strong> karein.</div>
+                    <div>4. Done! Ab laptop/browser band hone par bhi har 10 min me automatic watch &amp; update chalega.</div>
+                  </div>
+                </div>
+              )}
+            </div>
 
             <div className="p-3.5 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-800/60 text-[11px] text-indigo-900 dark:text-indigo-200 space-y-1">
               <div className="font-bold">Mail Par Nazar Rakhne Ke Liye 3-Step Link Guide:</div>

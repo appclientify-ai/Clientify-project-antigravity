@@ -174,12 +174,12 @@ const Dashboard: React.FC = () => {
     }
   }, [isOnline, queryClient]);
 
-  // Background Gmail Watcher: periodically checks monitored Gmail when linked & open (every 15 min)
+  // Background Gmail Watcher: periodically checks monitored Gmail when linked & open (every 10 min)
   useEffect(() => {
     if (!isOnline || !user || !token || clients.length === 0) return;
 
     let cancelled = false;
-    const WATCH_INTERVAL_MS = 15 * 60 * 1000;
+    const WATCH_INTERVAL_MS = 10 * 60 * 1000;
     const LAST_SCAN_KEY = 'clientify_bg_mail_watch_last_ts';
     const ALERTED_MAILS_KEY = 'clientify_bg_mail_watch_alerted_v1';
 

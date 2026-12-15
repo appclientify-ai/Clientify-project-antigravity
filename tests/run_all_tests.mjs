@@ -21,6 +21,11 @@ import {
   parseLitigationDocumentText,
 } from '../shared/gstPortalParser.js';
 import {
+  buildGoogleAppsScriptSource,
+  CLOUD_MAIL_QUEUE_KEY,
+  processWebhookMessagesForTenant,
+} from '../backend/src/controllers/gstMailWebhook.controller.js';
+import {
   buildLitigationDeadlineAlertMessage,
   calculateStatutoryAppealPreDeposit,
   computeDueDateDaysLeft,
@@ -2021,7 +2026,109 @@ assert.ok(
   syncModalSrc.includes('driveArchivedCount') &&
   litDocVaultSrc.includes('handleSyncActiveDocToDrive') &&
   dashboardSrc.includes('runBackgroundWatch'),
-  'Notice Sync modal, Document viewer, and Dashboard must support Drive Notice/Order archiving and 15-min background Gmail watch'
+  'Notice Sync modal, Document viewer, and Dashboard must support Drive Notice/Order archiving and background Gmail watch'
+);
+
+// 21) 24x7 Google Apps Script 10-min webhook: Return/Challan auto-update + Notice/Order manual review queue
+const mockItemsStore = [
+  {
+    _id: 'cli-web-1',
+    name: 'client',
+    createdBy: 'u1',
+    data: {
+      id: 'cli-web-1',
+      tradeName: 'Shree Traders',
+      gstProfile: { gstin: '09AABCS1234F1Z5', regType: 'Regular', filingFreq: 'Monthly' },
+    },
+  },
+];
+const setDeepMock = (obj, pathStr, val) => {
+  const parts = pathStr.split('.');
+  let cur = obj;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (!cur[parts[i]] || typeof cur[parts[i]] !== 'object') cur[parts[i]] = {};
+    cur = cur[parts[i]];
+  }
+  cur[parts[parts.length - 1]] = val;
+};
+const mockItemsColl = {
+  async findOne(filter) {
+    return mockItemsStore.find(d => d.name === filter.name && (!filter.createdBy?.$in || filter.createdBy.$in.includes(d.createdBy))) || null;
+  },
+  find(filter) {
+    const res = mockItemsStore.filter(d => d.name === filter.name && (!filter.createdBy?.$in || filter.createdBy.$in.includes(d.createdBy)));
+    return { toArray: async () => res };
+  },
+  async insertOne(doc) {
+    mockItemsStore.push({ ...doc, _id: `doc_${mockItemsStore.length + 1}` });
+    return { insertedId: `doc_${mockItemsStore.length}` };
+  },
+  async findOneAndUpdate(filter, upd, opts) {
+    let doc = filter._id
+      ? mockItemsStore.find(d => d._id === filter._id)
+      : mockItemsStore.find(d => d.name === filter.name && d.createdBy === filter.createdBy);
+    if (!doc && opts?.upsert) {
+      doc = { _id: `doc_${mockItemsStore.length + 1}`, ...(upd.$setOnInsert || {}) };
+      mockItemsStore.push(doc);
+    }
+    if (doc && upd.$set) {
+      for (const [k, v] of Object.entries(upd.$set)) setDeepMock(doc, k, v);
+    }
+    return doc;
+  },
+};
+
+const webhookRes = await processWebhookMessagesForTenant({
+  itemsColl: mockItemsColl,
+  userMatches: ['u1'],
+  creatorId: 'u1',
+  creatorName: 'tester',
+  messages: [
+    {
+      id: 'mail_ret_1',
+      subject: 'GSTR-3B for the period November 2025-26 successfully filed for GSTIN 09AABCS1234F1Z5',
+      bodyText: 'Dear SHREE TRADERS, Your GSTR-3B for November 2025-26 has been filed on 20/12/2025 with ARN AA0912250099999.',
+      internalDate: Date.now(),
+      attachments: [],
+    },
+    {
+      id: 'mail_not_1',
+      subject: 'Notice u/s 73 Form GST DRC-01 issued for GSTIN 09AABCS1234F1Z5',
+      bodyText: 'Show Cause Notice DRC-01 Ref ZD0912250088888 issued for FY 2022-23.',
+      internalDate: Date.now(),
+      attachments: [
+        {
+          attachmentId: '0',
+          filename: 'NOTICE_DRC01_88888.pdf',
+          mimeType: 'application/pdf',
+          size: 12000,
+          driveId: 'drv-notice-1',
+          driveUrl: 'https://drive.google.com/file/d/drv-notice-1/view',
+        },
+      ],
+    },
+  ],
+});
+
+assert.equal(webhookRes.returnsUpdated, 1, 'Webhook must auto-update GSTR-3B return filing');
+assert.equal(webhookRes.queuedLitigationMails, 1, 'Webhook must queue Notice mail for manual review instead of auto-saving Litigation record');
+const monthlyDoc = mockItemsStore.find(d => d.name === 'app_data_clientify_monthly_filing_v3');
+assert.equal(monthlyDoc?.data?.['2025-26_November']?.['cli-web-1']?.r3b, 'Filed', 'Monthly GSTR-3B must be marked Filed');
+const cloudQueueDoc = mockItemsStore.find(d => d.name === `app_data_${CLOUD_MAIL_QUEUE_KEY}`);
+assert.equal(cloudQueueDoc?.data?.length, 1);
+assert.equal(cloudQueueDoc?.data?.[0]?.attachments?.[0]?.driveId, 'drv-notice-1', 'Queued Notice mail must preserve Drive file link');
+assert.ok(!mockItemsStore.some(d => d.name === 'litigation'), 'Notice mail must NOT auto-create Litigation record before manual confirmation');
+
+const generatedScript = buildGoogleAppsScriptSource({
+  webhookUrl: 'https://clientifyoffice.onrender.com/api/gst/mail-webhook',
+  webhookToken: 'test_token_123',
+});
+assert.ok(
+  generatedScript.includes('everyMinutes(10)') &&
+  generatedScript.includes('installEvery10MinTrigger') &&
+  generatedScript.includes('Clientify GST Notices & Orders') &&
+  generatedScript.includes('Clientify GST Certificates'),
+  'Generated Google Apps Script must configure 10-minute trigger and separate Drive folders'
 );
 
 console.log('ALL_CLIENTIFY_TESTS_PASSED');

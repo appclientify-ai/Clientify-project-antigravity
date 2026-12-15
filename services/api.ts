@@ -1727,6 +1727,29 @@ class ApiService {
     return '/api/gst/extension-bundle.zip';
   }
 
+  async generateMailWebhookScript(rotate = false): Promise<{
+    webhookUrl: string;
+    webhookToken: string;
+    noticeFolderName: string;
+    certFolderName: string;
+    appsScriptCode: string;
+    lastWebhookSyncAt?: string;
+    lastWebhookSummary?: string;
+  }> {
+    return this.callGstEndpoint(
+      '/gst/mail-webhook/generate-script',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rotate,
+          apiOrigin: API_BASE_URL || (typeof window !== 'undefined' ? window.location.origin : ''),
+        }),
+      },
+      'Failed to generate 10-min Gmail Watcher script'
+    );
+  }
+
 }
 
 export const api = new ApiService();
