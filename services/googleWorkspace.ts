@@ -5,7 +5,7 @@ import { api } from './api';
 export const GOOGLE_CLIENT_ID =
   import.meta.env.VITE_GOOGLE_CLIENT_ID ||
   (firebaseConfig as any).oAuthClientId ||
-  '780811365983-mcg3jsqjlns18j8gtqjn16e7ql44ijij.apps.googleusercontent.com';
+  '112765895636-t3jeg1ju5rs0bbl2to80omcus0pd9bei.apps.googleusercontent.com';
 
 export const GOOGLE_TOKEN_STORAGE_KEY = 'clientify_google_access_token';
 export const GOOGLE_TOKEN_EXPIRY_KEY = 'clientify_google_token_expires_at';
