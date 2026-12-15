@@ -8,6 +8,7 @@ export const GOOGLE_CLIENT_ID =
   '780811365983-mcg3jsqjlns18j8gtqjn16e7ql44ijij.apps.googleusercontent.com';
 
 export const GOOGLE_TOKEN_STORAGE_KEY = 'clientify_google_access_token';
+export const GOOGLE_TOKEN_EXPIRY_KEY = 'clientify_google_token_expires_at';
 export const GOOGLE_ACCOUNT_EMAIL_KEY = 'clientify_google_account_email';
 export const GOOGLE_GRANTED_SCOPES_KEY = 'clientify_google_granted_scopes';
 export const GOOGLE_VAULT_SETTINGS_KEY = 'clientify_google_vault_settings_v1';
@@ -30,6 +31,7 @@ export const ALL_GOOGLE_SCOPES = Array.from(new Set([...CALENDAR_SCOPES, ...VAUL
 export const DEFAULT_GOOGLE_VAULT_SETTINGS: GoogleVaultSettings = {
   archiveEmail: '',
   driveFolderName: 'Clientify GST Certificates',
+  noticeDriveFolderName: 'Clientify GST Notices & Orders',
   autoSaveToDrive: true,
   autoSendToGmail: true,
   connectedEmail: '',
@@ -38,10 +40,28 @@ export const DEFAULT_GOOGLE_VAULT_SETTINGS: GoogleVaultSettings = {
   monitorLookbackDays: 45,
   autoSyncReturnMails: true,
   autoDownloadMailPdfs: true,
+  autoBackgroundMailWatch: true,
 };
 
+export function clearExpiredGoogleToken(): void {
+  sessionStorage.removeItem(GOOGLE_TOKEN_STORAGE_KEY);
+  localStorage.removeItem(GOOGLE_TOKEN_STORAGE_KEY);
+  localStorage.removeItem(GOOGLE_TOKEN_EXPIRY_KEY);
+  localStorage.removeItem(GOOGLE_GRANTED_SCOPES_KEY);
+}
+
 export function getGoogleAccessToken(): string | null {
-  return sessionStorage.getItem(GOOGLE_TOKEN_STORAGE_KEY) || localStorage.getItem(GOOGLE_TOKEN_STORAGE_KEY);
+  const token = sessionStorage.getItem(GOOGLE_TOKEN_STORAGE_KEY) || localStorage.getItem(GOOGLE_TOKEN_STORAGE_KEY);
+  if (!token) return null;
+  const expRaw = localStorage.getItem(GOOGLE_TOKEN_EXPIRY_KEY);
+  if (expRaw) {
+    const exp = Number(expRaw);
+    if (Number.isFinite(exp) && Date.now() > exp - 30_000) {
+      clearExpiredGoogleToken();
+      return null;
+    }
+  }
+  return token;
 }
 
 export function getGoogleAccountEmail(): string | null {
@@ -65,10 +85,8 @@ export function hasGoogleScope(scopeSubstr: string): boolean {
 }
 
 export function clearGoogleSession(): void {
-  sessionStorage.removeItem(GOOGLE_TOKEN_STORAGE_KEY);
-  localStorage.removeItem(GOOGLE_TOKEN_STORAGE_KEY);
+  clearExpiredGoogleToken();
   localStorage.removeItem(GOOGLE_ACCOUNT_EMAIL_KEY);
-  localStorage.removeItem(GOOGLE_GRANTED_SCOPES_KEY);
 }
 
 export function loadGsiScript(): Promise<void> {
@@ -122,12 +140,14 @@ export async function connectGoogleWithScopes(
         }
 
         const accessToken: string = response.access_token;
+        const expiresInSec = Number(response.expires_in) || 3500;
         const grantedScopes = typeof response.scope === 'string'
           ? response.scope.split(/\s+/).filter(Boolean)
           : scopes;
 
         sessionStorage.setItem(GOOGLE_TOKEN_STORAGE_KEY, accessToken);
         localStorage.setItem(GOOGLE_TOKEN_STORAGE_KEY, accessToken);
+        localStorage.setItem(GOOGLE_TOKEN_EXPIRY_KEY, String(Date.now() + expiresInSec * 1000));
         localStorage.setItem(GOOGLE_GRANTED_SCOPES_KEY, JSON.stringify(grantedScopes));
 
         let email: string | null = getGoogleAccountEmail();
@@ -255,7 +275,7 @@ async function ensureAuthorizedToken(requiredScope: string): Promise<string> {
 function handleGoogleApiError(status: number, body: any, serviceLabel: string): never {
   const msg = body?.error?.message || `${serviceLabel} error (${status})`;
   if (status === 401) {
-    clearGoogleSession();
+    clearExpiredGoogleToken();
     throw new Error(`Google OAuth session expired. Please reconnect your Gmail in Settings.`);
   }
   if (status === 403 && (/not enabled|has not been used|disabled/i.test(msg))) {
@@ -612,17 +632,26 @@ export async function archiveLitigationDocToGoogleVault(params: {
   previousNoticeDriveId?: string;
 }): Promise<VaultArchiveResult> {
   const settings = await loadGoogleVaultSettings();
-  const baseFolder = settings.driveFolderName || 'Clientify GST Certificates';
+  const certFolder = (settings.driveFolderName || 'Clientify GST Certificates').trim();
+  const rawNoticeFolder = (settings.noticeDriveFolderName || '').trim() || 'Clientify GST Notices & Orders';
+  const noticeFolder =
+    rawNoticeFolder.toLowerCase() === certFolder.toLowerCase()
+      ? `${rawNoticeFolder} - Notices & Orders`
+      : rawNoticeFolder;
   const refLabel = params.referenceNo || params.arn || 'Case Document';
   const formTag = params.formType ? ` (${params.formType})` : '';
   const docLabel = params.docType === 'Order' ? 'Order Copy' : `${params.category} / Notice Copy`;
+  const cleanOriginalName = (params.fileName || `${params.docType}_${refLabel}.pdf`).trim();
+  const driveFileName = /^(?:order|notice|drc|asmt|apl)/i.test(cleanOriginalName)
+    ? cleanOriginalName
+    : `${params.docType.toUpperCase()}_${cleanOriginalName}`;
 
   return archivePdfToGoogleVault({
     dataUrl: params.dataUrl,
-    fileName: params.fileName,
+    fileName: driveFileName,
     gstin: params.gstin,
     clientName: params.clientName,
-    folderName: `${baseFolder} - Notices & Orders`,
+    folderName: noticeFolder,
     driveDescription: `${docLabel}${formTag} Ref: ${refLabel} for ${params.clientName} (${params.gstin || 'No GSTIN'})`,
     emailSubject: `GST ${docLabel}${formTag} - ${params.clientName} [${refLabel}]`,
     emailBodyLines: [
@@ -637,7 +666,7 @@ export async function archiveLitigationDocToGoogleVault(params: {
         : '',
     ],
     disconnectedWarning:
-      'Google Account not connected in Settings > Gmail & Drive Vault. Document saved in App Vault only.',
+      'Google Account not connected in Settings > Gmail Vault & Watcher. Document saved in App Vault only.',
     // Delete prior Notice Copy from Drive when replacing with Order Copy
     previousDriveFileIdToDelete:
       params.docType === 'Order' ? params.previousNoticeDriveId : undefined,

@@ -481,6 +481,7 @@ export interface GstReturnLookupResult {
 export interface GoogleVaultSettings {
   archiveEmail: string;
   driveFolderName: string;
+  noticeDriveFolderName?: string;
   autoSaveToDrive: boolean;
   autoSendToGmail: boolean;
   connectedEmail?: string;
@@ -489,5 +490,6 @@ export interface GoogleVaultSettings {
   monitorLookbackDays?: number;
   autoSyncReturnMails?: boolean;
   autoDownloadMailPdfs?: boolean;
+  autoBackgroundMailWatch?: boolean;
 }
 

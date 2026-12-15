@@ -16,6 +16,13 @@ import { useOffline } from '../../hooks/useOffline.ts';
 import { usePWA } from '../../hooks/usePWA.ts';
 import { api } from '../../services/api.ts';
 import { socketService } from '../../services/socket.ts';
+import { toast } from 'sonner';
+import {
+  getGoogleAccessToken,
+  getGoogleVaultSettingsLocal,
+  hasGoogleScope,
+} from '../../services/googleWorkspace.ts';
+import { scanGstMailboxAndSyncReturns } from '../../services/gstMailSyncService.ts';
 
 import Sidebar, { NavItem } from '../../components/Sidebar.tsx';
 import MobileBottomNav from '../../components/MobileBottomNav.tsx';
@@ -166,6 +173,79 @@ const Dashboard: React.FC = () => {
       };
     }
   }, [isOnline, queryClient]);
+
+  // Background Gmail Watcher: periodically checks monitored Gmail when linked & open (every 15 min)
+  useEffect(() => {
+    if (!isOnline || !user || !token || clients.length === 0) return;
+
+    let cancelled = false;
+    const WATCH_INTERVAL_MS = 15 * 60 * 1000;
+    const LAST_SCAN_KEY = 'clientify_bg_mail_watch_last_ts';
+    const ALERTED_MAILS_KEY = 'clientify_bg_mail_watch_alerted_v1';
+
+    const runBackgroundWatch = async () => {
+      if (cancelled) return;
+      const settings = getGoogleVaultSettingsLocal();
+      if (settings.autoBackgroundMailWatch === false) return;
+      if (!getGoogleAccessToken() || !hasGoogleScope('gmail.readonly')) return;
+
+      const lastTs = Number(localStorage.getItem(LAST_SCAN_KEY) || 0);
+      if (Date.now() - lastTs < WATCH_INTERVAL_MS) return;
+      localStorage.setItem(LAST_SCAN_KEY, String(Date.now()));
+
+      try {
+        const res = await scanGstMailboxAndSyncReturns({
+          clients,
+          litigation,
+          lookbackDays: settings.monitorLookbackDays || 45,
+          autoApplyReturns: settings.autoSyncReturnMails ?? true,
+        });
+        if (cancelled) return;
+
+        if (res.returnsUpdated > 0 || res.challansLogged > 0) {
+          queryClient.invalidateQueries();
+          toast.success(
+            `Gmail Watcher: Auto-updated ${res.returnsUpdated} Return(s) & ${res.challansLogged} Challan(s)!`
+          );
+        }
+
+        const pendingMails = res.queueItems.filter(q => !q.isProcessed);
+        if (pendingMails.length > 0) {
+          let alertedSet = new Set<string>();
+          try {
+            const rawAlerted = sessionStorage.getItem(ALERTED_MAILS_KEY);
+            if (rawAlerted) alertedSet = new Set(JSON.parse(rawAlerted));
+          } catch {
+            alertedSet = new Set();
+          }
+          const freshUnalerted = pendingMails.filter(q => !alertedSet.has(q.mail.id));
+          if (freshUnalerted.length > 0) {
+            freshUnalerted.forEach(q => alertedSet.add(q.mail.id));
+            sessionStorage.setItem(ALERTED_MAILS_KEY, JSON.stringify(Array.from(alertedSet).slice(-500)));
+            toast.info(
+              `Gmail Watcher: ${freshUnalerted.length} naya GST Notice / Order mail mila hai (${pendingMails.length} pending review).`,
+              {
+                action: {
+                  label: 'Open Mail Inbox',
+                  onClick: () => navigate('/lit-notice-mail'),
+                },
+              }
+            );
+          }
+        }
+      } catch {
+        // Silent background watch: ignore transient offline or expired-token errors
+      }
+    };
+
+    const initialTimer = setTimeout(runBackgroundWatch, 4500);
+    const intervalId = setInterval(runBackgroundWatch, WATCH_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(initialTimer);
+      clearInterval(intervalId);
+    };
+  }, [isOnline, user, token, clients, litigation, queryClient, navigate]);
 
   const handleViewChange = (view: ActiveView, extra?: any) => {
     navigate(`/${view}`);

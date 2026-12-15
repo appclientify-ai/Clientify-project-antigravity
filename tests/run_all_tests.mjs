@@ -1997,4 +1997,31 @@ for (const relPath of [
 const exportUtilsSrc = fs.readFileSync(path.join(process.cwd(), 'exportUtils.ts'), 'utf8');
 assert.ok(exportUtilsSrc.includes('new Blob') && exportUtilsSrc.includes('revokeObjectURL'), 'exportToCSV must use Blob + revokeObjectURL');
 
+// 20) Separate Drive folders for GST Certificates vs Notices/Orders + Background Gmail Watcher
+const googleWsSrc = fs.readFileSync(path.join(process.cwd(), 'services/googleWorkspace.ts'), 'utf8');
+const vaultPanelSrc = fs.readFileSync(path.join(process.cwd(), 'components/GoogleVaultSettingsPanel.tsx'), 'utf8');
+const litDocVaultSrc = fs.readFileSync(path.join(process.cwd(), 'components/LitigationDocumentModal.tsx'), 'utf8');
+const dashboardSrc = fs.readFileSync(path.join(process.cwd(), 'pages/Primary/Dashboard.tsx'), 'utf8');
+
+assert.ok(
+  googleWsSrc.includes('noticeDriveFolderName') &&
+  googleWsSrc.includes('Clientify GST Certificates') &&
+  googleWsSrc.includes('Clientify GST Notices & Orders') &&
+  googleWsSrc.includes('GOOGLE_TOKEN_EXPIRY_KEY'),
+  'googleWorkspace must configure separate Drive folders for GST Certificates vs Notices/Orders and track token expiry cleanly'
+);
+assert.ok(
+  vaultPanelSrc.includes('noticeDriveFolderName') &&
+  vaultPanelSrc.includes('autoBackgroundMailWatch') &&
+  vaultPanelSrc.includes('GST Certificate Drive Folder'),
+  'GoogleVaultSettingsPanel must expose separate Certificate and Notice/Order Drive folders plus background Gmail watch toggle'
+);
+assert.ok(
+  syncModalSrc.includes('previousNoticeDriveId') &&
+  syncModalSrc.includes('driveArchivedCount') &&
+  litDocVaultSrc.includes('handleSyncActiveDocToDrive') &&
+  dashboardSrc.includes('runBackgroundWatch'),
+  'Notice Sync modal, Document viewer, and Dashboard must support Drive Notice/Order archiving and 15-min background Gmail watch'
+);
+
 console.log('ALL_CLIENTIFY_TESTS_PASSED');

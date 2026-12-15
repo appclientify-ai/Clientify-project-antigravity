@@ -117,7 +117,7 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
             <div className="space-y-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="text-base font-black text-slate-900 dark:text-white tracking-tight">
-                  Gmail &amp; Google Drive Certificate Vault
+                  Gmail &amp; Google Drive Vault (Certificates, Notices &amp; Orders)
                 </h3>
                 <span
                   className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
@@ -126,13 +126,15 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
                       : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
                   }`}
                 >
-                  {isConnected ? (hasDriveScope || hasGmailScope ? 'Connected' : 'Re-auth Needed') : 'Not Connected'}
+                  {isConnected
+                    ? (hasDriveScope || hasGmailScope ? 'Connected' : 'Re-auth Needed')
+                    : (connectedEmail ? 'Session Expired — Reconnect' : 'Not Connected')}
                 </span>
               </div>
               <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
                 {connectedEmail
-                  ? `Linked Gmail Account: ${connectedEmail}`
-                  : 'Connect your Gmail account to automatically save GST REG-06 Certificate PDFs in Google Drive / Gmail and store direct links on every client.'}
+                  ? `Linked Gmail Account: ${connectedEmail}${!isConnected ? ' (Token expire ho gaya hai — Reconnect par click karein)' : ''}`
+                  : 'Connect your Gmail account to auto-save GST Certificates (REG-06) and Notice / Order PDFs in separate Google Drive folders, and monitor incoming GST alert mails.'}
               </p>
               {isConnected && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-1">
@@ -190,33 +192,17 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
         <div>
           <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
             <FolderOpen className="h-4 w-4 text-indigo-600" />
-            <span>Certificate Save &amp; Gmail Archive Preferences</span>
+            <span>Separate Google Drive Folders &amp; Gmail Backup Archive</span>
           </h4>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Jab bhi kisi client ka Form GST REG-06 upload ya sync hoga, PDF in configured Gmail / Drive location par save hokar Client profile me link ho jayegi.
+            GST Certificates (REG-06) aur Notice / Order PDFs dono Google Drive me alag-alag folders me save honge aur direct link client/litigation record par jud jayega.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="space-y-1.5">
             <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-              Gmail ID for Certificate Backup Archive
-            </label>
-            <input
-              type="email"
-              value={settings.archiveEmail}
-              onChange={e => setSettings(prev => ({ ...prev, archiveEmail: e.target.value.trim() }))}
-              placeholder={connectedEmail || 'office.firm@gmail.com'}
-              className="w-full h-11 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3.5 rounded-xl text-xs font-medium text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-            />
-            <p className="text-[11px] text-slate-400">
-              REG-06 certificate upload hone par is Gmail par PDF copy + link save hoga.
-            </p>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-              Google Drive Folder Name
+              GST Certificate Drive Folder
             </label>
             <input
               type="text"
@@ -226,7 +212,39 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
               className="w-full h-11 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3.5 rounded-xl text-xs font-medium text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
             />
             <p className="text-[11px] text-slate-400">
-              Linked Google Drive me is folder ke andar per-GSTIN PDF save hoga.
+              REG-06 GST Certificates is folder me alag save honge.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
+              Notices &amp; Orders Drive Folder
+            </label>
+            <input
+              type="text"
+              value={settings.noticeDriveFolderName ?? 'Clientify GST Notices & Orders'}
+              onChange={e => setSettings(prev => ({ ...prev, noticeDriveFolderName: e.target.value }))}
+              placeholder="Clientify GST Notices & Orders"
+              className="w-full h-11 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3.5 rounded-xl text-xs font-medium text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+            />
+            <p className="text-[11px] text-slate-400">
+              Sabhi Notices &amp; Orders ke PDFs is alag Drive folder me save honge.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
+              Gmail ID for PDF Backup Archive
+            </label>
+            <input
+              type="email"
+              value={settings.archiveEmail}
+              onChange={e => setSettings(prev => ({ ...prev, archiveEmail: e.target.value.trim() }))}
+              placeholder={connectedEmail || 'office.firm@gmail.com'}
+              className="w-full h-11 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3.5 rounded-xl text-xs font-medium text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+            />
+            <p className="text-[11px] text-slate-400">
+              Certificate / Notice / Order PDF ki copy is Gmail par bhi archive hogi.
             </p>
           </div>
         </div>
@@ -335,6 +353,29 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
                 className="h-4 w-4 text-indigo-600 rounded focus:ring-indigo-500 ml-3 shrink-0"
               />
             </label>
+            <label className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 cursor-pointer">
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  Auto-Watch Gmail Inbox in Background (Har 15 Min Jab App Open Rahe)
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  App open hote hi aur har 15 min me Gmail check karke naye Return/Challan auto-update karega aur naye Notice/Order mail aane par alert dega.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.autoBackgroundMailWatch ?? true}
+                onChange={e => setSettings(prev => ({ ...prev, autoBackgroundMailWatch: e.target.checked }))}
+                className="h-4 w-4 text-indigo-600 rounded focus:ring-indigo-500 ml-3 shrink-0"
+              />
+            </label>
+
+            <div className="p-3.5 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-800/60 text-[11px] text-indigo-900 dark:text-indigo-200 space-y-1">
+              <div className="font-bold">Mail Par Nazar Rakhne Ke Liye 3-Step Link Guide:</div>
+              <div>1. Upar <strong>Monitored Gmail ID</strong> daal kar <strong>Link This Mail</strong> (ya <strong>Connect Gmail Account</strong>) dabayein.</div>
+              <div>2. Google sign-in popup me <strong>Google Drive</strong>, <strong>Gmail Read</strong>, aur <strong>Gmail Send</strong> permissions Allow karein.</div>
+              <div>3. <strong>Save Gmail Vault Settings</strong> click karein — ab app background me mail watch karegi, aur <strong>Notice &amp; Mail Inbox</strong> se ek click me PDF + Order/Notice import kar sakte hain.</div>
+            </div>
           </div>
         </div>
 
@@ -342,10 +383,10 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
           <label className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 cursor-pointer">
             <div>
               <div className="text-xs font-bold text-slate-900 dark:text-white">
-                Auto-Save GST Certificate PDF to Google Drive (Permanent Link)
+                Auto-Save GST Certificates &amp; Notices/Orders to Separate Google Drive Folders
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                Saves the uploaded REG-06 PDF inside your Google Drive folder and attaches the Drive link on the client profile for anytime sharing.
+                Certificates ko <strong>{settings.driveFolderName || 'Clientify GST Certificates'}</strong> me aur Notice/Order PDFs ko <strong>{settings.noticeDriveFolderName || 'Clientify GST Notices & Orders'}</strong> me alag save karta hai (Order aane par purana Notice hata kar Order save hota hai).
               </div>
             </div>
             <input
@@ -359,10 +400,10 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
           <label className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 cursor-pointer">
             <div>
               <div className="text-xs font-bold text-slate-900 dark:text-white">
-                Auto-Send Certificate PDF Copy to Configured Gmail Address
+                Auto-Send Certificate, Notice &amp; Order PDF Copy to Configured Gmail Address
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                Emails a copy with the REG-06 PDF attachment to your Gmail archive address and links the Sent Mail in Clientify.
+                Emails a copy with the PDF attachment + Google Drive link to your archive Gmail address for anytime backup.
               </div>
             </div>
             <input

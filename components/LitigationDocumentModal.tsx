@@ -180,6 +180,7 @@ export const LitigationDocumentModal: React.FC<LitigationDocumentModalProps> = (
   const [blobPreviewUrl, setBlobPreviewUrl] = useState<string>('');
   const [isLoadingDrivePdf, setIsLoadingDrivePdf] = useState(false);
   const [isProcessingUpload, setIsProcessingUpload] = useState(false);
+  const [isSyncingDrive, setIsSyncingDrive] = useState(false);
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [showEmailPrompt, setShowEmailPrompt] = useState(false);
   const [recipientEmail, setRecipientEmail] = useState('');
@@ -423,6 +424,49 @@ export const LitigationDocumentModal: React.FC<LitigationDocumentModalProps> = (
     });
     setDriveDataUrl('');
     toast.success('Document removed from Vault');
+  };
+
+  const handleSyncActiveDocToDrive = async () => {
+    if (!onUpdateDocument) return;
+    setIsSyncingDrive(true);
+    try {
+      const dataUrl = await ensureDriveDataUrl();
+      if (!dataUrl) {
+        toast.error('No PDF data available to upload.');
+        return;
+      }
+      const docType: 'Notice' | 'Order' = isOrder ? 'Order' : 'Notice';
+      const archived = await archiveLitigationDocToGoogleVault({
+        dataUrl,
+        fileName: activeFileName,
+        gstin,
+        clientName,
+        category: activeCategory,
+        docType,
+        formType: record.formType,
+        referenceNo: record.referenceNo || record.oioRefNo,
+        arn: record.arn,
+        previousNoticeDriveId:
+          docType === 'Order' && record.activeDocType === 'Notice' ? record.activeDocDriveId : undefined,
+      });
+      if (!archived.driveUrl && !archived.gmailUrl) {
+        toast.warning(archived.warnings[0] || 'Connect Gmail in Settings > Gmail Vault & Watcher first.');
+        return;
+      }
+      await onUpdateDocument(record, {
+        activeDocDriveId: archived.driveId || record.activeDocDriveId || '',
+        activeDocDriveUrl: archived.driveUrl || record.activeDocDriveUrl || '',
+        activeDocGmailId: archived.gmailId || record.activeDocGmailId || '',
+        activeDocGmailUrl: archived.gmailUrl || record.activeDocGmailUrl || '',
+        activeDocGmailAccount: archived.gmailAccount || record.activeDocGmailAccount || '',
+        activeDocSavedAt: archived.savedAt || new Date().toISOString(),
+      });
+      toast.success(`Saved ${docType} PDF to Google Drive (Notices & Orders folder)!`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to save PDF to Google Drive.');
+    } finally {
+      setIsSyncingDrive(false);
+    }
   };
 
   const handleDownload = async () => {
@@ -708,7 +752,7 @@ export const LitigationDocumentModal: React.FC<LitigationDocumentModalProps> = (
                 </button>
               </>
             )}
-            {record.activeDocDriveUrl && (
+            {record.activeDocDriveUrl ? (
               <a
                 href={record.activeDocDriveUrl}
                 target="_blank"
@@ -717,7 +761,18 @@ export const LitigationDocumentModal: React.FC<LitigationDocumentModalProps> = (
               >
                 <i className="fab fa-google-drive mr-1"></i>Drive
               </a>
-            )}
+            ) : hasDoc && onUpdateDocument ? (
+              <button
+                type="button"
+                onClick={handleSyncActiveDocToDrive}
+                disabled={isSyncingDrive}
+                className="px-2.5 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 text-xs font-bold hover:bg-blue-100 disabled:opacity-50"
+                title="Save Notice / Order PDF to separate Google Drive folder"
+              >
+                <i className={`fab fa-google-drive mr-1 ${isSyncingDrive ? 'fa-spin' : ''}`}></i>
+                {isSyncingDrive ? 'Saving...' : 'Save to Drive'}
+              </button>
+            ) : null}
             {record.activeDocGmailUrl && (
               <a
                 href={record.activeDocGmailUrl}

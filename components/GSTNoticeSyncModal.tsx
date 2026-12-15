@@ -359,6 +359,8 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
     let appealsCreatedCount = 0;
     let billedCount = 0;
     let pdfAttachedCount = 0;
+    let driveArchivedCount = 0;
+    const driveWarnings: string[] = [];
 
     const targetClient = ctx.targetClient;
     const committedKeys = new Set<string>();
@@ -440,15 +442,23 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
             formType: mergedRecord.formType,
             referenceNo: mergedRecord.referenceNo || mergedRecord.oioRefNo,
             arn: mergedRecord.arn || mergedRecord.replyReferenceNo,
+            previousNoticeDriveId:
+              baseExisting?.activeDocType === 'Notice' && mergedRecord.activeDocType === 'Order'
+                ? baseExisting.activeDocDriveId
+                : undefined,
           });
+          if (archived.driveUrl) driveArchivedCount++;
+          if (archived.warnings?.length) driveWarnings.push(...archived.warnings);
           mergedRecord.activeDocDriveId = archived.driveId || mergedRecord.activeDocDriveId || '';
           mergedRecord.activeDocDriveUrl = archived.driveUrl || mergedRecord.activeDocDriveUrl || '';
           mergedRecord.activeDocGmailId = archived.gmailId || mergedRecord.activeDocGmailId || '';
           mergedRecord.activeDocGmailUrl = archived.gmailUrl || mergedRecord.activeDocGmailUrl || '';
           mergedRecord.activeDocGmailAccount = archived.gmailAccount || mergedRecord.activeDocGmailAccount || '';
-        } catch {
-          // Non-blocking
+        } catch (err: any) {
+          driveWarnings.push(err?.message || 'Google Drive upload failed');
         }
+      } else if (mergedRecord.activeDocData && !getGoogleAccessToken()) {
+        driveWarnings.push('Google Drive not connected — PDF saved in App Vault only (connect in Settings > Gmail Vault & Watcher).');
       }
 
       const savedNotice = await api.saveLitigationRecord(mergedRecord);
@@ -634,6 +644,8 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
     onSynced?.();
     setReviewItems([]);
     setPendingContext(null);
+    const uniqueDriveWarnings = Array.from(new Set(driveWarnings.filter(Boolean)));
+    const combinedWarnings = [...(ctx.warnings || []), ...uniqueDriveWarnings];
     setResultSummary({
       createdCount,
       updatedCount,
@@ -644,13 +656,20 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
       previousSyncDate: ctx.previousSyncDate,
       nextSyncDate: ctx.nextDate,
       scannedSections: ctx.scannedSections,
-      warnings: ctx.warnings,
+      warnings: combinedWarnings,
     });
     setSyncState('completed');
     setStageMessage(
-      `Saved cleanly! ${createdCount} new, ${updatedCount} linked/updated${appealsCreatedCount ? `, ${appealsCreatedCount} Appeal + 90-day Reminder` : ''}${billedCount ? `, ${billedCount} Fee Invoice created` : ''} (${totalSkipped} skipped). Watermark: ${ctx.nextDate}`
+      `Saved cleanly! ${createdCount} new, ${updatedCount} linked/updated${driveArchivedCount ? `, ${driveArchivedCount} PDF(s) saved to Drive` : ''}${appealsCreatedCount ? `, ${appealsCreatedCount} Appeal + 90-day Reminder` : ''}${billedCount ? `, ${billedCount} Fee Invoice created` : ''} (${totalSkipped} skipped). Watermark: ${ctx.nextDate}`
     );
-    toast.success('Notices, Replies, Orders & Reminders updated cleanly!');
+    if (driveArchivedCount > 0) {
+      toast.success(`Notices/Orders updated & ${driveArchivedCount} PDF(s) archived to Google Drive!`);
+    } else {
+      toast.success('Notices, Replies, Orders & Reminders updated cleanly!');
+      if (pdfAttachedCount > 0 && uniqueDriveWarnings.length > 0) {
+        toast.info(uniqueDriveWarnings[0]);
+      }
+    }
     } finally {
       savingLockRef.current = false;
     }
