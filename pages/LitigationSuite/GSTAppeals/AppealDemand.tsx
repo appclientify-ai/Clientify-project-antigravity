@@ -7,7 +7,9 @@ import { api } from '../../../services/api.ts';
 import Loader from '../../../components/Loader';
 import NoticeForm from '../../Clientform/NoticeForm';
 import LitigationDetailModal from '../../../components/LitigationDetailModal';
+import { LitigationDocButton, LitigationDocumentModal } from '../../../components/LitigationDocumentModal';
 import GSTPortalLoginModal from '../../../components/GSTPortalLoginModal';
+import { GSTNoticeSyncModal } from '../../../components/GSTNoticeSyncModal';
 import { toast } from 'sonner';
 import { EditableRemark } from '../../../components/EditableRemark';
 import { formatDate } from '../../../dateUtils';
@@ -33,6 +35,7 @@ const AppealDemand: React.FC = () => {
   const [selectedRecord, setSelectedRecord] = useState<Partial<LitigationRecord> | null>(null);
   const [isViewModalOpen, setIsViewModalOpen] = useState(false);
   const [viewingRecord, setViewingRecord] = useState<LitigationRecord | null>(null);
+  const [docModalRecord, setDocModalRecord] = useState<LitigationRecord | null>(null);
 
   const [sectionFilter, setSectionFilter] = useState('All');
   const [targetCategory, setTargetCategory] = useState<LitigationCategory>('Appeal');
@@ -47,6 +50,8 @@ const AppealDemand: React.FC = () => {
 
   const [isLoginBoxOpen, setIsLoginBoxOpen] = useState(false);
   const [selectedClientForLogin, setSelectedClientForLogin] = useState<Client | null>(null);
+  const [isPortalSyncOpen, setIsPortalSyncOpen] = useState(false);
+  const [syncTargetRecord, setSyncTargetRecord] = useState<LitigationRecord | null>(null);
 
   const refreshData = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['gst_appeal_demand'] });
@@ -305,6 +310,16 @@ const AppealDemand: React.FC = () => {
             onImportCSV={handleImportCSV}
             onDownloadTemplate={handleDownloadTemplate}
           />
+
+          <button
+            type="button"
+            onClick={() => { setSyncTargetRecord(null); setIsPortalSyncOpen(true); }}
+            title="Auto-Login & Fetch Appeals, Replies & Orders via Chrome/Edge Extension"
+            className="h-9 bg-emerald-600 hover:bg-emerald-700 text-white font-bold tracking-wide px-2.5 sm:px-3 rounded-lg shadow-2xs transition-all text-xs flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95"
+          >
+            <i className="fas fa-cloud-download-alt text-[11px]" />
+            <span className="whitespace-nowrap">Sync Portal</span>
+          </button>
         </div>
       </div>
 
@@ -403,6 +418,15 @@ const AppealDemand: React.FC = () => {
                       </div>
 
                       <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => { setSyncTargetRecord(rec); setIsPortalSyncOpen(true); }}
+                          title="Fetch Reply / Order Updates for This Appeal from GST Portal"
+                          className="h-7 w-7 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 flex items-center justify-center transition-all cursor-pointer active:scale-95 shrink-0"
+                        >
+                          <i className="fas fa-sync-alt text-[10px]" />
+                        </button>
+                        <LitigationDocButton record={rec} onClick={setDocModalRecord} />
                         <button 
                           type="button"
                           onClick={() => { setViewingRecord(rec); setIsViewModalOpen(true); }} 
@@ -449,7 +473,7 @@ const AppealDemand: React.FC = () => {
                   <th className="px-3 py-2.5 min-w-[110px] whitespace-nowrap">Order Date</th>
                   <th className="px-3 py-2.5 min-w-[170px] text-center whitespace-nowrap">Next Phase Option</th>
                   <th className="px-3 py-2.5 min-w-[150px]">Remark</th>
-                  <th className="sticky top-0 right-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2.5 text-right w-[120px] min-w-[120px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)] border-b border-slate-200/90 dark:border-slate-700/90">Actions</th>
+                  <th className="sticky top-0 right-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2.5 text-right w-[156px] min-w-[156px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)] border-b border-slate-200/90 dark:border-slate-700/90">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
@@ -543,8 +567,17 @@ const AppealDemand: React.FC = () => {
                             }} 
                           />
                         </td>
-                        <td className="sticky right-0 z-20 bg-white/95 dark:bg-slate-900/95 group-hover:bg-indigo-50/20 dark:group-hover:bg-slate-800/40 backdrop-blur-md px-3 py-1.5 text-right w-[120px] min-w-[120px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">
+                        <td className="sticky right-0 z-20 bg-white/95 dark:bg-slate-900/95 group-hover:bg-indigo-50/20 dark:group-hover:bg-slate-800/40 backdrop-blur-md px-3 py-1.5 text-right w-[156px] min-w-[156px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">
                           <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => { setSyncTargetRecord(rec); setIsPortalSyncOpen(true); }}
+                              title="Fetch Reply / Order Updates for This Appeal from GST Portal"
+                              className="h-7 w-7 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 flex items-center justify-center transition-all cursor-pointer active:scale-95 shrink-0"
+                            >
+                              <i className="fas fa-sync-alt text-[10px]" />
+                            </button>
+                            <LitigationDocButton record={rec} onClick={setDocModalRecord} />
                             <button
                               type="button"
                               onClick={() => { setViewingRecord(rec); setIsViewModalOpen(true); }}
@@ -619,6 +652,42 @@ const AppealDemand: React.FC = () => {
 
             {/* Options list */}
             <div className="p-2 space-y-1 overflow-y-auto no-scrollbar flex-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setDocModalRecord(selectedActionRecord);
+                  setActiveActionsId(null);
+                }}
+                className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors text-left cursor-pointer"
+              >
+                <div className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  ⚖️
+                </div>
+                <span className="truncate">
+                  {selectedActionRecord.activeDocType === 'Order'
+                    ? 'View / Share Order PDF'
+                    : 'Upload Order PDF (Delete Notice)'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSyncTargetRecord(selectedActionRecord);
+                  setIsPortalSyncOpen(true);
+                  setActiveActionsId(null);
+                }}
+                className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors text-left cursor-pointer"
+              >
+                <div className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  <i className="fas fa-sync-alt text-xs" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold text-emerald-700 dark:text-emerald-300 truncate">Fetch Replies / Order for This Appeal</div>
+                  <div className="text-[10px] text-slate-400 font-normal truncate">Check Appeal Case Folder &amp; cross-ARN Orders</div>
+                </div>
+              </button>
+
               {/* GST Portal Login */}
               {(() => {
                 const client = clients.find(c => c.id === selectedActionRecord.clientId);
@@ -835,6 +904,16 @@ const AppealDemand: React.FC = () => {
         client={selectedClientForLogin}
       />
 
+      <GSTNoticeSyncModal
+        isOpen={isPortalSyncOpen}
+        onClose={() => { setIsPortalSyncOpen(false); setSyncTargetRecord(null); }}
+        clients={clients}
+        existingRecords={allRecords}
+        scopeCategory="Appeal"
+        targetRecord={syncTargetRecord}
+        onSynced={refreshData}
+      />
+
       <NoticeForm 
         isOpen={isModalOpen} 
         onClose={() => { setIsModalOpen(false); setIsReissueMode(false); }} 
@@ -844,6 +923,20 @@ const AppealDemand: React.FC = () => {
         category={targetCategory} 
         initialData={selectedRecord} 
         isReissue={isReissueMode} 
+      />
+
+      <LitigationDocumentModal
+        isOpen={Boolean(docModalRecord)}
+        onClose={() => setDocModalRecord(null)}
+        record={docModalRecord}
+        client={clients.find(c => c.id === docModalRecord?.clientId) || null}
+        category="Appeal"
+        onUpdateDocument={async (targetRecord, patch) => {
+          const updated = { ...targetRecord, ...patch };
+          await api.saveLitigationRecord(updated);
+          setDocModalRecord(updated);
+          refreshData();
+        }}
       />
     </div>
   );

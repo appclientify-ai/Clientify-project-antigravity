@@ -1,12 +1,12 @@
 import { socketService } from '../../../../services/socket.ts';
 import { useState, useCallback, useEffect } from 'react';
 import { api } from '../../../../services/api';
-import { getStatusLabel } from './MonthlyFilingLogic';
+import { getStatusLabel, nextReturnChallanStatus, ReturnChallanStatus } from './MonthlyFilingLogic';
 
 export interface FilingStatus {
   remark?: string;
   r1: boolean;
-  r3b: boolean | 'Pending' | 'Challan' | 'Filed';
+  r3b: boolean | ReturnChallanStatus;
 }
 
 const STORAGE_KEY = 'clientify_quarterly_filing_v3';
@@ -48,9 +48,7 @@ export const useQuarterlyFilingLogic = (selectedYear: string, selectedQuarter: s
     let newVal: boolean | string;
     if (type === 'r3b') {
       const currentLabel = getStatusLabel(clientData.r3b);
-      if (currentLabel === 'Pending') newVal = 'Challan';
-      else if (currentLabel === 'Challan') newVal = 'Filed';
-      else newVal = 'Pending';
+      newVal = nextReturnChallanStatus(currentLabel);
     } else {
       newVal = !clientData.r1;
     }

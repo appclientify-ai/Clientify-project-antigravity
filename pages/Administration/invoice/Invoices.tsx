@@ -6,8 +6,9 @@ import { InvoiceRecord, Client, InvoiceSettings, PaymentRecord } from '../../../
 import { api } from '../../../services/api.ts';
 import Loader from '../../../components/Loader';
 import { QRCodeSVG } from 'qrcode.react';
-import html2pdf from 'html2pdf.js';
 import { TableFilter } from '../../../components/TableFilter';
+import { SelectedClientBatchInvoiceModal } from '../../../components/SelectedClientBatchInvoiceModal';
+import { InvoiceItemsTable } from '../../../components/InvoiceItemsTable';
 import { formatDate } from '../../../dateUtils.ts';
 import { ViewControl } from '../../../components/ViewControl';
 import { toast } from 'sonner';
@@ -329,81 +330,13 @@ const InvoiceA4Sheet = React.forwardRef<HTMLDivElement, InvoiceA4SheetProps>(
           </div>
 
           {/* 3. Items Table Columns & Spacing */}
-          <div className="mt-3.5 sm:mt-4">
-            <table className="w-full text-left border-collapse table-fixed">
-              <thead>
-                <tr className="border-t-2 border-b-2 border-slate-900 text-[10.5px] sm:text-[11px] font-black uppercase text-slate-900">
-                  <th className="py-2 px-1.5 w-[4%] text-center">#</th>
-                  <th className="py-2 px-2 w-[14%] text-left whitespace-nowrap">PERIOD / AY</th>
-                  <th className="py-2 px-2 w-[12%] text-left whitespace-nowrap">MONTH</th>
-                  <th className="py-2 px-2 w-[32%] text-left whitespace-nowrap">DESCRIPTION OF COMPLIANCE SERVICE</th>
-                  <th className="py-2 px-2 w-[11%] text-center whitespace-nowrap">HSN / SAC</th>
-                  <th className="py-2 px-1.5 w-[7%] text-center whitespace-nowrap">QTY</th>
-                  <th className="py-2 px-2 w-[10%] text-right whitespace-nowrap">RATE (Rs.)</th>
-                  <th className="py-2 px-2 w-[10%] text-right whitespace-nowrap">TOTAL (Rs.)</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-[11px] sm:text-[11.5px] text-slate-800">
-                {(invoice.items || []).map((item, i) => {
-                  const qty = invoice.showQuantity !== false ? (item.quantity !== undefined ? item.quantity : 1) : 1;
-                  const itemTotal = (item.rate || 0) * qty;
-                  return (
-                    <tr key={i} className="hover:bg-slate-50/40">
-                      <td className="py-2 px-1.5 text-center font-medium text-slate-900">{i + 1}</td>
-                      <td className="py-2 px-2 text-left font-medium text-slate-800 whitespace-nowrap">
-                        {item.period || '2026-27'}
-                      </td>
-                      <td className="py-2 px-2 text-left font-medium text-slate-800 whitespace-nowrap">
-                        {item.month || '-'}
-                      </td>
-                      <td className="py-2 px-2 text-left font-medium text-slate-900 leading-snug break-words">
-                        {item.description}
-                      </td>
-                      <td className="py-2 px-2 text-center font-mono text-[10.5px] text-slate-600 whitespace-nowrap">
-                        {item.hsn || '998231'}
-                      </td>
-                      <td className="py-2 px-1.5 text-center font-medium text-slate-800 whitespace-nowrap">
-                        {qty}
-                      </td>
-                      <td className="py-2 px-2 text-right font-mono font-medium text-slate-800 whitespace-nowrap">
-                        {(item.rate || 0).toLocaleString('en-IN')}
-                      </td>
-                      <td className="py-2 px-2 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
-                        {itemTotal.toLocaleString('en-IN')}
-                      </td>
-                    </tr>
-                  );
-                })}
-                {previousDues.map((prevInv) => {
-                  const outstanding = getOutstandingBalance 
-                    ? getOutstandingBalance(prevInv) 
-                    : Math.max(0, (prevInv.balanceDue !== undefined ? prevInv.balanceDue : (prevInv.totalAmount || 0) - (prevInv.amountPaid || 0)));
-                  if (outstanding <= 0) return null;
-                  const cleanPrevNo = (prevInv.invoiceNo || '').replace(/\/+/g, '/').replace(/^\//, 'INV/');
-                  return (
-                    <tr key={`prev-${prevInv.id}`} className="bg-rose-50/40 border-t border-rose-200">
-                      <td className="py-1.5 px-1.5 text-center font-bold text-rose-600">P</td>
-                      <td className="py-1.5 px-2 text-left font-medium text-rose-700 whitespace-nowrap">
-                        {formatDate(prevInv.date)}
-                      </td>
-                      <td className="py-1.5 px-2 text-left font-medium text-rose-700 whitespace-nowrap">-</td>
-                      <td className="py-1.5 px-2 text-left font-medium text-rose-800 leading-snug break-words">
-                        Previous Unpaid Dues &bull; Inv #{cleanPrevNo}
-                      </td>
-                      <td className="py-1.5 px-2 text-center font-mono text-[10px] text-rose-600 whitespace-nowrap">-</td>
-                      <td className="py-1.5 px-1.5 text-center font-medium text-rose-700 whitespace-nowrap">1</td>
-                      <td className="py-1.5 px-2 text-right font-mono font-medium text-rose-700 whitespace-nowrap">
-                        Rs. {outstanding.toLocaleString('en-IN')}
-                      </td>
-                      <td className="py-1.5 px-2 text-right font-mono font-bold text-rose-700 whitespace-nowrap">
-                        Rs. {outstanding.toLocaleString('en-IN')}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <InvoiceItemsTable
+            items={invoice.items || []}
+            showQuantity={invoice.showQuantity !== false}
+            previousDues={previousDues}
+            getOutstandingBalance={getOutstandingBalance}
+            formatDate={formatDate}
+          />
 
           {/* 4. Bank Information & Conditional UPI QR (Left) & Totals + Authorized Signatory (Right) */}
           <div className="mt-4 sm:mt-5 flex justify-between items-start gap-4">
@@ -620,6 +553,7 @@ const Invoices: React.FC<InvoicesProps> = ({ onViewChange }) => {
   const [previewInvoice, setPreviewInvoice] = useState<InvoiceRecord | null>(null);
   const [receiptPreview, setReceiptPreview] = useState<{ pay: PaymentRecord; inv: InvoiceRecord; allPays?: PaymentRecord[] } | null>(null);
   const [activeStatusRowId, setActiveStatusRowId] = useState<string | null>(null);
+  const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
 
   const getStatusDot = (st: string) => {
     switch (st) {
@@ -1162,6 +1096,7 @@ const Invoices: React.FC<InvoicesProps> = ({ onViewChange }) => {
             jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' as const }
           };
 
+          const { default: html2pdf } = await import('html2pdf.js');
           const pdfBlob: Blob = await html2pdf().from(clone).set(opt).output('blob');
           const url = window.URL.createObjectURL(pdfBlob);
           const a = document.createElement('a');
@@ -1383,6 +1318,7 @@ const Invoices: React.FC<InvoicesProps> = ({ onViewChange }) => {
         jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' as const }
       };
 
+      const { default: html2pdf } = await import('html2pdf.js');
       await html2pdf().from(clone).set(opt).save();
       toast.success('A4 PDF Invoice downloaded successfully (1 Page)!');
     } catch (err) {
@@ -1623,6 +1559,16 @@ const Invoices: React.FC<InvoicesProps> = ({ onViewChange }) => {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
             </svg>
             <span>Settings</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsBatchModalOpen(true)}
+            className="bg-emerald-600 text-white font-bold uppercase tracking-wider px-3 sm:px-3.5 h-8 sm:h-8.5 rounded-xl shadow-xs hover:bg-emerald-700 transition-all text-xs flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
+            title="Generate invoices for selected clients (Yearly / Quarterly / Monthly)"
+          >
+            <i className="fas fa-layer-group text-[11px]"></i>
+            <span>Batch Generate</span>
           </button>
 
           <button 
@@ -2818,6 +2764,22 @@ const Invoices: React.FC<InvoicesProps> = ({ onViewChange }) => {
           settings={settings}
           allPayments={receiptPreview.allPays}
           onClose={() => setReceiptPreview(null)}
+        />
+      )}
+
+      {/* Selected-Client Opt-in Batch Invoice Generator */}
+      {isBatchModalOpen && (
+        <SelectedClientBatchInvoiceModal
+          clients={clients}
+          existingInvoices={invoices}
+          settings={settings}
+          onClose={() => setIsBatchModalOpen(false)}
+          onGenerated={() => {
+            queryClient.invalidateQueries({ queryKey: ['invoices'] });
+            queryClient.invalidateQueries({ queryKey: ['category_items', 'invoice'] });
+            refetchModule();
+            refetchPaginated();
+          }}
         />
       )}
     </div>

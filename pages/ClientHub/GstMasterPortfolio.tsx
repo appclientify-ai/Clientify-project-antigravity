@@ -835,8 +835,22 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                           </td>
 
                           {/* Actions */}
-                          <td className="px-3 py-2 text-right overflow-visible whitespace-nowrap min-w-[120px] sticky right-0 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-850 z-10 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.04)]">
+                          <td className="px-3 py-2 text-right overflow-visible whitespace-nowrap min-w-[165px] sticky right-0 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-850 z-10 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.04)]">
                             <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setLoginToolClient(client);
+                                  setLoginPortalType('gst');
+                                  setIsLoginBoxOpen(true);
+                                }}
+                                className="h-7 px-2 rounded-lg border border-indigo-200 dark:border-indigo-800/80 bg-indigo-50/80 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-600 hover:text-white transition-all flex items-center gap-1 shadow-2xs cursor-pointer text-xs font-medium active:scale-95"
+                                title="GST Portal Login (Manual / Auto)"
+                              >
+                                <span>🔐</span>
+                                <span>Login</span>
+                              </button>
                               <button 
                                 type="button"
                                 onClick={() => handleViewProfile(client)}
@@ -1202,14 +1216,15 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
         isOpen={isCertModalOpen}
         onClose={() => setIsCertModalOpen(false)}
         client={selectedClient}
-        onUpdateCertificate={async (b64, name) => {
+        onUpdateCertificate={async (b64, name, cloudMeta) => {
           if (!selectedClient) return;
           const updated: Partial<Client> = {
             ...selectedClient,
             gstProfile: {
               ...(selectedClient.gstProfile as any),
               gstCertificate: b64,
-              gstCertificateName: name
+              gstCertificateName: name,
+              ...(cloudMeta || {})
             }
           };
           await api.saveClient(updated);

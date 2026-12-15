@@ -1,9 +1,16 @@
 import { triggerInAppNotification } from '../components/NotificationCenter';
 import { toast } from 'sonner';
-import firebaseConfig from '../firebase-applet-config.json';
+import {
+  CALENDAR_SCOPES,
+  clearGoogleSession,
+  connectGoogleWithScopes,
+  getGoogleAccessToken,
+  getGoogleAccountEmail,
+  loadGsiScript,
+  GOOGLE_TOKEN_STORAGE_KEY,
+} from './googleWorkspace';
 
-const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || (firebaseConfig as any).oAuthClientId || '780811365983-mcg3jsqjlns18j8gtqjn16e7ql44ijij.apps.googleusercontent.com';
-const SCOPES = 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/userinfo.email';
+export { getGoogleAccessToken, getGoogleAccountEmail, loadGsiScript };
 
 export interface GoogleCalendarPreferences {
   reminders1DayBefore: boolean;
@@ -22,8 +29,7 @@ export const DEFAULT_CALENDAR_PREFS: GoogleCalendarPreferences = {
 };
 
 const PREFS_STORAGE_KEY = 'clientify_google_calendar_prefs_v1';
-const TOKEN_STORAGE_KEY = 'clientify_google_access_token';
-const ACCOUNT_EMAIL_STORAGE_KEY = 'clientify_google_account_email';
+const TOKEN_STORAGE_KEY = GOOGLE_TOKEN_STORAGE_KEY;
 const SYNCED_EVENTS_LOG_KEY = 'clientify_google_synced_event_ids_v1';
 
 export function getCalendarPreferences(): GoogleCalendarPreferences {
@@ -43,22 +49,12 @@ export function saveCalendarPreferences(prefs: Partial<GoogleCalendarPreferences
   return updated;
 }
 
-export function getGoogleAccessToken(): string | null {
-  return sessionStorage.getItem(TOKEN_STORAGE_KEY) || localStorage.getItem(TOKEN_STORAGE_KEY);
-}
-
-export function getGoogleAccountEmail(): string | null {
-  return localStorage.getItem(ACCOUNT_EMAIL_STORAGE_KEY);
-}
-
 export function isGoogleCalendarConnected(): boolean {
   return !!getGoogleAccessToken();
 }
 
 export function disconnectGoogleCalendar(): void {
-  sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-  localStorage.removeItem(TOKEN_STORAGE_KEY);
-  localStorage.removeItem(ACCOUNT_EMAIL_STORAGE_KEY);
+  clearGoogleSession();
   toast.info('Google Calendar disconnected.');
 }
 
@@ -80,83 +76,20 @@ export function markEventAsSynced(id: string) {
   }
 }
 
-// Dynamically load Google Identity Services script
-export function loadGsiScript(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if ((window as any).google?.accounts?.oauth2) {
-      resolve();
-      return;
-    }
-    const existing = document.getElementById('google-gsi-script');
-    if (existing) {
-      existing.addEventListener('load', () => resolve());
-      return;
-    }
-    const script = document.createElement('script');
-    script.id = 'google-gsi-script';
-    script.src = 'https://accounts.google.com/gsi/client';
-    script.async = true;
-    script.defer = true;
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error('Failed to load Google Identity Services SDK.'));
-    document.head.appendChild(script);
-  });
-}
-
 // Prompt OAuth popup to acquire Access Token and fetch user email
 export async function connectGoogleAccount(): Promise<string> {
-  await loadGsiScript();
-
-  if (!(window as any).google?.accounts?.oauth2) {
-    throw new Error('Google Identity Services script failed to initialize.');
+  try {
+    const { accessToken } = await connectGoogleWithScopes(CALENDAR_SCOPES, 'consent');
+    triggerInAppNotification(
+      '✅ Google Calendar Linked',
+      `Connected securely to Google Calendar. Ready to schedule deadlines.`,
+      'success'
+    );
+    return accessToken;
+  } catch (err: any) {
+    triggerInAppNotification('❌ Google Auth Failed', err?.message || 'Authentication denied.', 'urgent');
+    throw err;
   }
-
-  return new Promise((resolve, reject) => {
-    const oauth2 = (window as any).google.accounts.oauth2;
-    const tokenClient = oauth2.initTokenClient({
-      client_id: CLIENT_ID,
-      scope: SCOPES,
-      callback: async (response: any) => {
-        if (response.error) {
-          const errMsg = response.error_description || response.error || 'Authentication denied.';
-          triggerInAppNotification('❌ Google Auth Failed', errMsg, 'urgent');
-          reject(new Error(errMsg));
-          return;
-        }
-
-        if (response.access_token) {
-          sessionStorage.setItem(TOKEN_STORAGE_KEY, response.access_token);
-          localStorage.setItem(TOKEN_STORAGE_KEY, response.access_token);
-
-          // Fetch user email
-          try {
-            const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-              headers: { Authorization: `Bearer ${response.access_token}` },
-            });
-            if (userInfoRes.ok) {
-              const userData = await userInfoRes.json();
-              if (userData.email) {
-                localStorage.setItem(ACCOUNT_EMAIL_STORAGE_KEY, userData.email);
-              }
-            }
-          } catch (err) {
-            console.warn('Could not fetch user profile email:', err);
-          }
-
-          triggerInAppNotification(
-            '✅ Google Calendar Linked',
-            `Connected securely to Google Calendar. Ready to schedule deadlines.`,
-            'success'
-          );
-          resolve(response.access_token);
-        } else {
-          reject(new Error('No access token received from Google.'));
-        }
-      },
-    });
-
-    tokenClient.requestAccessToken({ prompt: 'consent' });
-  });
 }
 
 interface CalendarEventPayload {

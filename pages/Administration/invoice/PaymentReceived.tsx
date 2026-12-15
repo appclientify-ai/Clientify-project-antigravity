@@ -3,12 +3,12 @@ import { useModuleData } from '../../../hooks/useModuleData.ts';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { PaymentRecord, Client, InvoiceSettings, InvoiceRecord } from '../../../types';
-import html2pdf from 'html2pdf.js';
 import { QRCodeSVG } from 'qrcode.react';
 import { toast } from 'sonner';
 import { api } from '../../../services/api.ts';
 import Loader from '../../../components/Loader';
 import { TableFilter } from '../../../components/TableFilter';
+import { InvoiceItemsTable } from '../../../components/InvoiceItemsTable';
 import { ViewControl } from '../../../components/ViewControl';
 import { formatDate } from '../../../dateUtils.ts';
 
@@ -395,6 +395,7 @@ const PaymentReceived: React.FC<PaymentReceivedProps> = ({ onViewChange }) => {
         jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' as const }
       };
 
+      const { default: html2pdf } = await import('html2pdf.js');
       await html2pdf().from(clone).set(opt).save();
       toast.success('A4 Receipt PDF downloaded successfully (1 Page)!');
     } catch (err) {
@@ -533,6 +534,7 @@ const PaymentReceived: React.FC<PaymentReceivedProps> = ({ onViewChange }) => {
         jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' as const }
       };
 
+      const { default: html2pdf } = await import('html2pdf.js');
       const pdfBlob: Blob = await html2pdf().from(clone).set(opt).output('blob');
       const file = new File([pdfBlob], filename, { type: 'application/pdf' });
       const nav = navigator as any;
@@ -1449,73 +1451,11 @@ const PaymentReceived: React.FC<PaymentReceivedProps> = ({ onViewChange }) => {
                         </div>
 
                         {/* 3. Items Table Columns & Spacing (Exact 8 columns matching invoice) */}
-                        <div className="mt-3.5 sm:mt-4">
-                          <table className="w-full text-left border-collapse table-fixed">
-                            <thead>
-                              <tr className="border-t-2 border-b-2 border-slate-900 text-[10.5px] sm:text-[11px] font-black uppercase text-slate-900">
-                                <th className="py-2 px-1.5 w-[4%] text-center">#</th>
-                                <th className="py-2 px-2 w-[14%] text-left whitespace-nowrap">PERIOD / AY</th>
-                                <th className="py-2 px-2 w-[12%] text-left whitespace-nowrap">MONTH</th>
-                                <th className="py-2 px-2 w-[32%] text-left whitespace-nowrap">DESCRIPTION OF COMPLIANCE SERVICE</th>
-                                <th className="py-2 px-2 w-[11%] text-center whitespace-nowrap">HSN / SAC</th>
-                                <th className="py-2 px-1.5 w-[7%] text-center whitespace-nowrap">QTY</th>
-                                <th className="py-2 px-2 w-[10%] text-right whitespace-nowrap">RATE (Rs.)</th>
-                                <th className="py-2 px-2 w-[10%] text-right whitespace-nowrap">TOTAL (Rs.)</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-100 text-[11px] sm:text-[11.5px] text-slate-800">
-                              {previewPayment.inv.items && previewPayment.inv.items.length > 0 ? (
-                                previewPayment.inv.items.map((item, i) => {
-                                  const qty = item.quantity !== undefined ? item.quantity : 1;
-                                  const itemTotal = (item.rate || 0) * qty;
-                                  return (
-                                    <tr key={item.id || i} className="hover:bg-slate-50/40">
-                                      <td className="py-2 px-1.5 text-center font-medium text-slate-900">{i + 1}</td>
-                                      <td className="py-2 px-2 text-left font-medium text-slate-800 whitespace-nowrap">
-                                        {item.period || '2026-27'}
-                                      </td>
-                                      <td className="py-2 px-2 text-left font-medium text-slate-800 whitespace-nowrap">
-                                        {item.month || '-'}
-                                      </td>
-                                      <td className="py-2 px-2 text-left font-medium text-slate-900 leading-snug break-words">
-                                        {item.description}
-                                      </td>
-                                      <td className="py-2 px-2 text-center font-mono text-[10.5px] text-slate-600 whitespace-nowrap">
-                                        {item.hsn || '998231'}
-                                      </td>
-                                      <td className="py-2 px-1.5 text-center font-medium text-slate-800 whitespace-nowrap">
-                                        {qty}
-                                      </td>
-                                      <td className="py-2 px-2 text-right font-mono font-medium text-slate-800 whitespace-nowrap">
-                                        {(item.rate || 0).toLocaleString('en-IN')}
-                                      </td>
-                                      <td className="py-2 px-2 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
-                                        {itemTotal.toLocaleString('en-IN')}
-                                      </td>
-                                    </tr>
-                                  );
-                                })
-                              ) : (
-                                <tr className="hover:bg-slate-50/40">
-                                  <td className="py-2 px-1.5 text-center font-medium text-slate-900">1</td>
-                                  <td className="py-2 px-2 text-left font-medium text-slate-800 whitespace-nowrap">2026-27</td>
-                                  <td className="py-2 px-2 text-left font-medium text-slate-800 whitespace-nowrap">-</td>
-                                  <td className="py-2 px-2 text-left font-medium text-slate-900 leading-snug break-words">
-                                    Statutory Compliance & Legal Advisory Fee
-                                  </td>
-                                  <td className="py-2 px-2 text-center font-mono text-[10.5px] text-slate-600 whitespace-nowrap">998231</td>
-                                  <td className="py-2 px-1.5 text-center font-medium text-slate-800 whitespace-nowrap">1</td>
-                                  <td className="py-2 px-2 text-right font-mono font-medium text-slate-800 whitespace-nowrap">
-                                    {totalPaid.toLocaleString('en-IN')}
-                                  </td>
-                                  <td className="py-2 px-2 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
-                                    {totalPaid.toLocaleString('en-IN')}
-                                  </td>
-                                </tr>
-                              )}
-                            </tbody>
-                          </table>
-                        </div>
+                        <InvoiceItemsTable
+                          items={previewPayment.inv.items || []}
+                          showQuantity={true}
+                          fallbackAmount={totalPaid}
+                        />
 
                         {/* 4. Settlement & Bank Information (Left) & Settlement Totals + Authorized Signatory (Right) */}
                         <div className="mt-4 sm:mt-5 flex justify-between items-start gap-4">

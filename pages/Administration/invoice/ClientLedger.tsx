@@ -7,7 +7,6 @@ import { formatDate } from '../../../dateUtils';
 import { Client, InvoiceRecord, PaymentRecord, InvoiceSettings } from '../../../types';
 import { TableFilter } from '../../../components/TableFilter';
 import { ViewControl } from '../../../components/ViewControl';
-import html2pdf from 'html2pdf.js';
 import { QRCodeSVG } from 'qrcode.react';
 import { toast } from 'sonner';
 
@@ -573,8 +572,10 @@ const ClientLedger: React.FC<ClientLedgerProps> = ({ onBack, onViewChange }) => 
       pagebreak: { mode: ['avoid-all', 'css', 'legacy'] }
     };
     toast.info('Generating A4 Statement PDF...');
-    html2pdf().from(printRef.current).set(opt).save().then(() => {
-      toast.success('A4 Statement PDF downloaded successfully!');
+    import('html2pdf.js').then(({ default: html2pdf }) => {
+      html2pdf().from(printRef.current!).set(opt).save().then(() => {
+        toast.success('A4 Statement PDF downloaded successfully!');
+      });
     });
   };
 

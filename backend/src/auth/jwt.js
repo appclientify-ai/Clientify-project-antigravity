@@ -1,8 +1,8 @@
 import jwt from 'jsonwebtoken';
 
 const SECRET = process.env.JWT_SECRET || 'clientify-secret-key-change-in-production';
-if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
-  console.warn('⚠️ WARNING: JWT_SECRET environment variable is not defined in production environment.');
+if (!process.env.JWT_SECRET) {
+  console.warn('⚠️ WARNING: JWT_SECRET environment variable is not defined. Using fallback development secret — configure JWT_SECRET in .env before production use.');
 }
 
 export const generateToken = (user) => {

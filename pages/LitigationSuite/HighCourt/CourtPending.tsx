@@ -5,9 +5,8 @@ import { useModuleData } from '../../../hooks/useModuleData.ts';
 import { LitigationRecord, Client, LitigationStatus } from '../../../types';
 import { api } from '../../../services/api.ts';
 import Loader from '../../../components/Loader';
-import NoticeForm from '../../Clientform/NoticeForm';
-import LitigationDetailModal from '../../../components/LitigationDetailModal';
-import GSTPortalLoginModal from '../../../components/GSTPortalLoginModal';
+import { LitigationDocButton } from '../../../components/LitigationDocumentModal';
+import { LitigationStageModals } from '../../../components/LitigationStageModals';
 import { toast } from 'sonner';
 import { EditableRemark } from '../../../components/EditableRemark';
 import { formatDate } from '../../../dateUtils';
@@ -39,6 +38,7 @@ const CourtPending: React.FC = () => {
 
   const [isViewModalOpen, setIsViewModalOpen] = useState(false);
   const [viewingRecord, setViewingRecord] = useState<LitigationRecord | null>(null);
+  const [docModalRecord, setDocModalRecord] = useState<LitigationRecord | null>(null);
 
   // 3-dot Action drawer state
   const [activeActionsId, setActiveActionsId] = useState<string | null>(null);
@@ -478,6 +478,7 @@ const CourtPending: React.FC = () => {
                       </button>
 
                       <div className="flex items-center gap-1.5">
+                        <LitigationDocButton record={rec} onClick={setDocModalRecord} />
                         <button 
                           type="button"
                           onClick={() => { setViewingRecord(rec); setIsViewModalOpen(true); }} 
@@ -628,6 +629,7 @@ const CourtPending: React.FC = () => {
                         </td>
                         <td className="sticky right-0 z-20 bg-white/95 dark:bg-slate-900/95 group-hover:bg-indigo-50/20 dark:group-hover:bg-slate-800/40 backdrop-blur-md px-3 py-1.5 text-right w-[120px] min-w-[120px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">
                           <div className="flex items-center justify-end gap-1.5">
+                            <LitigationDocButton record={rec} onClick={setDocModalRecord} />
                             <button
                               type="button"
                               onClick={() => { setViewingRecord(rec); setIsViewModalOpen(true); }}
@@ -853,32 +855,27 @@ const CourtPending: React.FC = () => {
         document.body
       )}
 
-      <LitigationDetailModal
-        isOpen={isViewModalOpen}
-        onClose={() => setIsViewModalOpen(false)}
-        record={viewingRecord}
+      <LitigationStageModals
+        category="HighCourt"
         clients={clients}
-        onEdit={(rec) => {
+        viewingRecord={viewingRecord}
+        isViewModalOpen={isViewModalOpen}
+        onCloseViewModal={() => setIsViewModalOpen(false)}
+        selectedRecord={selectedRecord}
+        isFormModalOpen={isModalOpen}
+        onCloseFormModal={() => setIsModalOpen(false)}
+        onEditRecord={(rec) => {
           setSelectedRecord(rec);
           setIsModalOpen(true);
         }}
-        onDataChange={refreshData}
-      />
-
-      <GSTPortalLoginModal
-        isOpen={isLoginBoxOpen}
-        onClose={() => setIsLoginBoxOpen(false)}
-        client={selectedClientForLogin}
-      />
-
-      <NoticeForm 
-        isOpen={isModalOpen} 
-        onClose={() => setIsModalOpen(false)} 
-        onSave={handleSave} 
-        onDelete={handleDelete} 
-        clients={clients} 
-        category="HighCourt" 
-        initialData={selectedRecord} 
+        onSaveRecord={handleSave}
+        onDeleteRecord={handleDelete}
+        docModalRecord={docModalRecord}
+        setDocModalRecord={setDocModalRecord}
+        isLoginBoxOpen={isLoginBoxOpen}
+        onCloseLoginBox={() => setIsLoginBoxOpen(false)}
+        loginClient={selectedClientForLogin}
+        onRefresh={refreshData}
       />
 
       {isFilingModalOpen && recordToUpdate && (

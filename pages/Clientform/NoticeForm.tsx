@@ -1,8 +1,21 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { LitigationRecord, LitigationCategory, LitigationStatus, Client } from '../../types';
 import { api } from '../../services/api.ts';
 import LitigationGuidelinesModal from '../../components/LitigationGuidelinesModal';
+import {
+  LitigationPortalSyncPanel,
+  LitigationSyncApplyPayload,
+} from '../../components/LitigationPortalSyncPanel';
+import {
+  archiveLitigationDocToGoogleVault,
+  deleteFileFromDrive,
+  getGoogleAccessToken,
+} from '../../services/googleWorkspace';
+import { GSTNoticeSyncModal } from '../../components/GSTNoticeSyncModal';
+import { calculateStatutoryAppealPreDeposit } from '../../services/litigationAutomationService';
+import { formatDate } from '../../dateUtils';
+import { toast } from 'sonner';
 
 interface NoticeFormProps {
   isOpen: boolean;
@@ -25,6 +38,14 @@ const SECTIONS_BY_CATEGORY: Record<string, string[]> = {
 
 const COMMON_PERIODS = ['2024-25', '2023-24', '2022-23', '2021-22'];
 
+const FORM_SUGGESTIONS_BY_CATEGORY: Record<string, string[]> = {
+  Notice: ['DRC-01', 'DRC-01A', 'ASMT-10', 'DRC-07', 'ASMT-12', 'REG-17', 'REG-31'],
+  Appeal: ['APL-01', 'APL-02', 'APL-04', 'Order-in-Original', 'Rectification'],
+  Tribunal: ['APL-05', 'GSTAT-01', 'APL-04 (OIA)'],
+  'High Court': ['Writ Petition (Art 226)', 'GSTAT Appeal u/s 117'],
+  HighCourt: ['Writ Petition (Art 226)', 'GSTAT Appeal u/s 117'],
+};
+
 export const NoticeForm: React.FC<NoticeFormProps> = ({
   isOpen,
   onClose,
@@ -41,22 +62,50 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
   const isHighCourt = (category as string) === 'HighCourt' || (category as string) === 'High Court';
 
   const [isGuidelinesOpen, setIsGuidelinesOpen] = useState(false);
+  const [isPortalNoticeSyncOpen, setIsPortalNoticeSyncOpen] = useState(false);
+  const [showPortalSync, setShowPortalSync] = useState(false);
+  const [isUploadingDoc, setIsUploadingDoc] = useState(false);
+  const noticeDocInputRef = useRef<HTMLInputElement>(null);
+  const orderDocInputRef = useRef<HTMLInputElement>(null);
 
   const [formData, setFormData] = useState<Partial<LitigationRecord>>({
     status: 'Pending',
     category: category,
+    formType: '',
     taxPeriod: '',
     section: '',
     referenceNo: '',
+    arn: '',
+    din: '',
     filingNo: '',
+    caseNo: '',
+    issuingAuthority: '',
+    oioRefNo: '',
+    oioDate: '',
     issuedDate: '',
     dueDate: '',
     filedDate: '',
+    hearingDate: '',
     replyReferenceNo: '',
     orderDate: '',
+    taxAmount: undefined,
+    interestAmount: undefined,
+    penaltyAmount: undefined,
+    totalDemandAmount: undefined,
+    preDepositAmount: undefined,
     remarks: '',
     isReissued: false,
-    caseHistory: ''
+    caseHistory: '',
+    activeDocType: undefined,
+    activeDocData: '',
+    activeDocName: '',
+    activeDocDriveId: '',
+    activeDocDriveUrl: '',
+    activeDocGmailId: '',
+    activeDocGmailUrl: '',
+    activeDocGmailAccount: '',
+    activeDocSavedAt: '',
+    noticeDocClearedForOrder: false,
   });
 
   const [dbClients, setDbClients] = useState<Client[]>(propClients || []);
@@ -102,6 +151,10 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
         const prevDetails = `\n\n--- PREVIOUS ${prevCategory.toUpperCase()} DETAILS ---\nOrder Ref: ${initialData.referenceNo || 'N/A'}\nOrder Date: ${oDate}\nSection: ${initialData.section ? `U/s ${initialData.section}` : 'N/A'}\nPrevious Due: ${initialData.dueDate || 'N/A'}\nFiled Date: ${initialData.filedDate || 'N/A'}`;
 
         const defaultSection = category === 'Tribunal' ? '112' : (category === 'HighCourt' || (category as string) === 'High Court' ? '117' : initialData.section || '');
+        const preDep =
+          category === 'Appeal' && !initialData.preDepositAmount
+            ? calculateStatutoryAppealPreDeposit(initialData.taxAmount, initialData.totalDemandAmount).amount || undefined
+            : initialData.preDepositAmount;
 
         setFormData({
           ...rest,
@@ -114,17 +167,36 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
           filedDate: '',
           replyReferenceNo: '',
           orderDate: oDate,
+          preDepositAmount: preDep,
           remarks: (rest.remarks ? rest.remarks + '\n' : '') + prevDetails,
-          isReissued: true
+          isReissued: true,
+          // Start escalated stage without carrying stale lower-stage Notice PDF
+          activeDocType: undefined,
+          activeDocData: '',
+          activeDocName: '',
+          activeDocDriveId: '',
+          activeDocDriveUrl: '',
+          activeDocGmailId: '',
+          activeDocGmailUrl: '',
+          activeDocGmailAccount: '',
+          activeDocSavedAt: '',
+          noticeDocClearedForOrder: false,
         });
       } else {
         setFormData({
           ...initialData,
           category: category,
           status: (initialData.status as string) === 'Dropped' ? 'Drop' : (initialData.status || 'Pending'),
+          formType: initialData.formType || '',
+          arn: initialData.arn || '',
+          din: initialData.din || '',
+          issuingAuthority: initialData.issuingAuthority || '',
+          oioRefNo: initialData.oioRefNo || '',
+          oioDate: initialData.oioDate || '',
           filingNo: initialData.filingNo || '',
           caseNo: initialData.caseNo || '',
           filedDate: initialData.filedDate || '',
+          hearingDate: initialData.hearingDate || '',
           replyReferenceNo: initialData.replyReferenceNo || '',
           orderDate: initialData.orderDate || initialData.aioDate || initialData.tioDate || initialData.oioDate || '',
           caseHistory: initialData.caseHistory || ''
@@ -135,22 +207,45 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
       setFormData({
         status: 'Pending',
         category: category,
+        formType: '',
         taxPeriod: '',
         section: '',
         referenceNo: '',
+        arn: '',
+        din: '',
         filingNo: '',
         caseNo: '',
+        issuingAuthority: '',
+        oioRefNo: '',
+        oioDate: '',
         issuedDate: '',
         dueDate: '',
         filedDate: '',
+        hearingDate: '',
         replyReferenceNo: '',
         orderDate: '',
+        taxAmount: undefined,
+        interestAmount: undefined,
+        penaltyAmount: undefined,
+        totalDemandAmount: undefined,
+        preDepositAmount: undefined,
         remarks: '',
         isReissued: false,
-        caseHistory: ''
+        caseHistory: '',
+        activeDocType: undefined,
+        activeDocData: '',
+        activeDocName: '',
+        activeDocDriveId: '',
+        activeDocDriveUrl: '',
+        activeDocGmailId: '',
+        activeDocGmailUrl: '',
+        activeDocGmailAccount: '',
+        activeDocSavedAt: '',
+        noticeDocClearedForOrder: false,
       });
       setSearchQuery('');
     }
+    setShowPortalSync(false);
   }, [initialData, isOpen, category, isReissue]);
 
   // Selected client lookup
@@ -198,6 +293,268 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
     d.setDate(d.getDate() + days);
     const newDueDate = d.toISOString().split('T')[0];
     setFormData(prev => ({ ...prev, dueDate: newDueDate }));
+  };
+
+  const handleAmountChange = (
+    field: 'taxAmount' | 'interestAmount' | 'penaltyAmount' | 'totalDemandAmount' | 'preDepositAmount',
+    rawVal: string
+  ) => {
+    const num = rawVal.trim() === '' ? undefined : Number(rawVal);
+    const cleanNum = num !== undefined && Number.isFinite(num) ? num : undefined;
+
+    setFormData(prev => {
+      const next = { ...prev, [field]: cleanNum };
+      if (field === 'taxAmount' || field === 'interestAmount' || field === 'penaltyAmount') {
+        const sum =
+          (Number(next.taxAmount) || 0) +
+          (Number(next.interestAmount) || 0) +
+          (Number(next.penaltyAmount) || 0);
+        if (sum > 0) {
+          next.totalDemandAmount = Number(sum.toFixed(2));
+        }
+      }
+      if (isAppeal && (field === 'taxAmount' || field === 'totalDemandAmount') && !prev.preDepositAmount) {
+        const preDep = calculateStatutoryAppealPreDeposit(next.taxAmount, next.totalDemandAmount).amount;
+        if (preDep > 0) next.preDepositAmount = preDep;
+      }
+      return next;
+    });
+  };
+
+  const applyPortalSyncPayload = (payload: LitigationSyncApplyPayload) => {
+    const matched = payload.matchedClientId
+      ? dbClients.find(c => c.id === payload.matchedClientId)
+      : undefined;
+
+    if (matched) {
+      setSearchQuery(matched.tradeName || matched.legalName);
+    }
+
+    setFormData(prev => {
+      const replacingNoticeWithOrder =
+        payload.activeDocType === 'Order' &&
+        (prev.activeDocType === 'Notice' || Boolean(payload.noticeDocClearedForOrder));
+
+      const next: Partial<LitigationRecord> = {
+        ...prev,
+        ...(matched
+          ? { clientId: matched.id, clientName: matched.tradeName || matched.legalName }
+          : {}),
+        formType: payload.formType || prev.formType,
+        referenceNo: payload.referenceNo || prev.referenceNo,
+        arn: payload.arn || prev.arn,
+        din: payload.din || prev.din,
+        filingNo: payload.filingNo || prev.filingNo,
+        oioRefNo: payload.oioRefNo || prev.oioRefNo,
+        oioDate: payload.oioDate || prev.oioDate,
+        section: payload.section || prev.section,
+        taxPeriod: payload.taxPeriod || prev.taxPeriod,
+        issuingAuthority: payload.issuingAuthority || prev.issuingAuthority,
+        issuedDate: payload.issuedDate || prev.issuedDate,
+        dueDate: payload.dueDate || prev.dueDate,
+        filedDate: payload.filedDate || prev.filedDate,
+        hearingDate: payload.hearingDate || prev.hearingDate,
+        orderDate: payload.orderDate || prev.orderDate,
+        taxAmount: payload.taxAmount !== undefined ? payload.taxAmount : prev.taxAmount,
+        interestAmount: payload.interestAmount !== undefined ? payload.interestAmount : prev.interestAmount,
+        penaltyAmount: payload.penaltyAmount !== undefined ? payload.penaltyAmount : prev.penaltyAmount,
+        totalDemandAmount:
+          payload.totalDemandAmount !== undefined ? payload.totalDemandAmount : prev.totalDemandAmount,
+        preDepositAmount:
+          payload.preDepositAmount !== undefined ? payload.preDepositAmount : prev.preDepositAmount,
+        status: payload.suggestedStatus || prev.status,
+      };
+
+      if (payload.activeDocData) {
+        next.activeDocType = payload.activeDocType;
+        next.activeDocData = payload.activeDocData;
+        next.activeDocName = payload.activeDocName;
+        next.activeDocDriveId = payload.activeDocDriveId || '';
+        next.activeDocDriveUrl = payload.activeDocDriveUrl || '';
+        next.activeDocGmailId = payload.activeDocGmailId || '';
+        next.activeDocGmailUrl = payload.activeDocGmailUrl || '';
+        next.activeDocGmailAccount = payload.activeDocGmailAccount || '';
+        next.activeDocSavedAt = payload.activeDocSavedAt || new Date().toISOString();
+        next.noticeDocClearedForOrder = replacingNoticeWithOrder || payload.activeDocType === 'Order';
+      }
+
+      return next;
+    });
+  };
+
+  const handleFormDocUpload = (targetDocType: 'Notice' | 'Order') => (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    if (file.size > 15 * 1024 * 1024) {
+      toast.error('Document size must be under 15MB');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = async ev => {
+      const base64 = String(ev.target?.result || '');
+      if (!base64) return;
+
+      setIsUploadingDoc(true);
+      try {
+        const hadNoticeDoc =
+          formData.activeDocType === 'Notice' ||
+          Boolean(formData.activeDocData || formData.activeDocDriveId);
+        const previousNoticeDriveId =
+          targetDocType === 'Order' && formData.activeDocType === 'Notice'
+            ? formData.activeDocDriveId
+            : undefined;
+
+        let extracted: Record<string, any> = {};
+        if (file.name.toLowerCase().endsWith('.pdf')) {
+          try {
+            const res = await api.parseLitigationPdf(base64, file.name, category);
+            extracted = res.parsed || {};
+          } catch {
+            // Non-blocking fallback for scanned PDFs
+          }
+        }
+
+        const matchedFromPdf = extracted.gstin
+          ? dbClients.find(
+              c =>
+                (c.gstProfile?.gstin || '').trim().toUpperCase() ===
+                String(extracted.gstin).trim().toUpperCase()
+            )
+          : undefined;
+        const activeClientObj = matchedFromPdf || selectedClient;
+
+        let cloudMeta: Partial<LitigationRecord> = {
+          activeDocDriveId: '',
+          activeDocDriveUrl: '',
+          activeDocGmailId: '',
+          activeDocGmailUrl: '',
+          activeDocGmailAccount: '',
+          activeDocSavedAt: new Date().toISOString(),
+        };
+
+        if (getGoogleAccessToken()) {
+          const archived = await archiveLitigationDocToGoogleVault({
+            dataUrl: base64,
+            fileName: file.name,
+            gstin: activeClientObj?.gstProfile?.gstin || extracted.gstin || '',
+            clientName:
+              activeClientObj?.tradeName ||
+              activeClientObj?.legalName ||
+              formData.clientName ||
+              'Client',
+            category,
+            docType: targetDocType,
+            formType: extracted.formType || formData.formType,
+            referenceNo: extracted.referenceNo || formData.referenceNo,
+            arn: extracted.arn || formData.arn,
+            previousNoticeDriveId,
+          });
+          cloudMeta = {
+            activeDocDriveId: archived.driveId || '',
+            activeDocDriveUrl: archived.driveUrl || '',
+            activeDocGmailId: archived.gmailId || '',
+            activeDocGmailUrl: archived.gmailUrl || '',
+            activeDocGmailAccount: archived.gmailAccount || '',
+            activeDocSavedAt: archived.savedAt || new Date().toISOString(),
+          };
+          if (archived.warnings.length > 0) {
+            toast.warning(archived.warnings[0]);
+          }
+        } else if (previousNoticeDriveId) {
+          await deleteFileFromDrive(previousNoticeDriveId, { interactive: false });
+        }
+
+        if (matchedFromPdf && !formData.clientId) {
+          setSearchQuery(matchedFromPdf.tradeName || matchedFromPdf.legalName);
+        }
+
+        setFormData(prev => ({
+          ...prev,
+          ...(matchedFromPdf && !prev.clientId
+            ? {
+                clientId: matchedFromPdf.id,
+                clientName: matchedFromPdf.tradeName || matchedFromPdf.legalName,
+              }
+            : {}),
+          formType: extracted.formType || prev.formType,
+          arn: extracted.arn || prev.arn,
+          din: extracted.din || prev.din,
+          issuingAuthority: extracted.issuingAuthority || prev.issuingAuthority,
+          referenceNo:
+            targetDocType === 'Notice'
+              ? extracted.referenceNo || prev.referenceNo
+              : prev.referenceNo || extracted.referenceNo,
+          section: extracted.section || prev.section,
+          taxPeriod: extracted.taxPeriod || prev.taxPeriod,
+          issuedDate: extracted.issuedDate || prev.issuedDate,
+          dueDate: extracted.dueDate || prev.dueDate,
+          hearingDate: extracted.hearingDate || prev.hearingDate,
+          orderDate:
+            targetDocType === 'Order'
+              ? extracted.orderDate || prev.orderDate || new Date().toISOString().split('T')[0]
+              : prev.orderDate,
+          taxAmount: extracted.taxAmount !== undefined ? extracted.taxAmount : prev.taxAmount,
+          interestAmount:
+            extracted.interestAmount !== undefined ? extracted.interestAmount : prev.interestAmount,
+          penaltyAmount:
+            extracted.penaltyAmount !== undefined ? extracted.penaltyAmount : prev.penaltyAmount,
+          totalDemandAmount:
+            extracted.totalDemandAmount !== undefined
+              ? extracted.totalDemandAmount
+              : prev.totalDemandAmount,
+          preDepositAmount:
+            extracted.preDepositAmount !== undefined
+              ? extracted.preDepositAmount
+              : prev.preDepositAmount,
+          status:
+            targetDocType === 'Order' &&
+            (prev.status === 'Pending' || prev.status === 'Filed') &&
+            (extracted.suggestedStatus === 'Drop' || extracted.suggestedStatus === 'Demand')
+              ? extracted.suggestedStatus
+              : prev.status,
+          ...cloudMeta,
+          activeDocType: targetDocType,
+          activeDocData: base64,
+          activeDocName: file.name,
+          noticeDocClearedForOrder:
+            targetDocType === 'Order' ? Boolean(hadNoticeDoc || prev.noticeDocClearedForOrder) : false,
+        }));
+
+        toast.success(
+          targetDocType === 'Order'
+            ? 'Order PDF uploaded & prior Notice PDF deleted!'
+            : 'Notice PDF uploaded & parsed!'
+        );
+      } catch (err: any) {
+        toast.error(err?.message || 'Document upload failed');
+      } finally {
+        setIsUploadingDoc(false);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleClearFormDoc = async () => {
+    if (formData.activeDocDriveId) {
+      await deleteFileFromDrive(formData.activeDocDriveId, { interactive: false });
+    }
+    setFormData(prev => ({
+      ...prev,
+      activeDocType: undefined,
+      activeDocData: '',
+      activeDocName: '',
+      activeDocDriveId: '',
+      activeDocDriveUrl: '',
+      activeDocGmailId: '',
+      activeDocGmailUrl: '',
+      activeDocSavedAt: '',
+    }));
+    toast.info('Attached PDF removed');
   };
 
   if (!isOpen) return null;
@@ -279,6 +636,19 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
             </h3>
           </div>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowPortalSync(s => !s)}
+              className={`px-3 py-1.5 rounded-xl border font-black text-xs uppercase tracking-wider transition-all flex items-center gap-1.5 shadow-sm ${
+                showPortalSync
+                  ? 'bg-emerald-500 text-white border-emerald-400'
+                  : 'bg-indigo-600 text-white border-indigo-400 hover:bg-indigo-500'
+              }`}
+              title="Login to GST Portal or Upload Notice/Order PDF to auto-fill & sync Gmail Vault"
+            >
+              <i className="fas fa-bolt text-[11px]"></i>
+              <span>Portal / PDF Sync</span>
+            </button>
             <button
               type="button"
               onClick={() => setIsGuidelinesOpen(true)}
@@ -392,23 +762,62 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
             </div>
 
             {selectedClient ? (
-              <div className="bg-white p-3.5 rounded-xl border border-indigo-200 shadow-xs flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-sm font-black text-slate-900 truncate">{selectedClient.tradeName || selectedClient.legalName}</p>
-                  <div className="flex items-center gap-2 mt-0.5">
-                    <span className="text-[11px] font-mono font-black text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-100">
-                      {selectedClient.gstProfile?.gstin || 'NO GSTIN'}
-                    </span>
-                    {selectedClient.legalName && selectedClient.tradeName && (
-                      <span className="text-[10px] font-bold text-slate-400 truncate">
-                        ({selectedClient.legalName})
+              <div className="space-y-2">
+                <div className="bg-white p-3.5 rounded-xl border border-indigo-200 shadow-xs flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-black text-slate-900 truncate">{selectedClient.tradeName || selectedClient.legalName}</p>
+                    <div className="flex items-center gap-2 mt-0.5">
+                      <span className="text-[11px] font-mono font-black text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-100">
+                        {selectedClient.gstProfile?.gstin || 'NO GSTIN'}
                       </span>
-                    )}
+                      {selectedClient.legalName && selectedClient.tradeName && (
+                        <span className="text-[10px] font-bold text-slate-400 truncate">
+                          ({selectedClient.legalName})
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="h-8 w-8 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                    <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>
                   </div>
                 </div>
-                <div className="h-8 w-8 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-                  <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>
-                </div>
+                {(isNotice || isAppeal) && selectedClient.gstProfile?.gstin && (
+                  <div className="bg-emerald-50/90 border border-emerald-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="min-w-0 text-[11px] text-emerald-950 leading-snug">
+                      <div className="font-black uppercase tracking-wider text-emerald-800 flex items-center gap-1.5">
+                        <i className="fas fa-history text-[10px]" />
+                        <span>
+                          {(isAppeal
+                            ? selectedClient.gstProfile?.lastAppealSyncDate
+                            : selectedClient.gstProfile?.lastNoticeSyncDate)
+                            ? `Last ${category} Portal Sync: ${formatDate(
+                                isAppeal
+                                  ? selectedClient.gstProfile?.lastAppealSyncDate
+                                  : selectedClient.gstProfile?.lastNoticeSyncDate
+                              )}`
+                            : `No Prior ${category} Portal Sync Stored`}
+                        </span>
+                      </div>
+                      <p className="text-[10px] font-semibold text-emerald-800/80 mt-0.5">
+                        Fetches only notices/orders after last synced date &amp; auto-matches new orders with this party&apos;s old notices.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsPortalNoticeSyncOpen(true)}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black uppercase tracking-wider shadow-xs transition-all cursor-pointer active:scale-95 flex items-center gap-1.5 shrink-0"
+                    >
+                      <i className="fas fa-cloud-download-alt text-[10px]" />
+                      <span>
+                        {(isAppeal
+                          ? selectedClient.gstProfile?.lastAppealSyncDate
+                          : selectedClient.gstProfile?.lastNoticeSyncDate)
+                          ? 'Sync After Last Date'
+                          : 'Auto-Fetch From Portal'}
+                      </span>
+                    </button>
+                  </div>
+                )}
               </div>
             ) : formData.clientName && !formData.clientId ? (
               <div className="bg-white p-3.5 rounded-xl border border-amber-200 shadow-xs flex items-center justify-between gap-3">
@@ -470,6 +879,19 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
               </div>
             )}
           </div>
+
+          {showPortalSync && (
+            <LitigationPortalSyncPanel
+              category={category}
+              client={selectedClient || null}
+              clients={dbClients}
+              existingDocType={formData.activeDocType}
+              existingDocName={formData.activeDocName}
+              existingDocDriveId={formData.activeDocDriveId}
+              onApply={applyPortalSyncPayload}
+              onClose={() => setShowPortalSync(false)}
+            />
+          )}
 
           {/* SECTION 2: Notice / Appeal Specifications */}
           <div className="space-y-4">
@@ -544,38 +966,134 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
               </div>
             </div>
 
-            {/* Reference & Filing Numbers */}
-            <div className={`grid grid-cols-1 ${isTribunal ? 'sm:grid-cols-1' : 'sm:grid-cols-2'} gap-4`}>
+            {/* Form Type & Adjudicating Authority */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label className="text-[10px] font-black uppercase text-slate-500 tracking-wider block">
-                  {isHighCourt ? 'Impugned GSTAT Order No / Ref' : isTribunal ? 'Order-In-Appeal (OIA) No / Ref' : isAppeal ? 'Appeal ARN / Order No' : 'Notice Reference No / DIN'} <span className="text-red-500">*</span>
+                  GST Form Type
+                </label>
+                <input
+                  type="text"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 font-bold text-xs outline-none focus:bg-white focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 uppercase"
+                  placeholder={isAppeal ? 'e.g. APL-01, APL-04, Order-in-Original' : 'e.g. DRC-01, ASMT-10, DRC-07'}
+                  value={formData.formType || ''}
+                  onChange={e => setFormData({ ...formData, formType: e.target.value })}
+                />
+                <div className="flex flex-wrap gap-1 pt-1">
+                  {(FORM_SUGGESTIONS_BY_CATEGORY[category] || FORM_SUGGESTIONS_BY_CATEGORY.Notice).map(ft => (
+                    <button
+                      key={ft}
+                      type="button"
+                      onClick={() => setFormData(prev => ({ ...prev, formType: ft }))}
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all ${
+                        formData.formType === ft
+                          ? 'bg-indigo-600 text-white font-black'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      {ft}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-black uppercase text-slate-500 tracking-wider block">
+                  Issuing / Adjudicating Authority
+                </label>
+                <input
+                  type="text"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 font-bold text-xs outline-none focus:bg-white focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600"
+                  placeholder="e.g. Assistant Commissioner, Ward / Division / JC Appeals"
+                  value={formData.issuingAuthority || ''}
+                  onChange={e => setFormData({ ...formData, issuingAuthority: e.target.value })}
+                />
+              </div>
+            </div>
+
+            {/* Reference, ARN, DIN & Filing Numbers */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-black uppercase text-slate-500 tracking-wider block">
+                  {isHighCourt ? 'Impugned GSTAT Order No / Ref' : isTribunal ? 'Order-In-Appeal (OIA) No / Ref' : isAppeal ? 'Notice / Order Reference No' : 'Notice / Order Reference No'} <span className="text-red-500">*</span>
                 </label>
                 <input
                   required
                   type="text"
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 font-bold text-xs outline-none focus:bg-white focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 font-mono uppercase"
-                  placeholder={isHighCourt ? 'e.g. GSTAT-DEL/ORDER/2024/01' : isTribunal ? 'e.g. OIA-GSTAT-2023-24/105' : isAppeal ? 'e.g. APL-01 ARN' : 'e.g. ZD2703241234567'}
+                  placeholder={isHighCourt ? 'e.g. GSTAT-DEL/ORDER/2024/01' : isTribunal ? 'e.g. OIA-GSTAT-2023-24/105' : 'e.g. ZD2703241234567'}
                   value={formData.referenceNo || ''}
                   onChange={e => setFormData({ ...formData, referenceNo: e.target.value })}
                 />
               </div>
 
-              {!isTribunal && (
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-black uppercase text-slate-500 tracking-wider block">
+                  ARN (Application Reference No)
+                </label>
+                <input
+                  type="text"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 font-bold text-xs outline-none focus:bg-white focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 font-mono uppercase"
+                  placeholder="e.g. AA2703241234567 / MA..."
+                  value={formData.arn || ''}
+                  onChange={e => setFormData({ ...formData, arn: e.target.value })}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-black uppercase text-slate-500 tracking-wider block">
+                  DIN / RFN (Document Identification No)
+                </label>
+                <input
+                  type="text"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 font-bold text-xs outline-none focus:bg-white focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 font-mono uppercase"
+                  placeholder="e.g. 20240356YY000000123A"
+                  value={formData.din || ''}
+                  onChange={e => setFormData({ ...formData, din: e.target.value })}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-black uppercase text-slate-500 tracking-wider block flex items-center justify-between">
+                  <span>{isHighCourt ? 'HC Filing / Writ No.' : 'Filing No. / Case No.'}</span>
+                </label>
+                <input
+                  type="text"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 font-bold text-xs outline-none focus:bg-white focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 font-mono uppercase"
+                  placeholder={isHighCourt ? 'e.g. WP-12345/2024' : 'e.g. FIL-12345'}
+                  value={formData.filingNo || ''}
+                  onChange={e => setFormData({ ...formData, filingNo: e.target.value })}
+                />
+              </div>
+            </div>
+
+            {(isAppeal || isTribunal || isHighCourt) && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-black uppercase text-slate-500 tracking-wider block flex items-center justify-between">
-                    <span>Filing No.</span>
-                    {isHighCourt && <span className="text-[9px] text-indigo-600 font-bold lowercase">hc filing no</span>}
+                  <label className="text-[10px] font-black uppercase text-indigo-600 tracking-wider block">
+                    Impugned Order-in-Original (OIO) No
                   </label>
                   <input
                     type="text"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 font-bold text-xs outline-none focus:bg-white focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 font-mono uppercase"
-                    placeholder={isHighCourt ? 'e.g. HC/FIL/2024/00192' : 'e.g. FIL-12345'}
-                    value={formData.filingNo || ''}
-                    onChange={e => setFormData({ ...formData, filingNo: e.target.value })}
+                    className="w-full bg-indigo-50/40 border border-indigo-200 rounded-xl p-3 font-bold text-xs outline-none focus:bg-white focus:ring-2 focus:ring-indigo-600/20 font-mono uppercase"
+                    placeholder="e.g. ZD2701240012345 / OIO-2024/12"
+                    value={formData.oioRefNo || ''}
+                    onChange={e => setFormData({ ...formData, oioRefNo: e.target.value })}
                   />
                 </div>
-              )}
-            </div>
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-black uppercase text-indigo-600 tracking-wider block">
+                    Impugned OIO Date
+                  </label>
+                  <input
+                    type="date"
+                    className="w-full bg-indigo-50/40 border border-indigo-200 rounded-xl p-3 font-bold text-xs outline-none focus:bg-white focus:ring-2 focus:ring-indigo-600/20 font-mono uppercase"
+                    value={formData.oioDate || ''}
+                    onChange={e => setFormData({ ...formData, oioDate: e.target.value })}
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           {/* SECTION 3: Key Timeline & Dates */}
@@ -692,6 +1210,106 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
                   value={formData.dueDate || ''}
                   onChange={e => setFormData({ ...formData, dueDate: e.target.value })}
                 />
+              </div>
+
+              {/* Personal Hearing Date */}
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-black uppercase text-slate-500 tracking-wider block">
+                  Personal Hearing Date (PH)
+                </label>
+                <input
+                  type="date"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 font-bold text-xs outline-none focus:bg-white focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 font-mono uppercase"
+                  value={formData.hearingDate || ''}
+                  onChange={e => setFormData({ ...formData, hearingDate: e.target.value })}
+                />
+              </div>
+
+              {/* Order Date */}
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-black uppercase text-slate-500 tracking-wider block">
+                  Order / Adjudication Date
+                </label>
+                <input
+                  type="date"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 font-bold text-xs outline-none focus:bg-white focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 font-mono uppercase"
+                  value={formData.orderDate || ''}
+                  onChange={e => setFormData({ ...formData, orderDate: e.target.value })}
+                />
+              </div>
+            </div>
+
+            {/* Demand & Pre-Deposit Financial Breakdown */}
+            <div className="bg-slate-50/80 border border-slate-200 rounded-2xl p-3.5 space-y-2.5">
+              <div className="text-[10px] font-black uppercase tracking-wider text-slate-500 flex items-center justify-between">
+                <span>Demand & Pre-Deposit Exposure (₹)</span>
+                {formData.totalDemandAmount !== undefined && (
+                  <span className="text-rose-700 font-extrabold">
+                    Total Demand: ₹{Number(formData.totalDemandAmount || 0).toLocaleString('en-IN')}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                <div>
+                  <label className="text-[9px] font-bold uppercase text-slate-400 block mb-1">Tax (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    placeholder="0"
+                    className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs font-bold font-mono outline-none focus:border-indigo-500"
+                    value={formData.taxAmount ?? ''}
+                    onChange={e => handleAmountChange('taxAmount', e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="text-[9px] font-bold uppercase text-slate-400 block mb-1">Interest (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    placeholder="0"
+                    className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs font-bold font-mono outline-none focus:border-indigo-500"
+                    value={formData.interestAmount ?? ''}
+                    onChange={e => handleAmountChange('interestAmount', e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="text-[9px] font-bold uppercase text-slate-400 block mb-1">Penalty (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    placeholder="0"
+                    className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs font-bold font-mono outline-none focus:border-indigo-500"
+                    value={formData.penaltyAmount ?? ''}
+                    onChange={e => handleAmountChange('penaltyAmount', e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="text-[9px] font-bold uppercase text-rose-600 block mb-1">Total Demand</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    placeholder="0"
+                    className="w-full bg-rose-50/50 border border-rose-200 rounded-lg px-2.5 py-2 text-xs font-black font-mono text-rose-700 outline-none focus:border-rose-500"
+                    value={formData.totalDemandAmount ?? ''}
+                    onChange={e => handleAmountChange('totalDemandAmount', e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="text-[9px] font-bold uppercase text-indigo-600 block mb-1">Pre-Deposit</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    placeholder="10% / 20%"
+                    className="w-full bg-indigo-50/50 border border-indigo-200 rounded-lg px-2.5 py-2 text-xs font-bold font-mono text-indigo-700 outline-none focus:border-indigo-500"
+                    value={formData.preDepositAmount ?? ''}
+                    onChange={e => handleAmountChange('preDepositAmount', e.target.value)}
+                  />
+                </div>
               </div>
             </div>
           </div>
@@ -885,7 +1503,123 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
             )}
           </div>
 
-          {/* SECTION 5: Case History & Staff Remarks */}
+          {/* SECTION 5: Notice / Order PDF Vault (Strict Notice->Order Replace & Delete) */}
+          <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-[11px] font-black uppercase text-slate-600 tracking-wider flex items-center gap-1.5">
+                  <i className="fas fa-folder-open text-indigo-600"></i>
+                  5. Notice / Order Document Vault (Gmail & Drive Link)
+                </h4>
+                <p className="text-[10px] text-slate-500 mt-0.5">
+                  Store the Notice PDF while pending. When Order PDF is uploaded, the Notice copy is automatically deleted.
+                </p>
+              </div>
+              {formData.activeDocType && (
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                    formData.activeDocType === 'Order'
+                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                      : 'bg-amber-100 text-amber-800 border border-amber-200'
+                  }`}
+                >
+                  {formData.activeDocType === 'Order' ? '⚖️ Order Copy Stored' : '📄 Notice Copy Stored'}
+                </span>
+              )}
+            </div>
+
+            {formData.noticeDocClearedForOrder && formData.activeDocType === 'Order' && (
+              <div className="text-[10px] bg-emerald-50 border border-emerald-200 text-emerald-800 px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5">
+                <i className="fas fa-check-circle text-emerald-600"></i>
+                Notice copy was deleted automatically upon storing the final Order PDF.
+              </div>
+            )}
+
+            <input
+              ref={noticeDocInputRef}
+              type="file"
+              accept="application/pdf,.pdf,image/*"
+              className="hidden"
+              onChange={handleFormDocUpload('Notice')}
+            />
+            <input
+              ref={orderDocInputRef}
+              type="file"
+              accept="application/pdf,.pdf,image/*"
+              className="hidden"
+              onChange={handleFormDocUpload('Order')}
+            />
+
+            <div className="flex flex-wrap items-center gap-2">
+              {formData.activeDocType !== 'Order' && (
+                <button
+                  type="button"
+                  disabled={isUploadingDoc}
+                  onClick={() => noticeDocInputRef.current?.click()}
+                  className="px-3 py-2 rounded-xl bg-white border border-slate-300 hover:border-indigo-400 text-slate-700 text-[11px] font-bold transition-colors flex items-center gap-1.5"
+                >
+                  <i className="fas fa-file-upload text-indigo-500"></i>
+                  {formData.activeDocData ? 'Replace Notice PDF' : 'Upload Notice PDF'}
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={isUploadingDoc}
+                onClick={() => orderDocInputRef.current?.click()}
+                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shadow-sm transition-colors flex items-center gap-1.5"
+              >
+                {isUploadingDoc ? (
+                  <i className="fas fa-circle-notch fa-spin"></i>
+                ) : (
+                  <i className="fas fa-gavel"></i>
+                )}
+                {formData.activeDocType === 'Order'
+                  ? 'Replace Order Copy PDF'
+                  : 'Order Arrived? Upload Order & Delete Notice PDF'}
+              </button>
+
+              {formData.activeDocName && (
+                <span className="text-[11px] font-mono font-bold text-slate-700 bg-white px-2.5 py-1.5 rounded-lg border border-slate-200 truncate max-w-[200px]">
+                  {formData.activeDocName}
+                </span>
+              )}
+
+              {formData.activeDocDriveUrl && (
+                <a
+                  href={formData.activeDocDriveUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2.5 py-1.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-700 text-[11px] font-bold hover:bg-blue-100"
+                >
+                  <i className="fab fa-google-drive mr-1"></i>Drive Link
+                </a>
+              )}
+
+              {formData.activeDocGmailUrl && (
+                <a
+                  href={formData.activeDocGmailUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-bold hover:bg-rose-100"
+                >
+                  <i className="fas fa-envelope mr-1"></i>Gmail Archive
+                </a>
+              )}
+
+              {(formData.activeDocData || formData.activeDocDriveId) && (
+                <button
+                  type="button"
+                  onClick={handleClearFormDoc}
+                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-600 text-[11px] font-bold hover:bg-rose-100"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* SECTION 6: Case History & Staff Remarks */}
           <div className="space-y-4 pt-2 border-t border-slate-100">
             <div className="space-y-1.5">
               <label className="text-[10px] font-black uppercase text-slate-500 tracking-wider block">
@@ -985,6 +1719,21 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
         onClose={() => setIsGuidelinesOpen(false)}
         initialCategory={category}
       />
+
+      {(isNotice || isAppeal) && (
+        <GSTNoticeSyncModal
+          isOpen={isPortalNoticeSyncOpen}
+          onClose={() => setIsPortalNoticeSyncOpen(false)}
+          clients={dbClients}
+          existingRecords={[]}
+          defaultClientId={selectedClient?.id}
+          scopeCategory={isAppeal ? 'Appeal' : 'Notice'}
+          onSynced={() => {
+            setIsPortalNoticeSyncOpen(false);
+            onClose();
+          }}
+        />
+      )}
     </div>,
     document.body
   );

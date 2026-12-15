@@ -42,9 +42,9 @@ export const CredentialsVault: React.FC<CredentialsVaultProps> = ({ onShowMessag
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   
-  // Visibility toggles for passwords
+  // Visibility toggles for passwords (visible by default for easy typing on GST/IT portals)
   const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
-  const [showAllPasswords, setShowAllPasswords] = useState<boolean>(false);
+  const [showAllPasswords, setShowAllPasswords] = useState<boolean>(true);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Modal states for adding/editing authorized practitioner credentials

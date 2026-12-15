@@ -2,7 +2,8 @@ import { socketService } from '../../../services/socket.ts';
 import { useState, useCallback, useEffect } from 'react';
 import { api } from '../../../services/api';
 
-export type RefundStatus = 'Pending' | 'Processed' | 'Issued' | 'Adjusted' | 'Rejected' | 'N/A';
+import type { RefundStatus } from '../../../types';
+export type { RefundStatus };
 
 export interface ITRFilingStatus {
   remark?: string;
@@ -10,8 +11,17 @@ export interface ITRFilingStatus {
   filed: boolean;
   date?: string;
   refundStatus?: RefundStatus;
+  ackNo?: string;
+  itrForm?: string;
   itrFile?: string; // Base64 or Blob URL
+  itrFileName?: string;
+  itrDriveId?: string;
+  itrDriveUrl?: string;
   compFile?: string; // Base64 or Blob URL
+  compFileName?: string;
+  compDriveId?: string;
+  compDriveUrl?: string;
+  syncedFrom?: string;
 }
 
 const STORAGE_KEY = 'clientify_itr_filing_data_v2';
@@ -119,15 +129,47 @@ export const useITRReturnLogic = (
       .catch(console.error);
   }, [selectedAY, allData]);
 
-  const updateFileData = useCallback((clientId: string, type: 'itrFile' | 'compFile', base64: string | null) => {
+  const updateFileData = useCallback((
+    clientId: string,
+    type: 'itrFile' | 'compFile',
+    base64: string | null,
+    extraPatch?: Partial<ITRFilingStatus>
+  ) => {
     const yearData = allData[selectedAY] || {};
-    const clientData = { ...(yearData[clientId] || { filed: false }) };
-    
+    const clientData: ITRFilingStatus = { ...(yearData[clientId] || { filed: false }) };
+
     if (base64) {
       clientData[type] = base64;
     } else {
       delete clientData[type];
+      if (type === 'itrFile') {
+        delete clientData.itrFileName;
+        delete clientData.itrDriveId;
+        delete clientData.itrDriveUrl;
+      } else {
+        delete clientData.compFileName;
+        delete clientData.compDriveId;
+        delete clientData.compDriveUrl;
+      }
     }
+
+    if (extraPatch) {
+      Object.assign(clientData, extraPatch);
+    }
+
+    setAllData(prev => {
+      const yData = { ...(prev[selectedAY] || {}) };
+      yData[clientId] = clientData;
+      return { ...prev, [selectedAY]: yData };
+    });
+
+    api.patchAppData(STORAGE_KEY, { [`data.${selectedAY}.${clientId}`]: clientData })
+      .catch(console.error);
+  }, [selectedAY, allData]);
+
+  const patchClientStatus = useCallback((clientId: string, patch: Partial<ITRFilingStatus>) => {
+    const yearData = allData[selectedAY] || {};
+    const clientData: ITRFilingStatus = { ...(yearData[clientId] || { filed: false }), ...patch };
 
     setAllData(prev => {
       const yData = { ...(prev[selectedAY] || {}) };
@@ -164,5 +206,5 @@ export const useITRReturnLogic = (
 
   const getDueDate = () => dueDates[selectedAY] || '';
 
-  return { getStatus, toggleStatus, updateRemark, updateFilingDate, cycleRefundStatus, updateFileData, updateDueDate, getDueDate, isDataLoaded };
+  return { allData, getStatus, toggleStatus, updateRemark, updateFilingDate, cycleRefundStatus, updateFileData, patchClientStatus, updateDueDate, getDueDate, isDataLoaded };
 };

@@ -1,0 +1,50 @@
+{
+  "manifest_version": 3,
+  "name": "Clientify GST & IT Portal Auto-Sync",
+  "version": "1.0.0",
+  "description": "One-click sync of GST Profile/Notices/Appeals/Returns and Income Tax Profile, Multi-AY Filed ITRs & Audited Balance Sheets into Clientify.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Clientify GST Sync",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "permissions": [
+    "tabs",
+    "scripting",
+    "storage",
+    "cookies",
+    "downloads"
+  ],
+  "host_permissions": [
+    "https://*.gst.gov.in/*",
+    "https://*.incometax.gov.in/*",
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "exclude_matches": [
+        "https://*.gst.gov.in/*",
+        "https://*.incometax.gov.in/*"
+      ],
+      "js": ["content_clientify.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -10,6 +10,7 @@ import {
   Scale, 
   Landmark, 
   Building, 
+  Inbox,
   FilePlus2, 
   UtensilsCrossed, 
   Briefcase, 
@@ -124,6 +125,7 @@ const Sidebar: React.FC<SidebarProps> = ({
     {
       group: 'Litigation & Appeals',
       items: [
+        { id: 'lit-notice-mail', label: 'Notice & Mail Inbox', icon: <Inbox className="h-4.5 w-4.5" /> },
         { 
           id: 'l-notices', 
           label: 'GST Notices', 

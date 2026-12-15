@@ -4,6 +4,7 @@ import { useModuleData } from '../../hooks/useModuleData';
 import { formatDate } from '../../exportUtils';
 import ItMasterPortfolio from './ItMasterPortfolio.tsx';
 import ITClientFormModal from '../Clientform/ITClientFormModal.tsx';
+import ITPortalSyncModal from '../../components/ITPortalSyncModal';
 import { api } from '../../services/api.ts';
 import { Client, ClientStatus, NatureOfWork } from '../../types.ts';
 import ErrorBoundary from '../../components/ErrorBoundary';
@@ -36,6 +37,9 @@ const parseCSVLine = (line: string): string[] => {
 
 const ITPortfolioContent: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [openWithAutoFetch, setOpenWithAutoFetch] = useState(false);
+  const [isPortalSyncOpen, setIsPortalSyncOpen] = useState(false);
+  const [portalSyncMode, setPortalSyncMode] = useState<'profile' | 'itr' | 'all'>('profile');
   const [search, setSearch] = useState('');
   const [quickFilter, setQuickFilter] = useState<string>('All');
   const [viewMode, setViewMode] = useState<'table' | 'grid'>(() => typeof window !== 'undefined' && window.innerWidth < 768 ? 'grid' : 'table');
@@ -525,10 +529,54 @@ const ITPortfolioContent: React.FC = () => {
             <input type="file" ref={fileInputRef} onChange={handleImportCSV} className="hidden" accept=".csv,text/csv,.xlsx,.xls" />
           </div>
 
+          {/* Separate IT Profile Details vs Filed ITR Fetch Buttons */}
+          <button
+            type="button"
+            onClick={() => {
+              setPortalSyncMode('profile');
+              setIsPortalSyncOpen(true);
+            }}
+            className="bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold px-3 h-9 rounded-lg shadow-sm transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 whitespace-nowrap"
+            title="Fetch Client Profile, Father Name, DOB, Contact & Bank Details via Extension"
+          >
+            <i className="fas fa-user-check text-[11px]" />
+            <span>Profile Fetch (Ext)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setPortalSyncMode('itr');
+              setIsPortalSyncOpen(true);
+            }}
+            className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-3 h-9 rounded-lg shadow-sm transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 whitespace-nowrap"
+            title="Fetch Filed ITR Returns & Auto-Mark AY as Filed via Browser Extension"
+          >
+            <i className="fas fa-sync-alt text-[11px]" />
+            <span>ITR Fetch (Ext)</span>
+          </button>
+
+          {/* Auto-Fetch IT Client Button */}
+          <button
+            type="button"
+            onClick={() => {
+              setOpenWithAutoFetch(true);
+              setIsModalOpen(true);
+            }}
+            className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 h-9 rounded-lg shadow-sm transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 whitespace-nowrap"
+            title="Auto-Fetch IT Client from ITR-V PDF, e-Portal JSON, or Gmail"
+          >
+            <span>⚡</span>
+            <span>Auto-Fetch Client</span>
+          </button>
+
           {/* Add IT Client Button */}
           <button 
             type="button"
-            onClick={() => setIsModalOpen(true)} 
+            onClick={() => {
+              setOpenWithAutoFetch(false);
+              setIsModalOpen(true);
+            }} 
             className="bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white text-xs font-semibold px-3.5 h-9 rounded-lg shadow-sm transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
           >
             <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 4v16m8-8H4" /></svg>
@@ -550,8 +598,20 @@ const ITPortfolioContent: React.FC = () => {
 
       <ITClientFormModal 
         isOpen={isModalOpen} 
-        onClose={() => setIsModalOpen(false)} 
+        onClose={() => {
+          setIsModalOpen(false);
+          setOpenWithAutoFetch(false);
+        }} 
         onSave={() => handleRefresh()} 
+        initialAutoFetchOpen={openWithAutoFetch}
+      />
+
+      <ITPortalSyncModal
+        isOpen={isPortalSyncOpen}
+        onClose={() => setIsPortalSyncOpen(false)}
+        clients={clients}
+        mode={portalSyncMode}
+        onSynced={() => handleRefresh()}
       />
     </div>
   );

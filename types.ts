@@ -80,16 +80,32 @@ export interface GSTProfile {
   jurisdictionType?: JurisdictionType;
   sector?: string;
   range?: string;
+  rawStateJurisdiction?: string;
+  rawCentreJurisdiction?: string;
   ewayBillId?: string;
   ewayBillPass?: string;
   gstatId?: string;
   gstatPass?: string;
   gstCertificate?: string;
   gstCertificateName?: string;
+  gstCertificateDriveId?: string;
+  gstCertificateDriveUrl?: string;
+  gstCertificateGmailId?: string;
+  gstCertificateGmailUrl?: string;
+  gstCertificateGmailAccount?: string;
+  gstCertificateSavedAt?: string;
+  lastNoticeSyncDate?: string;
+  lastNoticeSyncAt?: string;
+  lastNoticeSyncSummary?: string;
+  lastAppealSyncDate?: string;
+  lastAppealSyncAt?: string;
+  filingRangeSummary?: string;
   dob?: string;
   doi?: string;
   filingHistory?: GSTFilingHistoryEntry[];
 }
+
+export type RefundStatus = 'Pending' | 'Processed' | 'Issued' | 'Adjusted' | 'Rejected' | 'N/A';
 
 export type NatureOfWork = 'Salaried' | 'Business' | 'Profession' | 'House Property' | 'Capital Gain' | 'Others';
 
@@ -98,6 +114,7 @@ export interface ITProfile {
   category: string;
   username: string;
   password?: string;
+  tracesPassword?: string;
   fatherName?: string;
   dob?: string;
   natureOfWork?: NatureOfWork;
@@ -113,6 +130,7 @@ export interface ITProfile {
   fileType?: string;
   auditApplicable?: boolean;
   stakeholders?: Stakeholder[];
+  lastSyncAt?: string;
 }
 
 export interface BankDetails {
@@ -179,6 +197,8 @@ export interface InvoiceRecord {
   isMiscClient?: boolean;
   billingUnitType?: 'quantity' | 'month' | 'both';
   showQuantity?: boolean;
+  sourceScope?: string;
+  sourcePeriodKey?: string;
 }
 
 export interface InvoiceSettings {
@@ -232,16 +252,25 @@ export interface LitigationRecord {
   clientName: string;
   category: LitigationCategory;
   status: LitigationStatus;
+  formType?: string;
   referenceNo: string;
+  din?: string;
+  arn?: string;
   filingNo?: string;
   caseNo?: string;
   section: string;
   taxPeriod?: string;
+  issuingAuthority?: string;
   issuedDate: string;
   dueDate: string;
   filedDate?: string;
   replyReferenceNo?: string;
   orderDate?: string;
+  taxAmount?: number;
+  interestAmount?: number;
+  penaltyAmount?: number;
+  totalDemandAmount?: number;
+  preDepositAmount?: number;
   remarks?: string;
   isReissued?: boolean;
   previousNoticeRef?: string;
@@ -256,6 +285,39 @@ export interface LitigationRecord {
   tioDate?: string;
   caseHistory?: string;
   isCalendarSynced?: boolean;
+  activeDocType?: 'Notice' | 'Order';
+  activeDocData?: string;
+  activeDocName?: string;
+  activeDocDriveId?: string;
+  activeDocDriveUrl?: string;
+  activeDocGmailId?: string;
+  activeDocGmailUrl?: string;
+  activeDocGmailAccount?: string;
+  activeDocSavedAt?: string;
+  noticeDocClearedForOrder?: boolean;
+  caseId?: string;
+  demandId?: string;
+  intimationDocData?: string;
+  intimationDocName?: string;
+  noticeDocData?: string;
+  noticeDocName?: string;
+  replyDocData?: string;
+  replyDocName?: string;
+  orderDocData?: string;
+  orderDocName?: string;
+  portalDocuments?: Array<{
+    tab: 'Intimation' | 'Notice' | 'Reply' | 'Order' | 'Hearing' | 'Appeal' | 'Rectification';
+    title: string;
+    refNo?: string;
+    date?: string;
+    fileName?: string;
+    dataUrl?: string;
+    driveId?: string;
+    driveUrl?: string;
+    textSummary?: string;
+  }>;
+  portalLastEventDate?: string;
+  portalStatus?: string;
 }
 
 export type GSTRegistrationType = 'New Registration' | 'Amendment' | 'Cancellation';
@@ -414,5 +476,18 @@ export interface GstReturnLookupResult {
     GSTR9?: GstReturnPeriodStatus;
     GSTR9C?: GstReturnPeriodStatus;
   };
+}
+
+export interface GoogleVaultSettings {
+  archiveEmail: string;
+  driveFolderName: string;
+  autoSaveToDrive: boolean;
+  autoSendToGmail: boolean;
+  connectedEmail?: string;
+  monitoredEmail?: string;
+  monitorSenderFilter?: string;
+  monitorLookbackDays?: number;
+  autoSyncReturnMails?: boolean;
+  autoDownloadMailPdfs?: boolean;
 }
 

@@ -7,6 +7,7 @@ import Loader from '../../components/Loader';
 import NoticeForm from '../Clientform/NoticeForm';
 import LitigationGuidelinesModal from '../../components/LitigationGuidelinesModal';
 import LitigationDetailModal from '../../components/LitigationDetailModal';
+import { LitigationDocButton, LitigationDocumentModal } from '../../components/LitigationDocumentModal';
 import { toast } from 'sonner';
 import { formatISOToDDMMYYYY } from '../../dateUtils';
 import { ViewControl } from '../../components/ViewControl';
@@ -38,6 +39,7 @@ const LitigationModule: React.FC<LitigationModuleProps> = ({ category, status })
   const [selectedRecord, setSelectedRecord] = useState<Partial<LitigationRecord> | null>(null);
   const [isViewModalOpen, setIsViewModalOpen] = useState(false);
   const [viewingRecord, setViewingRecord] = useState<LitigationRecord | null>(null);
+  const [docModalRecord, setDocModalRecord] = useState<LitigationRecord | null>(null);
 
   const refreshData = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['litigation_filing_page_data'] });
@@ -202,17 +204,20 @@ const LitigationModule: React.FC<LitigationModuleProps> = ({ category, status })
                       {rec.status}
                     </span>
 
-                    <button 
-                      type="button"
-                      onClick={() => { setViewingRecord(rec); setIsViewModalOpen(true); }} 
-                      className="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-50 dark:hover:bg-slate-750 transition-all flex items-center gap-1 shadow-2xs cursor-pointer text-xs font-medium active:scale-95"
-                    >
-                      <svg className="h-3.5 w-3.5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7S1.732 16.057.458 12z" />
-                      </svg>
-                      <span>View</span>
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <LitigationDocButton record={rec} onClick={setDocModalRecord} />
+                      <button 
+                        type="button"
+                        onClick={() => { setViewingRecord(rec); setIsViewModalOpen(true); }} 
+                        className="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-50 dark:hover:bg-slate-750 transition-all flex items-center gap-1 shadow-2xs cursor-pointer text-xs font-medium active:scale-95"
+                      >
+                        <svg className="h-3.5 w-3.5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7S1.732 16.057.458 12z" />
+                        </svg>
+                        <span>View</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               ))
@@ -227,7 +232,7 @@ const LitigationModule: React.FC<LitigationModuleProps> = ({ category, status })
                   <th className="px-3 py-2 min-w-[200px]">Entity</th>
                   <th className="px-3 py-2 min-w-[150px]">Ref No</th>
                   <th className="px-3 py-2 min-w-[140px] whitespace-nowrap">Due / Hearing Date</th>
-                  <th className="sticky top-0 right-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2 text-right w-[110px] min-w-[110px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)] border-b border-slate-200/90 dark:border-slate-700/90">Actions</th>
+                  <th className="sticky top-0 right-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2 text-right w-[140px] min-w-[140px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)] border-b border-slate-200/90 dark:border-slate-700/90">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
@@ -272,19 +277,22 @@ const LitigationModule: React.FC<LitigationModuleProps> = ({ category, status })
                           <span className="text-slate-400 font-normal">{formatISOToDDMMYYYY(rec.issuedDate || '')}</span>
                         )}
                       </td>
-                      <td className="sticky right-0 z-20 bg-white/95 dark:bg-slate-900/95 group-hover:bg-indigo-50/40 dark:group-hover:bg-slate-850 backdrop-blur-md px-3 py-1.5 text-right w-[110px] min-w-[110px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">
-                        <button 
-                          type="button"
-                          onClick={() => { setViewingRecord(rec as any); setIsViewModalOpen(true); }} 
-                          className="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-50 dark:hover:bg-slate-750 transition-all flex items-center gap-1 shadow-2xs cursor-pointer text-xs font-medium active:scale-95 ml-auto"
-                          title="View Details"
-                        >
-                          <svg className="h-3.5 w-3.5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7S1.732 16.057.458 12z" />
-                          </svg>
-                          <span>View</span>
-                        </button>
+                      <td className="sticky right-0 z-20 bg-white/95 dark:bg-slate-900/95 group-hover:bg-indigo-50/40 dark:group-hover:bg-slate-850 backdrop-blur-md px-3 py-1.5 text-right w-[140px] min-w-[140px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <LitigationDocButton record={rec} onClick={setDocModalRecord} />
+                          <button 
+                            type="button"
+                            onClick={() => { setViewingRecord(rec as any); setIsViewModalOpen(true); }} 
+                            className="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-50 dark:hover:bg-slate-750 transition-all flex items-center gap-1 shadow-2xs cursor-pointer text-xs font-medium active:scale-95"
+                            title="View Details"
+                          >
+                            <svg className="h-3.5 w-3.5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7S1.732 16.057.458 12z" />
+                            </svg>
+                            <span>View</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -307,6 +315,20 @@ const LitigationModule: React.FC<LitigationModuleProps> = ({ category, status })
           setIsModalOpen(true);
         }}
         onDataChange={refreshData}
+      />
+
+      <LitigationDocumentModal
+        isOpen={Boolean(docModalRecord)}
+        onClose={() => setDocModalRecord(null)}
+        record={docModalRecord}
+        client={clients.find(c => c.id === docModalRecord?.clientId) || null}
+        category={category}
+        onUpdateDocument={async (targetRecord, patch) => {
+          const updated = { ...targetRecord, ...patch };
+          await api.saveLitigationRecord(updated);
+          setDocModalRecord(updated);
+          refreshData();
+        }}
       />
     </div>
   );

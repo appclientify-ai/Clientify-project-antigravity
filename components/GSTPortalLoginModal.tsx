@@ -28,12 +28,41 @@ export const GSTPortalLoginModal: React.FC<GSTPortalLoginModalProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const [copiedPass, setCopiedPass] = useState(false);
+  const [extensionInstalled, setExtensionInstalled] = useState(false);
 
   const queryClient = useQueryClient();
 
   useEffect(() => {
     setLocalClient(client);
   }, [client]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const checkDataset = () => {
+      if (document.documentElement?.dataset?.clientifyExtVersion) {
+        setExtensionInstalled(true);
+      }
+    };
+    const handleExtMsg = (event: MessageEvent) => {
+      if (event.source !== window || !event.data || typeof event.data !== 'object') return;
+      if (event.data.type === 'CLIENTIFY_EXTENSION_READY') {
+        setExtensionInstalled(true);
+      } else if (event.data.type === 'CLIENTIFY_EXTENSION_LOGIN_READY') {
+        toast.success(event.data.stageMessage || 'GST Portal logged in! Continue working in GST Portal.');
+      }
+    };
+    window.addEventListener('message', handleExtMsg);
+    checkDataset();
+    window.postMessage({ type: 'CLIENTIFY_EXTENSION_PING' }, '*');
+    const t = window.setTimeout(() => {
+      checkDataset();
+      window.postMessage({ type: 'CLIENTIFY_EXTENSION_PING' }, '*');
+    }, 350);
+    return () => {
+      window.removeEventListener('message', handleExtMsg);
+      window.clearTimeout(t);
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (isOpen) {
@@ -218,23 +247,65 @@ export const GSTPortalLoginModal: React.FC<GSTPortalLoginModalProps> = ({
     }
   };
 
-  // Open Portal in new tab & copy User ID
+  // Open Portal Manually (no extension auto-fill; copies User ID only)
   const handleLaunchPortal = async () => {
-    // Auto-save changes if user edited ID or password
     if (hasChanges) {
       await handleSaveCredentials();
     }
 
-    // Copy User ID to clipboard
     if (userIdInput.trim() && navigator.clipboard) {
       try {
         await navigator.clipboard.writeText(userIdInput.trim());
         setCopiedId(true);
-      } catch (err) {}
+      } catch {}
     }
 
-    toast.success(`${details.title} User ID copied! Opening portal...`);
+    toast.success(`${details.title} User ID copied! Opening portal (Manual Login)...`);
     window.open(details.launchUrl, '_blank', 'noopener,noreferrer');
+    onClose();
+  };
+
+  // Auto Login via Extension: opens GST Portal, fills ID + Password, focuses CAPTCHA & stops so user works
+  const handleAutoLogin = async () => {
+    const cleanUser = userIdInput.trim();
+    const cleanPass = passwordInput.trim();
+    if (!cleanUser) {
+      toast.error('Please enter GST User ID first.');
+      return;
+    }
+
+    if (hasChanges) {
+      await handleSaveCredentials();
+    }
+
+    const isExtReady = extensionInstalled || Boolean(document.documentElement?.dataset?.clientifyExtVersion);
+    if (!isExtReady) {
+      toast.error('Clientify Extension not detected — reload it in edge://extensions or use Manual Login.');
+      return;
+    }
+
+    if (navigator.clipboard) {
+      try {
+        await navigator.clipboard.writeText(cleanUser);
+        setCopiedId(true);
+      } catch {}
+    }
+
+    window.postMessage(
+      {
+        type: 'CLIENTIFY_EXTENSION_OPEN_LOGIN',
+        payload: {
+          gstin: localClient?.gstProfile?.gstin?.trim().toUpperCase() || cleanUser,
+          username: cleanUser,
+          password: cleanPass,
+          clearCookies: false,
+          loginOnly: true,
+        },
+      },
+      '*'
+    );
+    toast.success('Auto Login: Opening GST Portal & filling ID/Password — enter CAPTCHA & work!');
+    onClose();
   };
 
   const accentColorClasses = {
@@ -457,22 +528,42 @@ export const GSTPortalLoginModal: React.FC<GSTPortalLoginModalProps> = ({
             </button>
           </div>
 
-          {/* Guidance Tip */}
-          <div className={`${accentColorClasses.bannerBg} border ${accentColorClasses.bannerBorder} rounded-2xl p-3 sm:p-3.5 flex items-start gap-2.5`}>
-            <span className="text-base shrink-0">💡</span>
-            <p className={`text-xs ${accentColorClasses.bannerText} font-medium leading-relaxed`}>
-              <strong>User ID is copied automatically</strong> when you click <strong>Open Portal</strong>! Press <kbd className={`px-1.5 py-0.5 bg-white dark:bg-slate-800 rounded border ${accentColorClasses.kbd} font-mono text-[10px] font-bold shadow-2xs`}>Ctrl+V</kbd> on the login page to paste your User ID instantly.
-            </p>
-          </div>
+          {/* Login Mode Explanation / Chooser Tip */}
+          {portalType === 'gst' ? (
+            <div className="bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/80 rounded-2xl p-3 sm:p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
+                  <span>🤖</span> How do you want to log in? (Manual or Auto Login)
+                </span>
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                  extensionInstalled
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                    : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
+                }`}>
+                  {extensionInstalled ? '● Extension Ready' : '○ Manual Only'}
+                </span>
+              </div>
+              <p className="text-[11px] text-indigo-800/90 dark:text-indigo-200/80 leading-relaxed">
+                <strong>Auto Login</strong> opens GST Portal, enters your User ID &amp; Password automatically, focuses CAPTCHA, and <strong>stops there</strong> so you just type CAPTCHA and work. <strong>Manual Login</strong> copies User ID and opens a clean tab.
+              </p>
+            </div>
+          ) : (
+            <div className={`${accentColorClasses.bannerBg} border ${accentColorClasses.bannerBorder} rounded-2xl p-3 sm:p-3.5 flex items-start gap-2.5`}>
+              <span className="text-base shrink-0">💡</span>
+              <p className={`text-xs ${accentColorClasses.bannerText} font-medium leading-relaxed`}>
+                <strong>User ID is copied automatically</strong> when you click <strong>Open Portal</strong>! Press <kbd className={`px-1.5 py-0.5 bg-white dark:bg-slate-800 rounded border ${accentColorClasses.kbd} font-mono text-[10px] font-bold shadow-2xs`}>Ctrl+V</kbd> on the login page to paste your User ID instantly.
+              </p>
+            </div>
+          )}
 
         </div>
 
         {/* Modal Action Footer */}
-        <footer className="p-4 sm:p-5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center gap-3 shrink-0">
+        <footer className="p-4 sm:p-5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 sm:px-5 py-3 rounded-xl border border-slate-200 dark:border-slate-700 font-bold text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all shrink-0 cursor-pointer"
+            className="px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 font-bold text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all shrink-0 cursor-pointer"
           >
             Close
           </button>
@@ -480,24 +571,48 @@ export const GSTPortalLoginModal: React.FC<GSTPortalLoginModalProps> = ({
           <button
             type="button"
             onClick={handleCopyBoth}
-            className="px-3 sm:px-4 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition-all shrink-0 cursor-pointer hidden sm:flex items-center gap-1.5"
+            className="px-3 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition-all shrink-0 cursor-pointer hidden sm:flex items-center gap-1.5"
             title="Copy ID & Password"
           >
             <span>📋</span>
             <span>Copy Both</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleLaunchPortal}
-            disabled={isSaving}
-            className={`flex-1 py-3 ${accentColorClasses.btn} text-white rounded-xl font-bold uppercase text-xs tracking-wider transition-all shadow-md ${accentColorClasses.glow} flex items-center justify-center gap-2 group active:scale-[0.99] cursor-pointer`}
-          >
-            <span>🚀 {details.launchButtonLabel} & Copy ID</span>
-            <svg className="w-4 h-4 transition-transform group-hover:translate-x-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M14 5l7 7m0 0l-7 7m7-7H3" />
-            </svg>
-          </button>
+          {portalType === 'gst' ? (
+            <>
+              <button
+                type="button"
+                onClick={handleLaunchPortal}
+                disabled={isSaving}
+                className="flex-1 min-w-[130px] py-3 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold uppercase text-xs tracking-wider transition-all flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.99]"
+              >
+                <span>🖐️ Manual Login</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleAutoLogin}
+                disabled={isSaving}
+                className={`flex-1 min-w-[155px] py-3 px-4 ${accentColorClasses.btn} text-white rounded-xl font-bold uppercase text-xs tracking-wider transition-all shadow-md ${accentColorClasses.glow} flex items-center justify-center gap-1.5 group active:scale-[0.99] cursor-pointer`}
+              >
+                <span>⚡ Auto Login</span>
+                <svg className="w-4 h-4 transition-transform group-hover:translate-x-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M14 5l7 7m0 0l-7 7m7-7H3" />
+                </svg>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={handleLaunchPortal}
+              disabled={isSaving}
+              className={`flex-1 py-3 ${accentColorClasses.btn} text-white rounded-xl font-bold uppercase text-xs tracking-wider transition-all shadow-md ${accentColorClasses.glow} flex items-center justify-center gap-2 group active:scale-[0.99] cursor-pointer`}
+            >
+              <span>🚀 {details.launchButtonLabel} & Copy ID</span>
+              <svg className="w-4 h-4 transition-transform group-hover:translate-x-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M14 5l7 7m0 0l-7 7m7-7H3" />
+              </svg>
+            </button>
+          )}
         </footer>
 
       </div>

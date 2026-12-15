@@ -14,8 +14,23 @@ import { CredentialShareModal } from '../../../components/CredentialShareModal';
 import GSTDetailModal from '../../../components/GSTDetailModal';
 import { exportToCSV, printList, getSectorGroupLabel, getClientColorTheme } from '../../../exportUtils';
 import { TableFilter } from '../../../components/TableFilter';
+import { InlinePasswordCell } from '../../../components/ReturnSharedControls';
 import { SectorJurisdictionFilter, filterClientsBySectorJurisdiction } from '../../../components/SectorJurisdictionFilter';
-import { useMonthlyFilingLogic, MONTHS, FY_MONTHS, YEARS, getDefaultPeriod, isClientVisibleInPeriod, isClientVisibleInFY, getClientSchemeForPeriod, hasClientSchemeInFY, getStatusLabel } from './filinglogic/MonthlyFilingLogic';
+import {
+  useMonthlyFilingLogic,
+  MONTHS,
+  FY_MONTHS,
+  YEARS,
+  getDefaultPeriod,
+  isClientVisibleInPeriod,
+  isClientVisibleInFY,
+  getClientSchemeForPeriod,
+  hasClientSchemeInFY,
+  getStatusLabel,
+  ReturnChallanStatus,
+  RETURN_CHALLAN_STATUS_META,
+  RETURN_CHALLAN_FILTER_OPTIONS,
+} from './filinglogic/MonthlyFilingLogic';
 import { EditableRemark } from '../../../components/EditableRemark';
 import { toast } from 'sonner';
 import { useGlobalDueDates } from '../../../hooks/useGlobalDueDates';
@@ -24,6 +39,13 @@ import { ExportMenu } from '../../../components/ExportMenu';
 import { ViewControl } from '../../../components/ViewControl';
 import { CustomSelect } from '../../../components/CustomSelect';
 import { GSTReturnFetchButton, GSTReturnFetchModal } from '../../../components/GSTReturnFetchModal';
+import { ReturnMailSyncButton } from '../../../components/ReturnMailSyncButton';
+import {
+  ReturnBillingModal,
+  ReturnClientBillButton,
+  useReturnBilling,
+} from '../../../components/ReturnBillingControls';
+import { findExistingReturnInvoice, resolveFeeForClientScope } from '../../../services/returnBillingService';
 
 const MONTH_SELECT_OPTIONS = ['All Months', ...FY_MONTHS];
 
@@ -68,8 +90,8 @@ const MonthlyFiling: React.FC = () => {
   const [newPassVal, setNewPassVal] = useState('');
 
   const [r1Filter, setR1Filter] = useState<'All' | 'Filed' | 'Pending'>('All');
-  const [r3bFilter, setR3bFilter] = useState<'All' | 'Filed' | 'Challan' | 'Pending'>('All');
-  const [quickFilter, setQuickFilter] = useState<'All' | 'R1Filed' | '3BFiled' | '3BChallan' | 'Pending'>('All');
+  const [r3bFilter, setR3bFilter] = useState<'All' | ReturnChallanStatus>('All');
+  const [quickFilter, setQuickFilter] = useState<'All' | 'R1Filed' | '3BFiled' | '3BChallanPaid' | '3BChallan' | 'Pending'>('All');
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
   const [authorityFilter, setAuthorityFilter] = useState<'All' | 'State' | 'Center'>('All');
   const [selectedSectors, setSelectedSectors] = useState<string[]>([]);
@@ -81,6 +103,7 @@ const MonthlyFiling: React.FC = () => {
 
   const [activeActionsId, setActiveActionsId] = useState<string | null>(null);
   const [returnFetchClient, setReturnFetchClient] = useState<Client | null>(null);
+  const [isBillingModalOpen, setIsBillingModalOpen] = useState(false);
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 });
   const actionsRef = useRef<HTMLDivElement>(null);
 
@@ -111,13 +134,42 @@ const MonthlyFiling: React.FC = () => {
     pageData?.dueDates || {}
   );
 
+  const billingSubPeriod = selectedMonth === 'All Months' ? defaultPeriod.month : selectedMonth;
+  const {
+    rules: billingRules,
+    setRules: setBillingRules,
+    isAutoEnabled,
+    invoices: billingInvoices,
+    invoiceSettings,
+    getClientInvoice,
+    getYearlyCover,
+    billSingleClient,
+    triggerAutoBillOnFiled,
+    invalidateInvoices,
+  } = useReturnBilling({
+    scope: 'gst_monthly',
+    year: selectedYear,
+    subPeriod: billingSubPeriod,
+    clients,
+  });
+
+  const handleToggleMonthlyStatus = useCallback((client: Client, type: 'r1' | 'r3b', customPeriod?: string) => {
+    const prev = getStatus(client.id, customPeriod);
+    const prevR3b = getStatusLabel(prev.r3b);
+    toggleStatus(client.id, type, customPeriod);
+    if (type === 'r3b' && prevR3b === 'Challan Paid') {
+      const mName = customPeriod ? customPeriod.split('_')[1] : billingSubPeriod;
+      triggerAutoBillOnFiled(client, { periodOverride: mName });
+    }
+  }, [getStatus, toggleStatus, triggerAutoBillOnFiled, billingSubPeriod]);
+
   const handleApplyPortalReturnStatus = useCallback(async (
     result: GstReturnLookupResult,
     applyFullFy: boolean
   ): Promise<number> => {
     if (!returnFetchClient) return 0;
     const monthsToUpdate = (applyFullFy || selectedMonth === 'All Months') ? FY_MONTHS : [selectedMonth];
-    const updates: Array<{ periodKey: string; clientId: string; patch: { r1: boolean; r3b: 'Pending' | 'Challan' | 'Filed' } }> = [];
+    const updates: Array<{ periodKey: string; clientId: string; patch: { r1: boolean; r3b: ReturnChallanStatus } }> = [];
 
     for (const m of monthsToUpdate) {
       if (!isClientVisibleInPeriod(returnFetchClient, selectedYear, m)) continue;
@@ -130,11 +182,13 @@ const MonthlyFiling: React.FC = () => {
       const r3bEntry = result.monthly.GSTR3B[m];
 
       const existingR3bLabel = getStatusLabel(existing.r3b);
-      const nextR3b: 'Pending' | 'Challan' | 'Filed' = r3bEntry?.filed
+      const nextR3b: ReturnChallanStatus = r3bEntry?.filed
         ? 'Filed'
-        : existingR3bLabel === 'Challan'
-          ? 'Challan'
-          : 'Pending';
+        : existingR3bLabel === 'Challan Paid'
+          ? 'Challan Paid'
+          : existingR3bLabel === 'Challan'
+            ? 'Challan'
+            : 'Pending';
 
       updates.push({
         periodKey,
@@ -233,6 +287,8 @@ const MonthlyFiling: React.FC = () => {
 
       if (r3bFilter === 'Filed') {
         list = list.filter(c => FY_MONTHS.every(m => getStatusLabel(getStatus(c.id, `${selectedYear}_${m}`).r3b) === 'Filed'));
+      } else if (r3bFilter === 'Challan Paid') {
+        list = list.filter(c => FY_MONTHS.some(m => getStatusLabel(getStatus(c.id, `${selectedYear}_${m}`).r3b) === 'Challan Paid'));
       } else if (r3bFilter === 'Challan') {
         list = list.filter(c => FY_MONTHS.some(m => getStatusLabel(getStatus(c.id, `${selectedYear}_${m}`).r3b) === 'Challan'));
       } else if (r3bFilter === 'Pending') {
@@ -248,7 +304,9 @@ const MonthlyFiling: React.FC = () => {
           list = list.filter(c => !getStatus(c.id, `${selectedYear}_${m}`).r1);
         } else if (filter === '3B Filed') {
           list = list.filter(c => getStatusLabel(getStatus(c.id, `${selectedYear}_${m}`).r3b) === 'Filed');
-        } else if (filter === '3B Challan') {
+        } else if (filter === '3B Challan Paid') {
+          list = list.filter(c => getStatusLabel(getStatus(c.id, `${selectedYear}_${m}`).r3b) === 'Challan Paid');
+        } else if (filter === '3B Pending Challan' || filter === '3B Challan') {
           list = list.filter(c => getStatusLabel(getStatus(c.id, `${selectedYear}_${m}`).r3b) === 'Challan');
         } else if (filter === '3B Pending') {
           list = list.filter(c => getStatusLabel(getStatus(c.id, `${selectedYear}_${m}`).r3b) === 'Pending');
@@ -265,18 +323,20 @@ const MonthlyFiling: React.FC = () => {
 
   const stats = useMemo(() => {
     const total = baseClients.length;
-    if (isAllMonthsMode) return { total, r1: 0, r3b: 0, r3bChallan: 0, pending: 0 };
+    if (isAllMonthsMode) return { total, r1: 0, r3b: 0, r3bChallan: 0, r3bChallanPaid: 0, pending: 0 };
     const r1 = baseClients.filter(c => getStatus(c.id).r1).length;
     const r3bFiled = baseClients.filter(c => getStatusLabel(getStatus(c.id).r3b) === 'Filed').length;
+    const r3bChallanPaid = baseClients.filter(c => getStatusLabel(getStatus(c.id).r3b) === 'Challan Paid').length;
     const r3bChallan = baseClients.filter(c => getStatusLabel(getStatus(c.id).r3b) === 'Challan').length;
     const pending = baseClients.filter(c => !getStatus(c.id).r1 || getStatusLabel(getStatus(c.id).r3b) === 'Pending').length;
-    return { total, r1, r3b: r3bFiled, r3bChallan, pending };
+    return { total, r1, r3b: r3bFiled, r3bChallan, r3bChallanPaid, pending };
   }, [baseClients, getStatus, isAllMonthsMode]);
 
   const filteredClients = useMemo(() => {
     if (quickFilter === 'All') return baseClients;
     if (quickFilter === 'R1Filed') return baseClients.filter(c => getStatus(c.id).r1);
     if (quickFilter === '3BFiled') return baseClients.filter(c => getStatusLabel(getStatus(c.id).r3b) === 'Filed');
+    if (quickFilter === '3BChallanPaid') return baseClients.filter(c => getStatusLabel(getStatus(c.id).r3b) === 'Challan Paid');
     if (quickFilter === '3BChallan') return baseClients.filter(c => getStatusLabel(getStatus(c.id).r3b) === 'Challan');
     if (quickFilter === 'Pending') return baseClients.filter(c => !getStatus(c.id).r1 || getStatusLabel(getStatus(c.id).r3b) === 'Pending');
     return baseClients;
@@ -297,7 +357,8 @@ const MonthlyFiling: React.FC = () => {
     return [
       { label: 'Total Clients', shortLabel: 'Total', value: 'All' as const, count: stats.total, dot: 'bg-indigo-500' },
       { label: 'GSTR-1 Filed', shortLabel: 'R1 Filed', value: 'R1Filed' as const, count: stats.r1, dot: 'bg-blue-500' },
-      { label: 'GSTR-3B Challan', shortLabel: '3B Challan', value: '3BChallan' as const, count: stats.r3bChallan, dot: 'bg-amber-500' },
+      { label: '3B Pending Challan', shortLabel: 'Pending Challan', value: '3BChallan' as const, count: stats.r3bChallan, dot: 'bg-purple-500' },
+      { label: '3B Challan Paid', shortLabel: 'Challan Paid', value: '3BChallanPaid' as const, count: stats.r3bChallanPaid, dot: 'bg-cyan-500' },
       { label: 'GSTR-3B Filed', shortLabel: '3B Filed', value: '3BFiled' as const, count: stats.r3b, dot: 'bg-emerald-500' },
       { label: 'Pending Filing', shortLabel: 'Pending', value: 'Pending' as const, count: stats.pending, dot: 'bg-rose-500' },
     ];
@@ -585,6 +646,7 @@ const MonthlyFiling: React.FC = () => {
 
           {/* Export Menu (Excel / CSV & PDF) */}
           <ExportMenu onExportCSV={handleExportCSV} onExportPDF={handlePrint} />
+          <ReturnMailSyncButton clients={clients} silentOnly />
 
           {/* FY Selector */}
           <CustomSelect 
@@ -659,14 +721,16 @@ const MonthlyFiling: React.FC = () => {
                                 >
                                   <svg className="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
                                 </button>
-                                {client.gstProfile?.username && (
+                                {(client.gstProfile?.username || client.gstProfile?.gstin) && (
                                   <button 
+                                    type="button"
                                     onClick={() => { 
-                                      navigator.clipboard.writeText(client.gstProfile?.username || ''); 
-                                      window.open('https://services.gst.gov.in/services/login', '_blank'); 
+                                      setLoginToolClient(client);
+                                      setLoginPortalType('gst');
+                                      setIsLoginBoxOpen(true);
                                     }} 
-                                    className="p-0.5 text-slate-300 hover:text-indigo-600 transition-all" 
-                                    title="Login to Portal"
+                                    className="p-0.5 text-slate-400 hover:text-indigo-600 transition-all cursor-pointer" 
+                                    title="GST Portal Login (Manual / Auto)"
                                   >
                                     <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>
                                   </button>
@@ -682,15 +746,15 @@ const MonthlyFiling: React.FC = () => {
                           <button onClick={() => toggleStatus(client.id, 'r1')} className={`flex-1 py-1 rounded-lg text-[9px] font-black uppercase border transition-all ${st.r1 ? 'bg-indigo-100 text-indigo-700 border-indigo-200' : 'bg-white text-slate-400 border-slate-200'}`}>
                             R1: {st.r1 ? 'Filed' : 'Pend'}
                           </button>
-                          <button onClick={() => toggleStatus(client.id, 'r3b')} className={`flex-1 py-1 rounded-lg text-[9px] font-black uppercase border transition-all ${r3bStatus === 'Filed' ? 'bg-emerald-100 text-emerald-700 border-emerald-200' : r3bStatus === 'Challan' ? 'bg-amber-100 text-amber-800 border-amber-300' : 'bg-white text-slate-400 border-slate-200'}`}>
-                            3B: {r3bStatus}
+                          <button onClick={() => handleToggleMonthlyStatus(client, 'r3b')} className={`flex-1 py-1 rounded-lg text-[9px] font-black uppercase border transition-all ${RETURN_CHALLAN_STATUS_META[r3bStatus].pillClass}`}>
+                            3B: {RETURN_CHALLAN_STATUS_META[r3bStatus].label}
                           </button>
                         </div>
                       )}
                     </div>
                     
                     <div className="flex items-center justify-between pt-2 mt-2 border-t border-slate-100 dark:border-slate-800">
-                      <div className="text-[9px] text-slate-400 font-medium">Click Actions Menu →</div>
+                      <div className="text-[9px] text-slate-400 font-medium">Actions</div>
                       <div className="flex items-center gap-1.5">
                         <GSTReturnFetchButton client={client} compact onClick={setReturnFetchClient} />
                         <button 
@@ -705,6 +769,16 @@ const MonthlyFiling: React.FC = () => {
                           </svg>
                           <span>View</span>
                         </button>
+                        <ReturnClientBillButton
+                          client={client}
+                          scope="gst_monthly"
+                          year={selectedYear}
+                          subPeriod={billingSubPeriod}
+                          existingInvoice={getClientInvoice(client.id)}
+                          yearlyCover={getYearlyCover(client.id)}
+                          fee={resolveFeeForClientScope(client, 'gst_monthly', billingRules)}
+                          onBill={() => billSingleClient(client)}
+                        />
                         <button 
                           type="button"
                           onClick={(e) => openActionsMenu(e, client)} 
@@ -744,7 +818,7 @@ const MonthlyFiling: React.FC = () => {
                           label={SHORT_MONTH_MAP[m] || m.slice(0, 3)} 
                           isActive={!!monthFilters[m] && monthFilters[m] !== 'All'}
                         >
-                          {['All', 'R1 Filed', 'R1 Pending', '3B Filed', '3B Challan', '3B Pending'].map(f => (
+                          {['All', 'R1 Filed', 'R1 Pending', '3B Filed', '3B Challan Paid', '3B Pending Challan', '3B Pending'].map(f => (
                             <button 
                               key={f} 
                               onClick={() => setMonthFilters(prev => ({ ...prev, [m]: f }))} 
@@ -769,7 +843,7 @@ const MonthlyFiling: React.FC = () => {
                     <th className="px-3 py-3 text-center min-w-[110px] whitespace-nowrap">
                        <div className="flex justify-center flex-col items-center">
                          <TableFilter label="GSTR-3B" isActive={r3bFilter !== 'All'}>
-                           {['All', 'Filed', 'Challan', 'Pending'].map(f => <button key={f} onClick={() => setR3bFilter(f as any)} className="w-full text-left px-3 py-2 text-xs font-semibold uppercase rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300">{f}</button>)}
+                           {RETURN_CHALLAN_FILTER_OPTIONS.map(f => <button key={f.value} onClick={() => setR3bFilter(f.value)} className={`w-full text-left px-3 py-2 text-xs font-semibold uppercase rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 ${r3bFilter === f.value ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300' : 'text-slate-600 dark:text-slate-300'}`}>{f.label}</button>)}
                          </TableFilter>
                        </div>
                     </th>
@@ -779,7 +853,7 @@ const MonthlyFiling: React.FC = () => {
                   </>
                 )}
 
-                <th className="px-3 py-3 text-right sticky top-0 right-0 bg-slate-50 dark:bg-slate-800 z-40 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)] min-w-[148px] whitespace-nowrap">Actions</th>
+                <th className="px-3 py-3 text-right sticky top-0 right-0 bg-slate-50 dark:bg-slate-800 z-40 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)] min-w-[200px] whitespace-nowrap">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 text-xs font-sans">
@@ -872,18 +946,12 @@ const MonthlyFiling: React.FC = () => {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => toggleStatus(client.id, 'r3b', periodKey)}
-                                className={`w-full px-1.5 py-0.5 rounded text-[10px] font-medium tracking-tight border flex items-center justify-between transition-all cursor-pointer shadow-2xs ${
-                                  monthR3b === 'Filed' 
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/80 hover:bg-emerald-100/80' 
-                                    : monthR3b === 'Challan' 
-                                      ? 'bg-purple-50 text-purple-700 border-purple-200/80 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800/80 hover:bg-purple-100/80' 
-                                      : 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/80 hover:bg-amber-100/80'
-                                }`}
-                                title={`GSTR-3B (${m}): Click to cycle (Pending → Challan → Filed)`}
+                                onClick={() => handleToggleMonthlyStatus(client, 'r3b', periodKey)}
+                                className={`w-full px-1.5 py-0.5 rounded text-[10px] font-medium tracking-tight border flex items-center justify-between transition-all cursor-pointer shadow-2xs ${RETURN_CHALLAN_STATUS_META[monthR3b].pillClass}`}
+                                title={`GSTR-3B (${m}): Click to cycle (Pending → Pending Challan → Challan Paid → Filed)`}
                               >
                                 <span className="text-[9px] font-semibold opacity-70">3B</span>
-                                <span className="truncate">{monthR3b === 'Filed' ? 'Filed' : monthR3b === 'Challan' ? 'Chal' : 'Pend'}</span>
+                                <span className="truncate">{RETURN_CHALLAN_STATUS_META[monthR3b].shortLabel}</span>
                               </button>
                             </div>
                           </td>
@@ -906,72 +974,42 @@ const MonthlyFiling: React.FC = () => {
                               <span>{st.r1 ? 'Filed' : 'Pending'}</span>
                            </button>
                         </td>
-                        <td className="px-3 py-2.5 text-center min-w-[110px] whitespace-nowrap">
+                        <td className="px-3 py-2.5 text-center min-w-[125px] whitespace-nowrap">
                            <button 
                              type="button"
-                             onClick={() => toggleStatus(client.id, 'r3b')} 
-                             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium tracking-tight border transition-all cursor-pointer active:scale-95 shadow-2xs ${
-                                r3bStatus === 'Filed' 
-                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/80 hover:bg-emerald-100/80' 
-                                  : r3bStatus === 'Challan' 
-                                    ? 'bg-purple-50 text-purple-700 border-purple-200/80 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800/80 hover:bg-purple-100/80' 
-                                    : 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/80 hover:bg-amber-100/80'
-                             }`} 
-                             title="Click to cycle: Pending → Challan → Filed"
+                             onClick={() => handleToggleMonthlyStatus(client, 'r3b')} 
+                             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium tracking-tight border transition-all cursor-pointer active:scale-95 shadow-2xs ${RETURN_CHALLAN_STATUS_META[r3bStatus].pillClass}`} 
+                             title="Click to cycle: Pending → Pending Challan → Challan Paid → Filed"
                            >
-                              <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                                r3bStatus === 'Filed' ? 'bg-emerald-500' : r3bStatus === 'Challan' ? 'bg-purple-500' : 'bg-amber-500'
-                              }`} />
-                              <span>{r3bStatus}</span>
+                              <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${RETURN_CHALLAN_STATUS_META[r3bStatus].dotClass}`} />
+                              <span>{RETURN_CHALLAN_STATUS_META[r3bStatus].label}</span>
                            </button>
                         </td>
                         <td className="px-3 py-2.5 font-mono tabular-nums text-xs font-medium text-slate-700 dark:text-slate-300 truncate min-w-[110px] whitespace-nowrap">{client.gstProfile?.username || '---'}</td>
-                        <td className="px-3 py-2.5 min-w-[115px] whitespace-nowrap">
-                           <div className="flex items-center gap-1.5 group/pass whitespace-nowrap">
-                              {isEditingPass ? (
-                                <input 
-                                  autoFocus 
-                                  value={newPassVal} 
-                                  onChange={e => setNewPassVal(e.target.value)} 
-                                  onBlur={handleUpdatePassword} 
-                                  onKeyDown={e => e.key === 'Enter' && handleUpdatePassword()} 
-                                  className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-2 h-7 text-xs font-mono w-24 outline-none text-slate-900 dark:text-white focus:ring-1 focus:ring-indigo-500" 
-                                />
-                              ) : (
-                                <>
-                                   <span className="font-mono text-xs font-medium text-indigo-600 dark:text-indigo-400 truncate">{client.gstProfile?.password || '---'}</span>
-                                   <button 
-                                     type="button"
-                                     onClick={() => { setSelectedClient(client); setEditingPasswordId(client.id); setNewPassVal(client.gstProfile?.password || ''); }} 
-                                     className="p-1 text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 opacity-0 group-hover/pass:opacity-100 transition-all shrink-0 cursor-pointer"
-                                     title="Edit Password"
-                                   >
-                                     <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
-                                   </button>
-                                   {client.gstProfile?.username && (
-                                     <button 
-                                       type="button"
-                                       onClick={() => { 
-                                         navigator.clipboard.writeText(client.gstProfile?.username || ''); 
-                                         window.open('https://services.gst.gov.in/services/login', '_blank'); 
-                                       }} 
-                                       className="p-1 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 opacity-0 group-hover/pass:opacity-100 transition-all shrink-0 cursor-pointer" 
-                                       title="Copy ID & Open GST Portal"
-                                     >
-                                       <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>
-                                     </button>
-                                   )}
-                                </>
-                              )}
-                           </div>
-                        </td>
+                        <InlinePasswordCell
+                          client={client}
+                          isEditing={isEditingPass}
+                          draftPassword={newPassVal}
+                          onDraftChange={setNewPassVal}
+                          onStartEdit={() => {
+                            setSelectedClient(client);
+                            setEditingPasswordId(client.id);
+                            setNewPassVal(client.gstProfile?.password || '');
+                          }}
+                          onCommitEdit={handleUpdatePassword}
+                          onPortalLogin={(c) => {
+                            setLoginToolClient(c);
+                            setLoginPortalType('gst');
+                            setIsLoginBoxOpen(true);
+                          }}
+                        />
                         <td className="px-3 py-2.5 truncate max-w-[160px] min-w-[130px]">
                            <EditableRemark value={st?.remark || getStatus?.(client.id)?.remark || ''} onSave={val => updateRemark(client.id, val)} />
                         </td>
                       </>
                     )}
 
-                     <td className="px-3 py-2 text-right overflow-visible whitespace-nowrap min-w-[148px] sticky right-0 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-850 z-10 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.04)]">
+                     <td className="px-3 py-2 text-right overflow-visible whitespace-nowrap min-w-[200px] sticky right-0 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-850 z-10 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.04)]">
                        <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                           <GSTReturnFetchButton client={client} compact onClick={setReturnFetchClient} />
                           <button 
@@ -986,6 +1024,16 @@ const MonthlyFiling: React.FC = () => {
                             </svg>
                             <span>View</span>
                           </button>
+                          <ReturnClientBillButton
+                            client={client}
+                            scope="gst_monthly"
+                            year={selectedYear}
+                            subPeriod={billingSubPeriod}
+                            existingInvoice={getClientInvoice(client.id)}
+                            yearlyCover={getYearlyCover(client.id)}
+                            fee={resolveFeeForClientScope(client, 'gst_monthly', billingRules)}
+                            onBill={() => billSingleClient(client)}
+                          />
                           <button 
                             type="button"
                             onClick={(e) => openActionsMenu(e, client)} 
@@ -1281,14 +1329,15 @@ const MonthlyFiling: React.FC = () => {
         isOpen={isCertModalOpen}
         onClose={() => setIsCertModalOpen(false)}
         client={selectedClient}
-        onUpdateCertificate={async (b64, name) => {
+        onUpdateCertificate={async (b64, name, cloudMeta) => {
           if (!selectedClient) return;
           const updated: Partial<Client> = {
             ...selectedClient,
             gstProfile: {
               ...(selectedClient.gstProfile as any),
               gstCertificate: b64,
-              gstCertificateName: name
+              gstCertificateName: name,
+              ...(cloudMeta || {})
             }
           };
           await api.saveClient(updated);
@@ -1330,6 +1379,26 @@ const MonthlyFiling: React.FC = () => {
         selectedYear={selectedYear}
         selectedPeriod={selectedMonth}
         onApplyUpdates={handleApplyPortalReturnStatus}
+      />
+
+      <ReturnBillingModal
+        isOpen={isBillingModalOpen}
+        onClose={() => setIsBillingModalOpen(false)}
+        scope="gst_monthly"
+        year={selectedYear}
+        subPeriod={billingSubPeriod}
+        rows={filteredClients.map(c => ({
+          client: c,
+          isFiled: getStatusLabel(getStatus(c.id, `${selectedYear}_${billingSubPeriod}`).r3b) === 'Filed',
+        }))}
+        rules={billingRules}
+        invoices={billingInvoices}
+        invoiceSettings={invoiceSettings}
+        onRulesSaved={setBillingRules}
+        onInvoicesCreated={() => {
+          invalidateInvoices();
+          queryClient.invalidateQueries({ queryKey: ['monthly_filing_page_data'] });
+        }}
       />
     </div>
   );

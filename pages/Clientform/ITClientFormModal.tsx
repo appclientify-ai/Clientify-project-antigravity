@@ -3,6 +3,9 @@ import { createPortal } from 'react-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Client, NatureOfWork, ClientStatus, Stakeholder } from '../../types.ts';
 import { api } from '../../services/api.ts';
+import { ITAutoFetchPanel, ItAutoFetchApplyPayload } from '../../components/ITAutoFetchPanel';
+import { inferItCategoryFromPan } from '../../shared/itPortalParser';
+import { saveSyncedItrReturnEntry } from '../../services/itMailSyncService';
 import { toast } from 'sonner';
 
 interface ITClientFormModalProps {
@@ -11,6 +14,7 @@ interface ITClientFormModalProps {
   onSave: (client: Client) => void;
   initialData?: Client | null;
   context?: 'it';
+  initialAutoFetchOpen?: boolean;
 }
 
 const IT_FORM_TABS = [
@@ -19,12 +23,29 @@ const IT_FORM_TABS = [
   { id: 3, name: '3. Bank & Remarks', short: 'Bank & Notes', icon: '🏦' },
 ];
 
-const ITClientFormModal: React.FC<ITClientFormModalProps> = ({ isOpen, onClose, onSave, initialData }) => {
+const ITClientFormModal: React.FC<ITClientFormModalProps> = ({ isOpen, onClose, onSave, initialData, initialAutoFetchOpen = false }) => {
   const queryClient = useQueryClient();
   const [activeTabStep, setActiveTabStep] = useState<number>(1);
   const [error, setError] = useState<string | null>(null);
-  const [showPassword, setShowPassword] = useState(false);
+  const [showPassword, setShowPassword] = useState(true);
   const [isDataLinked, setIsDataLinked] = useState(false);
+  const [showAutoFetchPanel, setShowAutoFetchPanel] = useState(initialAutoFetchOpen);
+  const [pendingFetchedReturn, setPendingFetchedReturn] = useState<{
+    ay: string;
+    filingDate?: string;
+    ackNo?: string;
+    itrForm?: string;
+    refundStatus?: string;
+    itrFile?: string;
+    itrFileName?: string;
+    multiAyRows?: Array<{
+      assessmentYear: string;
+      itrForm?: string;
+      acknowledgementNo?: string;
+      filingDate?: string;
+      refundStatus?: string;
+    }>;
+  } | null>(null);
 
   const { data: existingClientsData } = useQuery({
     queryKey: ['clients'],
@@ -37,8 +58,43 @@ const ITClientFormModal: React.FC<ITClientFormModalProps> = ({ isOpen, onClose, 
 
   const saveMutation = useMutation({
     mutationFn: (clientData: Partial<Client>) => api.saveClient(clientData),
-    onSuccess: (saved) => {
+    onSuccess: async (saved) => {
+      if (pendingFetchedReturn) {
+        try {
+          if (pendingFetchedReturn.ay && (pendingFetchedReturn.itrFile || pendingFetchedReturn.ackNo || pendingFetchedReturn.filingDate)) {
+            await saveSyncedItrReturnEntry({
+              client: saved,
+              ay: pendingFetchedReturn.ay,
+              filingDate: pendingFetchedReturn.filingDate,
+              ackNo: pendingFetchedReturn.ackNo,
+              itrForm: pendingFetchedReturn.itrForm,
+              refundStatus: (pendingFetchedReturn.refundStatus as any) || 'N/A',
+              itrFile: pendingFetchedReturn.itrFile,
+              itrFileName: pendingFetchedReturn.itrFileName,
+              syncedFrom: 'pdf',
+            });
+          }
+          if (Array.isArray(pendingFetchedReturn.multiAyRows) && pendingFetchedReturn.multiAyRows.length > 0) {
+            for (const row of pendingFetchedReturn.multiAyRows) {
+              if (!row.assessmentYear || row.assessmentYear === pendingFetchedReturn.ay) continue;
+              await saveSyncedItrReturnEntry({
+                client: saved,
+                ay: row.assessmentYear,
+                filingDate: row.filingDate,
+                ackNo: row.acknowledgementNo,
+                itrForm: row.itrForm,
+                refundStatus: (row.refundStatus as any) || 'N/A',
+                syncedFrom: 'portal',
+              });
+            }
+          }
+        } catch {
+          // Client profile already saved even if ITR attachment sync warns
+        }
+      }
       queryClient.invalidateQueries({ queryKey: ['clients'] });
+      queryClient.invalidateQueries({ queryKey: ['it_clients'] });
+      queryClient.invalidateQueries({ queryKey: ['itr_filing_page_data'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard_summary'] });
       queryClient.invalidateQueries({ queryKey: ['nav_counts'] });
       toast.success(initialData ? 'IT Record Updated' : 'New IT Profile Created');
@@ -89,6 +145,8 @@ const ITClientFormModal: React.FC<ITClientFormModalProps> = ({ isOpen, onClose, 
   useEffect(() => {
     if (isOpen) {
       setActiveTabStep(1);
+      setShowAutoFetchPanel(Boolean(initialAutoFetchOpen));
+      setPendingFetchedReturn(null);
       if (initialData) {
         setFormData({
           ...initialData,
@@ -183,7 +241,13 @@ const ITClientFormModal: React.FC<ITClientFormModalProps> = ({ isOpen, onClose, 
     const pan = val.trim().toUpperCase().slice(0, 10);
     setFormData(prev => ({
       ...prev,
-      itProfile: { ...prev.itProfile!, pan, username: pan }
+      pan,
+      itProfile: {
+        ...prev.itProfile!,
+        pan,
+        username: pan,
+        category: pan.length >= 4 && !initialData ? inferItCategoryFromPan(pan) : prev.itProfile?.category || 'Individual',
+      }
     }));
 
     if (!initialData && pan.length === 10) {
@@ -235,6 +299,62 @@ const ITClientFormModal: React.FC<ITClientFormModalProps> = ({ isOpen, onClose, 
         setIsDataLinked(false);
       }
     }
+  };
+
+  const handleApplyAutoFetch = ({ parsed, itrPdfDataUrl, itrPdfFileName }: ItAutoFetchApplyPayload) => {
+    const fetchedPan = (parsed.pan || '').trim().toUpperCase();
+    const validItr = parsed.itrForm && ['ITR-1', 'ITR-2', 'ITR-3', 'ITR-4'].includes(parsed.itrForm)
+      ? (parsed.itrForm as any)
+      : undefined;
+
+    setFormData(prev => ({
+      ...prev,
+      pan: fetchedPan || prev.pan,
+      legalName: parsed.legalName || prev.legalName,
+      tradeName: parsed.tradeName || prev.tradeName || parsed.legalName || '',
+      mobile: parsed.mobile || prev.mobile,
+      email: parsed.email || prev.email,
+      address: parsed.address || prev.address,
+      dob: parsed.dob || prev.dob,
+      bankDetails: parsed.bankDetails?.accountNo || parsed.bankDetails?.bankName
+        ? {
+            bankName: parsed.bankDetails.bankName || prev.bankDetails?.bankName || '',
+            accountNo: parsed.bankDetails.accountNo || prev.bankDetails?.accountNo || '',
+            ifsc: parsed.bankDetails.ifsc || prev.bankDetails?.ifsc || '',
+          }
+        : prev.bankDetails,
+      itProfile: {
+        ...prev.itProfile!,
+        pan: fetchedPan || prev.itProfile?.pan || '',
+        username: fetchedPan || prev.itProfile?.username || '',
+        category: parsed.category || prev.itProfile?.category || 'Individual',
+        fatherName: parsed.fatherName || prev.itProfile?.fatherName || '',
+        dob: parsed.dob || prev.itProfile?.dob || '',
+        itrFiled: validItr || prev.itProfile?.itrFiled || 'ITR-1',
+        natureOfWork: (parsed.natureOfWork as any) || prev.itProfile?.natureOfWork || 'Salaried',
+        businessName: parsed.tradeName || prev.itProfile?.businessName || parsed.legalName || '',
+      },
+    }));
+
+    if (
+      (parsed.assessmentYear && (itrPdfDataUrl || parsed.acknowledgementNo || parsed.filingDate)) ||
+      (parsed.filedReturns && parsed.filedReturns.length > 0)
+    ) {
+      setPendingFetchedReturn({
+        ay: parsed.assessmentYear || parsed.filedReturns?.[0]?.assessmentYear || '',
+        filingDate: parsed.filingDate || parsed.filedReturns?.[0]?.filingDate,
+        ackNo: parsed.acknowledgementNo || parsed.filedReturns?.[0]?.acknowledgementNo,
+        itrForm: parsed.itrForm || parsed.filedReturns?.[0]?.itrForm,
+        refundStatus: parsed.refundStatus || parsed.filedReturns?.[0]?.refundStatus,
+        itrFile: itrPdfDataUrl,
+        itrFileName: itrPdfFileName,
+        multiAyRows: parsed.filedReturns,
+      });
+    }
+
+    setIsDataLinked(true);
+    setShowAutoFetchPanel(false);
+    toast.success('Auto-filled Income Tax client profile! Review & click Save.');
   };
 
   const handleSave = () => {
@@ -358,6 +478,31 @@ const ITClientFormModal: React.FC<ITClientFormModalProps> = ({ isOpen, onClose, 
           {/* STEP 1: PAN & CREDENTIALS */}
           {activeTabStep === 1 && (
             <div className="space-y-4 animate-in fade-in duration-200">
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60 px-3.5 py-2.5 rounded-2xl">
+                <div className="text-[11px] font-semibold text-indigo-900 dark:text-indigo-200">
+                  ⚡ Have an ITR-V PDF, e-Portal JSON, or Income Tax Gmail? Auto-fill client details in 1 click.
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAutoFetchPanel(prev => !prev)}
+                  className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer shadow-xs shrink-0"
+                >
+                  {showAutoFetchPanel ? 'Close Auto-Fetch' : '⚡ Auto-Fetch IT Data'}
+                </button>
+              </div>
+
+              {showAutoFetchPanel && (
+                <ITAutoFetchPanel
+                  pan={formData.itProfile?.pan}
+                  dob={formData.itProfile?.dob || formData.dob}
+                  username={formData.itProfile?.username}
+                  password={formData.itProfile?.password}
+                  clients={existingClients}
+                  onApply={handleApplyAutoFetch}
+                  onClose={() => setShowAutoFetchPanel(false)}
+                />
+              )}
+
               <div className="bg-slate-50 dark:bg-slate-800/40 p-4 sm:p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 space-y-3.5">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
                   <span>🔑</span>
@@ -793,6 +938,16 @@ const ITClientFormModal: React.FC<ITClientFormModalProps> = ({ isOpen, onClose, 
           </div>
 
           <div className="flex items-center gap-2">
+            {formData.legalName?.trim() && (formData.itProfile?.pan?.length === 10) && activeTabStep < 3 && (
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={isSaving}
+                className="bg-emerald-600 text-white font-bold uppercase tracking-wider text-xs px-4 py-2 rounded-xl shadow-xs hover:bg-emerald-500 transition-all disabled:opacity-50 cursor-pointer"
+              >
+                {isSaving ? 'Saving...' : 'Save Now'}
+              </button>
+            )}
             {activeTabStep < 3 ? (
               <button 
                 type="button" 

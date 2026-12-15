@@ -7,6 +7,14 @@ import { toast } from 'sonner';
 
 const TAX_RATES = [0, 5, 12, 18, 28];
 
+const getCurrentShortFY = (): string => {
+  const d = new Date();
+  const y = d.getFullYear();
+  return d.getMonth() >= 3
+    ? `${y}-${String(y + 1).slice(-2)}`
+    : `${y - 1}-${String(y).slice(-2)}`;
+};
+
 interface AddInvoiceProps {
   onBack: () => void;
   editingInvoice?: InvoiceRecord | null;
@@ -37,7 +45,7 @@ const AddInvoice: React.FC<AddInvoiceProps> = ({ onBack, editingInvoice }) => {
   const [showQuantity, setShowQuantity] = useState<boolean>(true);
 
   const [items, setItems] = useState<InvoiceLineItem[]>([
-    { id: '1', period: '2026-27', month: '', hsn: '998231', description: '', quantity: 1, rate: 0, taxRate: 18, amount: 0 }
+    { id: '1', period: getCurrentShortFY(), month: '', hsn: '998231', description: '', quantity: 1, rate: 0, taxRate: 18, amount: 0 }
   ]);
   const [status, setStatus] = useState<InvoiceRecord['status']>('Sent');
   const [isSaving, setIsSaving] = useState(false);
@@ -174,7 +182,7 @@ const AddInvoice: React.FC<AddInvoiceProps> = ({ onBack, editingInvoice }) => {
     );
     setItems([...items, { 
       id: Date.now().toString(), 
-      period: '2026-27',
+      period: getCurrentShortFY(),
       month: '',
       hsn: '998231',
       description: '', 
@@ -733,9 +741,9 @@ const AddInvoice: React.FC<AddInvoiceProps> = ({ onBack, editingInvoice }) => {
                     <th className="p-2.5 text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider w-10 text-center">#</th>
                     <th className="p-2.5 text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider w-24 text-center">Period / FY</th>
                     {billingUnitType !== 'quantity' && (
-                      <th className="p-2.5 text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider w-28 text-center">Month</th>
+                      <th className="p-2.5 text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider w-44 min-w-[170px] text-left">Month / Span</th>
                     )}
-                    <th className="p-2.5 text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider">Description of Compliance Service</th>
+                    <th className="p-2.5 text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider min-w-[230px]">Description of Compliance Service</th>
                     <th className="p-2.5 text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider w-20 text-center">HSN/SAC</th>
                     {(showQuantity || billingUnitType === 'quantity' || billingUnitType === 'both') && (
                       <th className="p-2.5 text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider w-16 text-center">Qty</th>
@@ -752,27 +760,29 @@ const AddInvoice: React.FC<AddInvoiceProps> = ({ onBack, editingInvoice }) => {
                   {items.map((item, idx) => (
                     <tr key={item.id} className="group hover:bg-white/80 dark:hover:bg-slate-800/60 transition-colors">
                       <td className="p-2.5 text-center font-bold text-slate-400 dark:text-slate-500 text-xs">{idx + 1}</td>
-                      <td className="p-2.5 text-center">
+                      <td className="p-2.5 text-center align-top">
                         <input 
                           className="w-full bg-transparent border-b border-transparent hover:border-slate-300 dark:hover:border-slate-600 focus:border-indigo-500 p-1 text-xs font-semibold outline-none text-center placeholder:text-slate-400 transition-all text-slate-800 dark:text-slate-200"
                           value={item.period || ''} 
                           onChange={e => updateItem(item.id, 'period', e.target.value)} 
-                          placeholder="2026-27" 
+                          placeholder={getCurrentShortFY()} 
                         />
                       </td>
                       {billingUnitType !== 'quantity' && (
-                        <td className="p-2.5 text-center">
-                          <input 
-                            className="w-full bg-transparent border-b border-transparent hover:border-slate-300 dark:hover:border-slate-600 focus:border-indigo-500 p-1 text-xs font-semibold outline-none text-center placeholder:text-slate-400 transition-all text-slate-800 dark:text-slate-200"
+                        <td className="p-2.5 align-top border-x border-slate-200/70 dark:border-slate-700/70">
+                          <textarea
+                            rows={2}
+                            className="w-full resize-none bg-transparent border border-transparent hover:border-slate-300 dark:hover:border-slate-600 focus:border-indigo-500 rounded-md p-1.5 text-xs font-semibold outline-none text-left leading-snug placeholder:text-slate-400 transition-all text-slate-800 dark:text-slate-200 break-words"
                             value={item.month || ''} 
                             onChange={e => updateItem(item.id, 'month', e.target.value)} 
-                            placeholder="e.g. April 2026" 
+                            placeholder="e.g. April 2025 to March 2026" 
                           />
                         </td>
                       )}
-                      <td className="p-2.5">
-                        <input 
-                          className="w-full bg-transparent border-b border-transparent hover:border-slate-300 dark:hover:border-slate-600 focus:border-indigo-500 p-1 text-xs font-semibold outline-none placeholder:text-slate-400 transition-all text-slate-800 dark:text-slate-200"
+                      <td className="p-2.5 align-top">
+                        <textarea
+                          rows={2}
+                          className="w-full resize-none bg-transparent border border-transparent hover:border-slate-300 dark:hover:border-slate-600 focus:border-indigo-500 rounded-md p-1.5 text-xs font-semibold outline-none text-left leading-snug placeholder:text-slate-400 transition-all text-slate-800 dark:text-slate-200 break-words"
                           value={item.description} 
                           onChange={e => updateItem(item.id, 'description', e.target.value)} 
                           placeholder="Enter service description..." 

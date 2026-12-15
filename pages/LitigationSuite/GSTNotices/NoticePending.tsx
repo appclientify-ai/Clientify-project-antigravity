@@ -7,7 +7,9 @@ import { api } from '../../../services/api.ts';
 import Loader from '../../../components/Loader';
 import NoticeForm from '../../Clientform/NoticeForm';
 import LitigationDetailModal from '../../../components/LitigationDetailModal';
+import { LitigationDocButton, LitigationDocumentModal } from '../../../components/LitigationDocumentModal';
 import GSTPortalLoginModal from '../../../components/GSTPortalLoginModal';
+import { GSTNoticeSyncModal } from '../../../components/GSTNoticeSyncModal';
 import { toast } from 'sonner';
 import { exportToCSV, printList } from '../../../exportUtils';
 import { EditableRemark } from '../../../components/EditableRemark';
@@ -16,6 +18,7 @@ import ViewControl from '../../../components/ViewControl';
 import { TableFilter } from '../../../components/TableFilter';
 import { ExportImportMenu } from '../../../components/ExportImportMenu';
 import { parseCSVLine, openWhatsAppShare, findExistingLitigationRecord } from '../../../services/litigationImportHelper';
+import { autoBillForLitigationStage } from '../../../services/litigationAutomationService';
 
 type DueDateFilter = 'All' | 'gt15' | 'gt5' | 'urgent';
 
@@ -41,9 +44,12 @@ export const NoticePending: React.FC = () => {
 
   const [isViewModalOpen, setIsViewModalOpen] = useState(false);
   const [viewingRecord, setViewingRecord] = useState<LitigationRecord | null>(null);
+  const [docModalRecord, setDocModalRecord] = useState<LitigationRecord | null>(null);
 
   const [isLoginBoxOpen, setIsLoginBoxOpen] = useState(false);
   const [selectedClientForLogin, setSelectedClientForLogin] = useState<Client | null>(null);
+  const [isPortalSyncOpen, setIsPortalSyncOpen] = useState(false);
+  const [syncTargetRecord, setSyncTargetRecord] = useState<LitigationRecord | null>(null);
 
   const [isReplyModalOpen, setIsReplyModalOpen] = useState(false);
   const [recordToReply, setRecordToReply] = useState<LitigationRecord | null>(null);
@@ -63,6 +69,16 @@ export const NoticePending: React.FC = () => {
     queryClient.invalidateQueries({ queryKey: ['litigationRecords'] });
     queryClient.invalidateQueries({ queryKey: ['clients'] });
   }, [queryClient]);
+
+  const handleUpdateDocument = async (
+    targetRecord: LitigationRecord,
+    patch: Partial<LitigationRecord>
+  ) => {
+    const updated = { ...targetRecord, ...patch };
+    await api.saveLitigationRecord(updated);
+    setDocModalRecord(updated);
+    refreshData();
+  };
 
   useEffect(() => {
     const syncHandler = () => { refreshData(); };
@@ -105,12 +121,20 @@ export const NoticePending: React.FC = () => {
         replyReferenceNo: replyRefNo 
       };
       await api.saveLitigationRecord(updated);
+      const cli = clients.find(c => c.id === updated.clientId) || null;
+      const billRes = await autoBillForLitigationStage({ client: cli, record: updated, scope: 'notice_reply' }).catch(() => null);
+      queryClient.invalidateQueries({ queryKey: ['invoices'] });
+      queryClient.invalidateQueries({ queryKey: ['category_items', 'invoice'] });
       setIsReplyModalOpen(false);
       setRecordToReply(null);
       setReplyDate(new Date().toISOString().split('T')[0]);
       setReplyRefNo('');
       refreshData();
-      toast.success("Notice marked as replied");
+      toast.success(
+        billRes?.status === 'created' && billRes.invoice
+          ? `Notice marked as replied & ${billRes.invoice.status} Invoice ${billRes.invoice.invoiceNo} created`
+          : 'Notice marked as replied'
+      );
     } catch (err) { toast.error("Status update failed"); }
   };
 
@@ -454,6 +478,17 @@ export const NoticePending: React.FC = () => {
             onDownloadTemplate={handleDownloadTemplate}
           />
 
+          {/* Sync GST Notices & Orders from Portal */}
+          <button
+            type="button"
+            onClick={() => { setSyncTargetRecord(null); setIsPortalSyncOpen(true); }}
+            title="Auto-Login & Fetch New Notices, Replies & Orders via Chrome/Edge Extension"
+            className="h-9 bg-emerald-600 hover:bg-emerald-700 text-white font-bold tracking-wide px-2.5 sm:px-3 rounded-lg shadow-2xs transition-all text-xs flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95"
+          >
+            <i className="fas fa-cloud-download-alt text-[11px]" />
+            <span className="whitespace-nowrap">Sync Portal</span>
+          </button>
+
           {/* Record Notice Button */}
           <button 
             type="button"
@@ -544,6 +579,7 @@ export const NoticePending: React.FC = () => {
                       </button>
 
                       <div className="flex items-center gap-1.5">
+                        <LitigationDocButton record={rec} onClick={setDocModalRecord} />
                         <button 
                           type="button"
                           onClick={() => { setViewingRecord(rec); setIsViewModalOpen(true); }} 
@@ -620,7 +656,7 @@ export const NoticePending: React.FC = () => {
                   <th className="px-3 py-2.5 min-w-[110px] whitespace-nowrap">Remaining</th>
                   <th className="px-3 py-2.5 min-w-[95px] text-center whitespace-nowrap">Status</th>
                   <th className="px-3 py-2.5 min-w-[150px]">Remark</th>
-                  <th className="sticky top-0 right-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2.5 text-right w-[120px] min-w-[120px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)] border-b border-slate-200/90 dark:border-slate-700/90">Actions</th>
+                  <th className="sticky top-0 right-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2.5 text-right w-[156px] min-w-[156px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)] border-b border-slate-200/90 dark:border-slate-700/90">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 text-xs">
@@ -708,9 +744,18 @@ export const NoticePending: React.FC = () => {
                           />
                         </td>
 
-                        {/* Actions Column: View Icon, 3-dot Button */}
-                        <td className="sticky right-0 z-20 bg-white/95 dark:bg-slate-900/95 group-hover:bg-indigo-50/20 dark:group-hover:bg-slate-800/40 backdrop-blur-md px-3 py-1.5 text-right w-[120px] min-w-[120px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">
-                          <div className="flex items-center justify-end gap-1.5">
+                        {/* Actions Column: Doc Button, Fetch Case, View Icon, 3-dot Button */}
+                        <td className="sticky right-0 z-20 bg-white/95 dark:bg-slate-900/95 group-hover:bg-indigo-50/20 dark:group-hover:bg-slate-800/40 backdrop-blur-md px-3 py-1.5 text-right w-[186px] min-w-[186px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">
+                          <div className="flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => { setSyncTargetRecord(rec); setIsPortalSyncOpen(true); }}
+                              title="Fetch Reply / Order Updates for This Notice from GST Portal"
+                              className="h-7 w-7 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 flex items-center justify-center transition-all cursor-pointer active:scale-95 shrink-0"
+                            >
+                              <i className="fas fa-sync-alt text-[10px]" />
+                            </button>
+                            <LitigationDocButton record={rec} onClick={setDocModalRecord} />
                             {/* View Details Icon Button */}
                             <button 
                               type="button"
@@ -795,6 +840,30 @@ export const NoticePending: React.FC = () => {
             {/* Scrollable Action Options with short subtitle underneath each option */}
             <div className="overflow-y-auto p-2 space-y-1 no-scrollbar flex-1">
               
+              {/* Notice / Order PDF Vault */}
+              <button
+                type="button"
+                onClick={() => {
+                  setDocModalRecord(selectedActionRecord);
+                  setActiveActionsId(null);
+                }}
+                className="w-full flex items-center gap-3 px-3 py-2 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/30 rounded-xl transition-colors text-left group cursor-pointer"
+              >
+                <div className="h-8 w-8 rounded-lg bg-amber-50 dark:bg-amber-950/60 flex items-center justify-center text-amber-600 dark:text-amber-400 text-base shrink-0">
+                  📄
+                </div>
+                <div className="min-w-0 flex-1">
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 block truncate">
+                    {selectedActionRecord.activeDocType === 'Order'
+                      ? 'View / Share Order Copy PDF'
+                      : 'Notice PDF / Upload Order Copy'}
+                  </span>
+                  <span className="text-[10px] text-slate-400 block truncate">
+                    {selectedActionRecord.activeDocName || 'Attach Notice PDF or replace with final Order'}
+                  </span>
+                </div>
+              </button>
+
               {/* 1. View Complete Notice Dossier */}
               <button 
                 type="button"
@@ -853,6 +922,25 @@ export const NoticePending: React.FC = () => {
               </button>
 
               <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
+              {/* Fetch Updates for This Registered Notice */}
+              <button
+                type="button"
+                onClick={() => {
+                  setSyncTargetRecord(selectedActionRecord);
+                  setIsPortalSyncOpen(true);
+                  setActiveActionsId(null);
+                }}
+                className="w-full flex items-center gap-3 px-3 py-2 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-xl transition-colors text-left group cursor-pointer"
+              >
+                <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 text-base shrink-0">
+                  🔄
+                </div>
+                <div className="min-w-0 flex-1">
+                  <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 block truncate">Fetch Replies / Order for This Notice</span>
+                  <span className="text-[10px] text-slate-400 block truncate">Check this Case Folder &amp; cross-ARN Orders</span>
+                </div>
+              </button>
 
               {/* 4. GST Portal Direct Login */}
               <button 
@@ -980,6 +1068,15 @@ export const NoticePending: React.FC = () => {
         client={selectedClientForLogin}
       />
 
+      <GSTNoticeSyncModal
+        isOpen={isPortalSyncOpen}
+        onClose={() => { setIsPortalSyncOpen(false); setSyncTargetRecord(null); }}
+        clients={clients}
+        existingRecords={allRecords}
+        targetRecord={syncTargetRecord}
+        onSynced={refreshData}
+      />
+
       {/* Reply Modal - Portaled to document.body */}
       {isReplyModalOpen && recordToReply && typeof document !== 'undefined' && createPortal(
         <div className="fixed inset-0 z-[999999] flex items-center justify-center bg-slate-950/70 backdrop-blur-md p-4 animate-in fade-in duration-200">
@@ -1019,6 +1116,15 @@ export const NoticePending: React.FC = () => {
         clients={clients} 
         category="Notice" 
         initialData={selectedRecord} 
+      />
+
+      <LitigationDocumentModal
+        isOpen={Boolean(docModalRecord)}
+        onClose={() => setDocModalRecord(null)}
+        record={docModalRecord}
+        client={clients.find(c => c.id === docModalRecord?.clientId) || null}
+        category="Notice"
+        onUpdateDocument={handleUpdateDocument}
       />
     </div>
   );

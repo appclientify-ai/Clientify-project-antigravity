@@ -1,13 +1,20 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Client } from '../types';
+import { Client, GSTProfile } from '../types';
+import {
+  archiveCertificateToGoogleVault,
+  dataUrlToBlob,
+  downloadCertificateFromDrive,
+  getGoogleAccessToken,
+  sendCertificateEmailViaGmail,
+} from '../services/googleWorkspace';
 import { toast } from 'sonner';
 
 interface GSTCertificateModalProps {
   isOpen: boolean;
   onClose: () => void;
   client: Client | null;
-  onUpdateCertificate?: (certificateBase64: string, fileName: string) => void;
+  onUpdateCertificate?: (certificateBase64: string, fileName: string, cloudMeta?: Partial<GSTProfile>) => void | Promise<void>;
 }
 
 export const GSTCertificateModal: React.FC<GSTCertificateModalProps> = ({
@@ -17,6 +24,12 @@ export const GSTCertificateModal: React.FC<GSTCertificateModalProps> = ({
   onUpdateCertificate,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [driveDataUrl, setDriveDataUrl] = useState<string>('');
+  const [isLoadingDrivePdf, setIsLoadingDrivePdf] = useState(false);
+  const [isSyncingCloud, setIsSyncingCloud] = useState(false);
+  const [isSendingEmail, setIsSendingEmail] = useState(false);
+  const [showEmailPrompt, setShowEmailPrompt] = useState(false);
+  const [recipientEmail, setRecipientEmail] = useState('');
 
   // Close on ESC
   useEffect(() => {
@@ -28,59 +41,149 @@ export const GSTCertificateModal: React.FC<GSTCertificateModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
+  useEffect(() => {
+    if (!isOpen || !client) {
+      setDriveDataUrl('');
+      setShowEmailPrompt(false);
+      return;
+    }
+
+    const defaultEmail = client.email || client.gstProfile?.stakeholders?.find(s => s.email)?.email || '';
+    setRecipientEmail(defaultEmail);
+
+    const gst = client.gstProfile;
+    if (gst && !gst.gstCertificate && gst.gstCertificateDriveId) {
+      setIsLoadingDrivePdf(true);
+      downloadCertificateFromDrive(gst.gstCertificateDriveId)
+        .then(url => setDriveDataUrl(url))
+        .catch(() => {
+          // User can retry manually or open the saved Drive link directly
+        })
+        .finally(() => setIsLoadingDrivePdf(false));
+    }
+  }, [isOpen, client]);
+
   if (!isOpen || !client || !client.gstProfile) return null;
 
   const gst = client.gstProfile;
   const gstin = gst.gstin || 'No GSTIN';
   const tradeName = client.tradeName || client.legalName || 'Client';
-  const hasCertificate = !!gst.gstCertificate;
-  const isPdf = hasCertificate && (gst.gstCertificate!.startsWith('data:application/pdf') || gst.gstCertificateName?.toLowerCase().endsWith('.pdf'));
+  const effectiveCertData = gst.gstCertificate || driveDataUrl;
+  const hasCertificate = Boolean(effectiveCertData);
+  const isPdf =
+    hasCertificate &&
+    (effectiveCertData.startsWith('data:application/pdf') || gst.gstCertificateName?.toLowerCase().endsWith('.pdf'));
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
-    if (file.size > 10 * 1024 * 1024) {
-      toast.error('Certificate file size must be under 10MB');
+    if (file.size > 15 * 1024 * 1024) {
+      toast.error('Certificate file size must be under 15MB');
       return;
     }
 
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       const base64 = event.target?.result as string;
-      if (base64 && onUpdateCertificate) {
-        onUpdateCertificate(base64, file.name);
-        toast.success(`Attached official GST Certificate: ${file.name}`);
+      if (!base64 || !onUpdateCertificate) return;
+
+      let cloudMeta: Partial<GSTProfile> | undefined;
+      if (getGoogleAccessToken()) {
+        setIsSyncingCloud(true);
+        try {
+          const archived = await archiveCertificateToGoogleVault({
+            dataUrl: base64,
+            fileName: file.name,
+            gstin,
+            clientName: tradeName,
+          });
+          cloudMeta = {
+            ...(archived.driveId ? { gstCertificateDriveId: archived.driveId } : {}),
+            ...(archived.driveUrl ? { gstCertificateDriveUrl: archived.driveUrl } : {}),
+            ...(archived.gmailId ? { gstCertificateGmailId: archived.gmailId } : {}),
+            ...(archived.gmailUrl ? { gstCertificateGmailUrl: archived.gmailUrl } : {}),
+            ...(archived.gmailAccount ? { gstCertificateGmailAccount: archived.gmailAccount } : {}),
+            ...(archived.savedAt ? { gstCertificateSavedAt: archived.savedAt } : {}),
+          };
+          if (archived.warnings.length > 0 && !archived.driveUrl && !archived.gmailUrl) {
+            toast.warning(archived.warnings[0]);
+          }
+        } catch {
+          // App vault save continues normally
+        } finally {
+          setIsSyncingCloud(false);
+        }
       }
+
+      await onUpdateCertificate(base64, file.name, cloudMeta);
+      toast.success(`Attached official GST Certificate: ${file.name}`);
     };
     reader.readAsDataURL(file);
-    // Reset file input so re-uploading same file name works
-    e.target.value = '';
   };
 
-  const base64ToBlob = (dataUrl: string): Blob => {
-    if (!dataUrl.startsWith('data:')) {
-      return new Blob([dataUrl], { type: 'application/pdf' });
+  const handleSyncExistingToGoogle = async () => {
+    const certData = await resolveCertificateDataUrl();
+    if (!certData || !onUpdateCertificate) return;
+
+    setIsSyncingCloud(true);
+    try {
+      const fileName = gst.gstCertificateName || `GST_Certificate_${gstin}.pdf`;
+      const archived = await archiveCertificateToGoogleVault({
+        dataUrl: certData,
+        fileName,
+        gstin,
+        clientName: tradeName,
+      });
+
+      if (!archived.driveUrl && !archived.gmailUrl) {
+        toast.warning(archived.warnings[0] || 'Connect Gmail in Settings > Gmail & Drive Vault first.');
+        return;
+      }
+
+      await onUpdateCertificate(certData, fileName, {
+        gstCertificateDriveId: archived.driveId,
+        gstCertificateDriveUrl: archived.driveUrl,
+        gstCertificateGmailId: archived.gmailId,
+        gstCertificateGmailUrl: archived.gmailUrl,
+        gstCertificateGmailAccount: archived.gmailAccount,
+        gstCertificateSavedAt: archived.savedAt,
+      });
+      toast.success('Synced Certificate PDF to Gmail / Google Drive!');
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to sync certificate to Google.');
+    } finally {
+      setIsSyncingCloud(false);
     }
-    const parts = dataUrl.split(';base64,');
-    const contentType = parts[0].replace('data:', '') || 'application/pdf';
-    const base64Data = parts[1] || parts[0];
-    const binaryString = window.atob(base64Data);
-    const len = binaryString.length;
-    const bytes = new Uint8Array(len);
-    for (let i = 0; i < len; i++) {
-      bytes[i] = binaryString.charCodeAt(i);
-    }
-    return new Blob([bytes], { type: contentType });
   };
 
-  const handleDownloadPDF = () => {
-    if (!gst.gstCertificate) {
+  const resolveCertificateDataUrl = async (): Promise<string | null> => {
+    if (effectiveCertData) return effectiveCertData;
+    if (gst.gstCertificateDriveId) {
+      setIsLoadingDrivePdf(true);
+      try {
+        const fetched = await downloadCertificateFromDrive(gst.gstCertificateDriveId);
+        setDriveDataUrl(fetched);
+        return fetched;
+      } catch (err: any) {
+        toast.error(err?.message || 'Unable to pull PDF from Google Drive link.');
+        return null;
+      } finally {
+        setIsLoadingDrivePdf(false);
+      }
+    }
+    return null;
+  };
+
+  const handleDownloadPDF = async () => {
+    const dataUrl = await resolveCertificateDataUrl();
+    if (!dataUrl) {
       toast.error('No GST Certificate uploaded yet.');
       return;
     }
     try {
-      const blob = base64ToBlob(gst.gstCertificate);
+      const blob = dataUrlToBlob(dataUrl);
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
@@ -89,48 +192,47 @@ export const GSTCertificateModal: React.FC<GSTCertificateModalProps> = ({
       link.click();
       document.body.removeChild(link);
       setTimeout(() => URL.revokeObjectURL(url), 10000);
-      toast.success('Downloaded uploaded GST Certificate PDF');
-    } catch (e) {
-      // Fallback direct link
+      toast.success('Downloaded GST Certificate PDF');
+    } catch {
       const link = document.createElement('a');
-      link.href = gst.gstCertificate;
+      link.href = dataUrl;
       link.download = gst.gstCertificateName || `GST_Certificate_${gstin}.pdf`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      toast.success('Downloaded uploaded GST Certificate PDF');
+      toast.success('Downloaded GST Certificate PDF');
     }
   };
 
   const handleShareCertificate = async () => {
-    if (!gst.gstCertificate) {
+    const dataUrl = await resolveCertificateDataUrl();
+    if (!dataUrl) {
       toast.error('Please upload the GST Certificate PDF first.');
       return;
     }
 
     const cleanPhone = (client.mobile || '').replace(/\D/g, '');
     const phoneParam = cleanPhone.length >= 10 ? (cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone) : '';
-    const shareMsg = `*FORM GST REG-06 REGISTRATION CERTIFICATE*\nEntity: ${tradeName}\nGSTIN: ${gstin}\n\n[GST Certificate PDF has been downloaded to device. Please attach to this chat.]`;
+    const driveLine = gst.gstCertificateDriveUrl ? `\nDrive Link: ${gst.gstCertificateDriveUrl}` : '';
+    const shareMsg = `*FORM GST REG-06 REGISTRATION CERTIFICATE*\nEntity: ${tradeName}\nGSTIN: ${gstin}${driveLine}\n\n[GST Certificate PDF is downloaded/attached from Clientify Vault.]`;
     const whatsappUrl = phoneParam
       ? `https://api.whatsapp.com/send?phone=${phoneParam}&text=${encodeURIComponent(shareMsg)}`
       : `https://api.whatsapp.com/send?text=${encodeURIComponent(shareMsg)}`;
 
-    // Download PDF directly for quick attachment
-    handleDownloadPDF();
+    await handleDownloadPDF();
 
-    // Check if on a mobile device that supports Web Share API with files
     const isMobileDevice = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
     if (isMobileDevice && navigator.share && typeof navigator.canShare === 'function') {
       try {
-        const blob = base64ToBlob(gst.gstCertificate);
+        const blob = dataUrlToBlob(dataUrl);
         const fileName = gst.gstCertificateName || `GST_Certificate_${gstin}.pdf`;
         const file = new File([blob], fileName, { type: blob.type || 'application/pdf' });
-        
+
         if (navigator.canShare({ files: [file] })) {
           await navigator.share({
             title: `GST Certificate - ${tradeName}`,
             text: `Official Form GST REG-06 Certificate for ${tradeName} (GSTIN: ${gstin})`,
-            files: [file]
+            files: [file],
           });
           toast.success('GST Certificate PDF shared!');
           return;
@@ -140,30 +242,61 @@ export const GSTCertificateModal: React.FC<GSTCertificateModalProps> = ({
       }
     }
 
-    // Direct WhatsApp opening
     window.open(whatsappUrl, '_blank');
     toast.info('Certificate PDF downloaded! Attach it in WhatsApp chat.');
   };
 
-  const handlePrint = () => {
-    if (!gst.gstCertificate) {
+  const handleSendEmailPdf = async () => {
+    const to = recipientEmail.trim();
+    if (!to) {
+      toast.error('Please enter a recipient email address.');
+      return;
+    }
+    const dataUrl = await resolveCertificateDataUrl();
+    if (!dataUrl) {
+      toast.error('No certificate file found to send.');
+      return;
+    }
+
+    setIsSendingEmail(true);
+    try {
+      const blob = dataUrlToBlob(dataUrl);
+      const fileName = gst.gstCertificateName || `GST_Certificate_${gstin}.pdf`;
+      await sendCertificateEmailViaGmail({
+        toEmail: to,
+        subject: `Form GST REG-06 Certificate - ${tradeName} (${gstin})`,
+        bodyText: `Dear ${tradeName},\n\nPlease find attached your official Form GST REG-06 Registration Certificate (GSTIN: ${gstin}).\n\nRegards,\nSent via Clientify Practice Vault`,
+        fileName,
+        blob,
+      });
+      setShowEmailPrompt(false);
+      toast.success(`GST Certificate PDF sent via Gmail to ${to}!`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to send email via Gmail. Ensure Gmail is connected in Settings.');
+    } finally {
+      setIsSendingEmail(false);
+    }
+  };
+
+  const handlePrint = async () => {
+    const dataUrl = await resolveCertificateDataUrl();
+    if (!dataUrl) {
       toast.error('No GST Certificate uploaded yet. Please upload the PDF or image first.');
       return;
     }
 
     try {
-      const blob = base64ToBlob(gst.gstCertificate);
+      const blob = dataUrlToBlob(dataUrl);
       const blobUrl = URL.createObjectURL(blob);
 
       if (isPdf) {
         const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
         if (isMobile) {
           const win = window.open(blobUrl, '_blank');
-          if (!win) handleDownloadPDF();
+          if (!win) await handleDownloadPDF();
           return;
         }
 
-        // Desktop: Use invisible iframe for clean print dialog invocation
         const iframe = document.createElement('iframe');
         iframe.style.position = 'fixed';
         iframe.style.right = '0';
@@ -181,8 +314,7 @@ export const GSTCertificateModal: React.FC<GSTCertificateModalProps> = ({
               iframe.contentWindow?.focus();
               iframe.contentWindow?.print();
               printTriggered = true;
-            } catch (err) {
-              console.warn('Iframe print restricted, opening printable blob tab:', err);
+            } catch {
               const win = window.open(blobUrl, '_blank');
               if (win) {
                 win.focus();
@@ -192,7 +324,6 @@ export const GSTCertificateModal: React.FC<GSTCertificateModalProps> = ({
           }, 300);
         };
 
-        // Fallback: If iframe print is not triggered within 1.5s, open the blob URL in a new tab
         setTimeout(() => {
           if (!printTriggered) {
             const win = window.open(blobUrl, '_blank');
@@ -210,7 +341,6 @@ export const GSTCertificateModal: React.FC<GSTCertificateModalProps> = ({
         return;
       }
 
-      // For Image certificates:
       const printWindow = window.open('about:blank', '_blank', 'width=900,height=1000');
       if (printWindow) {
         printWindow.document.write(`
@@ -231,37 +361,44 @@ export const GSTCertificateModal: React.FC<GSTCertificateModalProps> = ({
         `);
         printWindow.document.close();
       }
-    } catch (e) {
-      console.error('Failed to print GST certificate:', e);
-      handleDownloadPDF();
+    } catch {
+      await handleDownloadPDF();
     }
   };
 
   const handleRemoveCertificate = () => {
     if (confirm(`Remove uploaded GST Certificate for "${tradeName}"?`)) {
       if (onUpdateCertificate) {
-        onUpdateCertificate('', '');
+        onUpdateCertificate('', '', {
+          gstCertificateDriveId: undefined,
+          gstCertificateDriveUrl: undefined,
+          gstCertificateGmailId: undefined,
+          gstCertificateGmailUrl: undefined,
+          gstCertificateGmailAccount: undefined,
+          gstCertificateSavedAt: undefined,
+        });
+        setDriveDataUrl('');
         toast.success('GST Certificate removed from vault.');
       }
     }
   };
 
   const modalContent = (
-    <div 
+    <div
       className="fixed inset-0 z-[999999] flex items-center justify-center p-3 sm:p-5 bg-slate-950/80 backdrop-blur-md animate-in fade-in duration-200"
       onClick={onClose}
     >
-      <div 
+      <div
         onClick={e => e.stopPropagation()}
         className="bg-white dark:bg-slate-900 w-full max-w-4xl max-h-[92vh] rounded-[2rem] shadow-2xl flex flex-col overflow-hidden border border-slate-200 dark:border-slate-800 transition-all"
       >
         {/* Hidden File Input */}
-        <input 
-          type="file" 
-          ref={fileInputRef} 
-          onChange={handleFileUpload} 
-          accept=".pdf,image/*" 
-          className="hidden" 
+        <input
+          type="file"
+          ref={fileInputRef}
+          onChange={handleFileUpload}
+          accept=".pdf,image/*"
+          className="hidden"
         />
 
         {/* Modal Header */}
@@ -281,53 +418,62 @@ export const GSTCertificateModal: React.FC<GSTCertificateModalProps> = ({
               </div>
               <p className="text-[11px] text-slate-400 font-medium truncate">
                 {tradeName} {gst.gstCertificateName ? `• ${gst.gstCertificateName}` : ''}
+                {gst.gstCertificateGmailAccount ? ` • Linked: ${gst.gstCertificateGmailAccount}` : ''}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap ml-auto">
-            {hasCertificate ? (
+            {(hasCertificate || gst.gstCertificateDriveId) ? (
               <>
-                {/* Download PDF */}
                 <button
                   type="button"
                   onClick={handleDownloadPDF}
                   className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold tracking-wider transition-all flex items-center gap-1.5 shadow-md cursor-pointer active:scale-95"
                   title="Download Certificate PDF"
                 >
-                  <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                  </svg>
-                  <span>Download PDF</span>
+                  <span>⬇ Download PDF</span>
                 </button>
 
-                {/* Share PDF */}
                 <button
                   type="button"
                   onClick={handleShareCertificate}
                   className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold tracking-wider transition-all flex items-center gap-1.5 shadow-md cursor-pointer active:scale-95"
                   title="Share Official Certificate PDF"
                 >
-                  <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
-                  </svg>
-                  <span>Share PDF</span>
+                  <span>📤 Share PDF</span>
                 </button>
 
-                {/* Print */}
+                <button
+                  type="button"
+                  onClick={() => setShowEmailPrompt(prev => !prev)}
+                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold tracking-wider transition-all flex items-center gap-1.5 shadow-md cursor-pointer active:scale-95"
+                  title="Email Certificate PDF via Connected Gmail"
+                >
+                  <span>✉️ Email PDF</span>
+                </button>
+
+                {!gst.gstCertificateDriveUrl && (
+                  <button
+                    type="button"
+                    disabled={isSyncingCloud}
+                    onClick={handleSyncExistingToGoogle}
+                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 text-xs font-semibold transition-all border border-slate-700 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    title="Save PDF to Connected Gmail & Google Drive"
+                  >
+                    <span>{isSyncingCloud ? 'Syncing...' : '☁️ Save to Gmail/Drive'}</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={handlePrint}
                   className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold tracking-wider transition-all border border-slate-700 hidden sm:flex items-center gap-1.5 cursor-pointer active:scale-95"
                   title="Print Certificate"
                 >
-                  <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
-                  </svg>
-                  <span>Print</span>
+                  <span>🖨 Print</span>
                 </button>
 
-                {/* Replace File */}
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -338,7 +484,6 @@ export const GSTCertificateModal: React.FC<GSTCertificateModalProps> = ({
                   <span className="hidden sm:inline">Replace</span>
                 </button>
 
-                {/* Delete */}
                 <button
                   type="button"
                   onClick={handleRemoveCertificate}
@@ -372,19 +517,74 @@ export const GSTCertificateModal: React.FC<GSTCertificateModalProps> = ({
           </div>
         </header>
 
+        {/* Cloud Links & Direct Email Bar */}
+        {(gst.gstCertificateDriveUrl || gst.gstCertificateGmailUrl || showEmailPrompt) && (
+          <div className="px-5 py-2.5 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              {gst.gstCertificateDriveUrl && (
+                <a
+                  href={gst.gstCertificateDriveUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-semibold hover:underline"
+                >
+                  📂 Open Saved Drive PDF Link ↗
+                </a>
+              )}
+              {gst.gstCertificateGmailUrl && (
+                <a
+                  href={gst.gstCertificateGmailUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 font-semibold hover:underline"
+                >
+                  ✉️ Open Saved Gmail Copy ↗
+                </a>
+              )}
+            </div>
+
+            {showEmailPrompt && (
+              <div className="flex items-center gap-2 ml-auto">
+                <input
+                  type="email"
+                  value={recipientEmail}
+                  onChange={e => setRecipientEmail(e.target.value)}
+                  placeholder="client@email.com"
+                  className="h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white outline-none w-52"
+                />
+                <button
+                  type="button"
+                  disabled={isSendingEmail || !recipientEmail.trim()}
+                  onClick={handleSendEmailPdf}
+                  className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                >
+                  {isSendingEmail ? 'Sending...' : 'Send PDF'}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Certificate Display Area */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-slate-100 dark:bg-slate-950/80 flex flex-col justify-center items-center no-scrollbar min-h-[350px]">
-          {hasCertificate ? (
+          {isLoadingDrivePdf ? (
+            <div className="p-8 text-center space-y-2">
+              <div className="text-sm font-bold text-indigo-600 animate-pulse">
+                Fetching Certificate PDF from Linked Google Drive...
+              </div>
+              <p className="text-xs text-slate-500">Wait a moment while the linked file loads securely.</p>
+            </div>
+          ) : hasCertificate ? (
             <div className="w-full h-full flex-1 flex flex-col items-center justify-center min-h-[500px]">
               {isPdf ? (
                 <div className="w-full h-full flex-1 flex flex-col min-h-[500px] rounded-2xl overflow-hidden shadow-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
                   <object
-                    data={gst.gstCertificate}
+                    data={effectiveCertData}
                     type="application/pdf"
                     className="w-full h-full flex-1 min-h-[500px] rounded-2xl"
                   >
                     <iframe
-                      src={gst.gstCertificate}
+                      src={effectiveCertData}
                       className="w-full h-full flex-1 min-h-[500px] border-0 rounded-2xl"
                       title="GST Certificate PDF"
                     >
@@ -406,7 +606,7 @@ export const GSTCertificateModal: React.FC<GSTCertificateModalProps> = ({
               ) : (
                 <div className="p-2 sm:p-4 bg-white dark:bg-slate-900 rounded-2xl shadow-lg border border-slate-200 dark:border-slate-800 flex justify-center max-h-[75vh] overflow-auto">
                   <img
-                    src={gst.gstCertificate}
+                    src={effectiveCertData}
                     alt={`GST Certificate - ${tradeName}`}
                     className="max-w-full max-h-[70vh] object-contain rounded-xl"
                   />
@@ -414,32 +614,36 @@ export const GSTCertificateModal: React.FC<GSTCertificateModalProps> = ({
               )}
             </div>
           ) : (
-            /* Empty State: Only show when user has NOT uploaded */
             <div className="max-w-md w-full bg-white dark:bg-slate-900 rounded-3xl p-8 border border-slate-200 dark:border-slate-800 shadow-xl text-center space-y-4 animate-in zoom-in-95 duration-200">
               <div className="h-16 w-16 mx-auto rounded-3xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-100 dark:border-indigo-900/60 flex items-center justify-center text-3xl shadow-sm">
                 📄
               </div>
               <div className="space-y-1.5">
                 <h4 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                  No GST Certificate Uploaded
+                  {gst.gstCertificateDriveUrl ? 'Certificate Stored on Google Drive' : 'No GST Certificate Uploaded'}
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  You have not uploaded the official Government Form GST REG-06 Registration Certificate for <strong>{tradeName}</strong>.
-                </p>
-                <p className="text-[11px] text-indigo-600 dark:text-indigo-400 font-medium">
-                  Please upload the official PDF to view, print, or share it directly from the vault.
+                  {gst.gstCertificateDriveUrl
+                    ? `Click Download PDF or Share PDF above to pull the linked PDF from Google Drive (${gst.gstCertificateGmailAccount || 'Linked Account'}).`
+                    : `Upload the official Government Form GST REG-06 Registration Certificate for ${tradeName}.`}
                 </p>
               </div>
 
-              <div className="pt-2">
+              <div className="pt-2 flex flex-col gap-2">
+                {gst.gstCertificateDriveId && (
+                  <button
+                    type="button"
+                    onClick={resolveCertificateDataUrl}
+                    className="w-full py-2.5 px-5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl font-bold text-xs uppercase tracking-wider transition-all shadow-sm cursor-pointer"
+                  >
+                    ☁️ Load PDF from Linked Google Drive
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="w-full py-3 px-5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-2xl font-bold text-xs uppercase tracking-wider transition-all shadow-lg shadow-indigo-600/25 flex items-center justify-center gap-2 cursor-pointer active:scale-98"
+                  className="w-full py-3 px-5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-2xl font-bold text-xs uppercase tracking-wider transition-all shadow-lg shadow-indigo-600/25 flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                  </svg>
                   <span>Upload Official GST Certificate (PDF)</span>
                 </button>
               </div>

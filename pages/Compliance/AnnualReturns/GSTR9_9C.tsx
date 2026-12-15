@@ -25,6 +25,13 @@ import { formatISOToDDMMYYYY } from '../../../dateUtils';
 import { ViewControl } from '../../../components/ViewControl';
 import { CustomSelect } from '../../../components/CustomSelect';
 import { GSTReturnFetchButton, GSTReturnFetchModal } from '../../../components/GSTReturnFetchModal';
+import { ReturnMailSyncButton } from '../../../components/ReturnMailSyncButton';
+import {
+  ReturnBillingModal,
+  ReturnClientBillButton,
+  useReturnBilling,
+} from '../../../components/ReturnBillingControls';
+import { findExistingReturnInvoice, resolveFeeForClientScope } from '../../../services/returnBillingService';
 
 const GSTR9_9C: React.FC = () => {
   const queryClient = useQueryClient();
@@ -42,11 +49,11 @@ const GSTR9_9C: React.FC = () => {
 
   const [search, setSearch] = useState('');
   const [selectedYear, setSelectedYear] = useState(getPreviousFY());
-  
+
   const { getGlobalDueDate } = useGlobalDueDates(selectedYear);
   const gstr9DueDate = getGlobalDueDate('annual_gstr9', 'Annual');
   const gstr9cDueDate = getGlobalDueDate('annual_gstr9c', 'Annual');
-  
+
   // Modals & Tools
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -87,9 +94,10 @@ const GSTR9_9C: React.FC = () => {
   const [isLoginBoxOpen, setIsLoginBoxOpen] = useState(false);
   const [loginToolClient, setLoginToolClient] = useState<Client | null>(null);
   const [loginPortalType, setLoginPortalType] = useState<'gst' | 'eway' | 'gstat'>('gst');
+  const [isBillingModalOpen, setIsBillingModalOpen] = useState(false);
 
-  const { 
-    getStatus, toggleStatus, setAnnualStatuses, updateRemark, watchlist, addToWatchlist, 
+  const {
+    getStatus, toggleStatus, setAnnualStatuses, updateRemark, watchlist, addToWatchlist,
     removeFromWatchlist, is9CApplicable, update9CApplicability
   } = useGSTR9Logic(
     selectedYear,
@@ -98,6 +106,32 @@ const GSTR9_9C: React.FC = () => {
     pageData?.filingData,
     pageData?.dueDates
   );
+
+  const {
+    rules: billingRules,
+    setRules: setBillingRules,
+    isAutoEnabled,
+    invoices: billingInvoices,
+    invoiceSettings,
+    getClientInvoice,
+    billSingleClient,
+    triggerAutoBillOnFiled,
+    invalidateInvoices,
+  } = useReturnBilling({
+    scope: 'gst_gstr9',
+    year: selectedYear,
+    subPeriod: `GSTR-9 FY ${selectedYear}`,
+    clients: allClients,
+  });
+
+  const handleToggleGstr9WithAutoBill = useCallback((client: Client, type: 'gstr9' | 'gstr9c') => {
+    const prev = getStatus(client.id);
+    const willBeFiled = type === 'gstr9' && !prev.gstr9;
+    toggleStatus(client.id, type);
+    if (willBeFiled) {
+      triggerAutoBillOnFiled(client);
+    }
+  }, [getStatus, toggleStatus, triggerAutoBillOnFiled]);
 
   const handleApplyPortalReturnStatus = useCallback(async (
     result: GstReturnLookupResult
@@ -162,7 +196,7 @@ const GSTR9_9C: React.FC = () => {
     const isState = client.gstProfile.jurisdictionType === 'State';
     const val = isState ? client.gstProfile.sector : client.gstProfile.range;
     const prefix = isState ? 'S' : 'C';
-    const sameGroup = allClients.filter(c => 
+    const sameGroup = allClients.filter(c =>
       c.gstProfile?.jurisdictionType === client.gstProfile?.jurisdictionType &&
       (isState ? c.gstProfile?.sector === val : c.gstProfile?.range === val)
     ).sort((a, b) => (new Date(a.createdAt || 0).getTime()) - (new Date(b.createdAt || 0).getTime()));
@@ -176,11 +210,11 @@ const GSTR9_9C: React.FC = () => {
       const inWatchlist = (watchlist[selectedYear] || []).includes(c.id);
       if (!inWatchlist) return false;
       if (!isClientVisibleInFY(c, selectedYear)) return false;
-      
-      return (c.legalName || '').toLowerCase().includes(s) || 
-             (c.tradeName || '').toLowerCase().includes(s) || 
-             (c.gstProfile?.gstin && c.gstProfile.gstin.toLowerCase().includes(s)) ||
-             (c.pan && c.pan.toLowerCase().includes(s));
+
+      return (c.legalName || '').toLowerCase().includes(s) ||
+        (c.tradeName || '').toLowerCase().includes(s) ||
+        (c.gstProfile?.gstin && c.gstProfile.gstin.toLowerCase().includes(s)) ||
+        (c.pan && c.pan.toLowerCase().includes(s));
     }).filter(c => {
       if (gstr9Filter !== 'All') {
         const filed = getStatus(c.id).gstr9;
@@ -232,9 +266,9 @@ const GSTR9_9C: React.FC = () => {
       groups[sector].push(c);
     });
     const sortedKeys = Object.keys(groups).sort((a, b) => {
-       if (a.startsWith('Uncategorized')) return 1;
-       if (b.startsWith('Uncategorized')) return -1;
-       return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+      if (a.startsWith('Uncategorized')) return 1;
+      if (b.startsWith('Uncategorized')) return -1;
+      return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
     });
     return sortedKeys.map(k => ({ sector: k, clients: groups[k].sort((c1, c2) => (c1.tradeName || '').localeCompare(c2.tradeName || '')) }));
   }, [filteredDisplayList]);
@@ -314,27 +348,27 @@ const GSTR9_9C: React.FC = () => {
 
   return (
     <div className="w-full max-w-full min-w-0 flex flex-col h-full space-y-2 pb-1 overflow-hidden animate-in fade-in duration-300">
-      
+
       {/* Modern Unified Single-Line Toolbar */}
       <div className="relative z-50 flex items-center justify-between gap-1.5 sm:gap-2 bg-white dark:bg-slate-900 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-2xs shrink-0 w-full max-w-full min-w-0 flex-nowrap overflow-visible transition-colors">
-        
+
         {/* Left Section: Search Input + Count Dropdown + Due Dates */}
         <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0 flex-nowrap">
           {/* Search input with Ctrl+K shortcut - Expanded to full available space */}
           <div className="relative group flex-1 min-w-[180px] sm:min-w-[240px]">
-            <input 
+            <input
               ref={searchInputRef}
-              type="text" 
-              placeholder="Search trade name, legal name, GSTIN..." 
-              value={search} 
+              type="text"
+              placeholder="Search trade name, legal name, GSTIN..."
+              value={search}
               onChange={e => setSearch(e.target.value)}
-              className="w-full h-9 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg pl-8 pr-7 sm:pr-14 text-xs font-semibold text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all outline-none" 
+              className="w-full h-9 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg pl-8 pr-7 sm:pr-14 text-xs font-semibold text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all outline-none"
             />
             <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 group-focus-within:text-slate-600 dark:group-focus-within:text-slate-300 transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
             </svg>
             {search ? (
-              <button 
+              <button
                 type="button"
                 onClick={() => setSearch('')}
                 className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-0.5 rounded cursor-pointer"
@@ -353,31 +387,29 @@ const GSTR9_9C: React.FC = () => {
             <button
               type="button"
               onClick={() => setIsFilterDropdownOpen(!isFilterDropdownOpen)}
-              className={`h-9 px-2.5 rounded-lg border text-xs font-semibold tracking-wide transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs active:scale-95 whitespace-nowrap ${
-                isFilterDropdownOpen
+              className={`h-9 px-2.5 rounded-lg border text-xs font-semibold tracking-wide transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs active:scale-95 whitespace-nowrap ${isFilterDropdownOpen
                   ? 'bg-slate-900 text-white dark:bg-indigo-600 border-slate-900 dark:border-indigo-600'
                   : quickFilter !== 'All'
                     ? 'bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-900'
                     : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-750'
-              }`}
+                }`}
               title="Click to view all status counts and filters"
             >
               <span className={`h-2 w-2 rounded-full ${currentFilterOption.dot} shrink-0`} />
               <span>{currentFilterOption.shortLabel}</span>
-              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold leading-none ${
-                isFilterDropdownOpen
+              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold leading-none ${isFilterDropdownOpen
                   ? 'bg-slate-800 dark:bg-indigo-700 text-white'
                   : quickFilter !== 'All'
                     ? 'bg-indigo-100 dark:bg-indigo-900 text-indigo-900 dark:text-indigo-100'
                     : 'bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-200'
-              }`}>
+                }`}>
                 {currentFilterOption.count}
               </span>
-              <svg 
-                className={`h-3 w-3 text-slate-400 transition-transform duration-200 ${isFilterDropdownOpen ? 'rotate-180 text-white' : ''}`} 
-                fill="none" 
-                viewBox="0 0 24 24" 
-                stroke="currentColor" 
+              <svg
+                className={`h-3 w-3 text-slate-400 transition-transform duration-200 ${isFilterDropdownOpen ? 'rotate-180 text-white' : ''}`}
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
               >
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
               </svg>
@@ -401,21 +433,19 @@ const GSTR9_9C: React.FC = () => {
                           setQuickFilter(option.value as any);
                           setIsFilterDropdownOpen(false);
                         }}
-                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                          isSelected
+                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${isSelected
                             ? 'bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-semibold'
                             : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
+                          }`}
                       >
                         <div className="flex items-center gap-2">
                           <span className={`h-2 w-2 rounded-full ${option.dot} shrink-0`} />
                           <span>{option.label}</span>
                         </div>
-                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                          isSelected
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${isSelected
                             ? 'bg-indigo-100 dark:bg-indigo-900 text-indigo-800 dark:text-indigo-200'
                             : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                        }`}>
+                          }`}>
                           {option.count}
                         </span>
                       </button>
@@ -444,9 +474,9 @@ const GSTR9_9C: React.FC = () => {
 
         {/* Right Section: View Control, Sector Filter, Export, + Add Client, FY */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto flex-nowrap overflow-visible">
-          <ViewControl 
-            viewMode={viewMode} 
-            onViewChange={setViewMode} 
+          <ViewControl
+            viewMode={viewMode}
+            onViewChange={setViewMode}
             className="h-9 rounded-lg shrink-0"
           />
 
@@ -461,11 +491,12 @@ const GSTR9_9C: React.FC = () => {
           />
 
           <ExportMenu onExportCSV={handleExportCSV} onExportPDF={handleExportPDF} />
+          <ReturnMailSyncButton clients={allClients} silentOnly />
 
           {/* + Add Client Button */}
-          <button 
+          <button
             type="button"
-            onClick={() => { setSelectedClient(null); setAddSearch(''); setIsAddModalOpen(true); }} 
+            onClick={() => { setSelectedClient(null); setAddSearch(''); setIsAddModalOpen(true); }}
             className="h-9 px-3 bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white rounded-lg font-semibold text-xs shadow-2xs transition-all flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95"
             title="Add client to annual return watchlist"
           >
@@ -476,10 +507,10 @@ const GSTR9_9C: React.FC = () => {
           </button>
 
           {/* FY Selector */}
-          <CustomSelect 
-            value={selectedYear} 
-            onChange={setSelectedYear} 
-            options={YEARS} 
+          <CustomSelect
+            value={selectedYear}
+            onChange={setSelectedYear}
+            options={YEARS}
             labelPrefix="FY "
             title="Select Financial Year"
             align="right"
@@ -524,8 +555,17 @@ const GSTR9_9C: React.FC = () => {
                           {client.gstProfile?.password && (
                             <button onClick={() => { navigator.clipboard.writeText(client.gstProfile?.password || ''); toast.success('Password copied'); }} className="text-indigo-600 font-bold hover:underline cursor-pointer">Copy</button>
                           )}
-                          {client.gstProfile?.username && (
-                            <button onClick={() => { navigator.clipboard.writeText(client.gstProfile?.username || ''); window.open('https://services.gst.gov.in/services/login', '_blank'); }} className="p-1 text-emerald-600 hover:text-emerald-800 cursor-pointer" title="Login to Portal">
+                          {(client.gstProfile?.username || client.gstProfile?.gstin) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLoginToolClient(client);
+                                setLoginPortalType('gst');
+                                setIsLoginBoxOpen(true);
+                              }}
+                              className="p-1 text-emerald-600 hover:text-emerald-800 cursor-pointer"
+                              title="GST Portal Login (Manual / Auto)"
+                            >
                               <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>
                             </button>
                           )}
@@ -535,22 +575,20 @@ const GSTR9_9C: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-1.5 pt-2 border-t border-slate-200/60 dark:border-slate-700/60 text-[10px]">
-                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold text-[10px] border ${
-                      statusInfo.gstr9 
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/80' 
+                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold text-[10px] border ${statusInfo.gstr9
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/80'
                         : 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/80'
-                    }`}>
+                      }`}>
                       <span className={`h-1.5 w-1.5 rounded-full ${statusInfo.gstr9 ? 'bg-emerald-500' : 'bg-amber-500'}`} />
                       <span>GSTR-9: {statusInfo.gstr9 ? 'Filed' : 'Pending'}</span>
                     </span>
 
-                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold text-[10px] border ${
-                      !isApp9c 
-                        ? 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500' 
-                        : statusInfo.gstr9c 
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/80' 
+                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold text-[10px] border ${!isApp9c
+                        ? 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500'
+                        : statusInfo.gstr9c
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/80'
                           : 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/80'
-                    }`}>
+                      }`}>
                       <span className={`h-1.5 w-1.5 rounded-full ${!isApp9c ? 'bg-slate-400 dark:bg-slate-500' : statusInfo.gstr9c ? 'bg-emerald-500' : 'bg-amber-500'}`} />
                       <span>GSTR-9C: {!isApp9c ? 'N/A' : statusInfo.gstr9c ? 'Filed' : 'Pending'}</span>
                     </span>
@@ -560,6 +598,14 @@ const GSTR9_9C: React.FC = () => {
                     <div className="flex items-center gap-1.5">
                       <GSTReturnFetchButton client={client} onClick={setReturnFetchClient} />
                       <GSTViewIcon client={client} onDataChange={handleRefreshClients} />
+                      <ReturnClientBillButton
+                        client={client}
+                        scope="gst_gstr9"
+                        year={selectedYear}
+                        existingInvoice={getClientInvoice(client.id)}
+                        fee={resolveFeeForClientScope(client, 'gst_gstr9', billingRules)}
+                        onBill={() => billSingleClient(client)}
+                      />
                     </div>
                     <button onClick={(e) => openActionsMenu(e, client)} className="px-2.5 py-1 text-[10px] font-black uppercase bg-indigo-600 text-white rounded-lg shadow-xs hover:bg-slate-900 transition-colors cursor-pointer">
                       Actions
@@ -570,155 +616,164 @@ const GSTR9_9C: React.FC = () => {
             })}
           </div>
         ) : (
-        <div className="overflow-auto no-scrollbar flex-1 w-full relative h-full">
-          <table className="w-full text-left border-collapse table-fixed min-w-full gstr9-returns-table min-w-[1150px]">
-            <thead className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md border-b border-slate-200/90 dark:border-slate-700/90 shadow-2xs">
-              <tr className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 select-none">
-                <th className="px-3 py-2 w-[50px] text-center whitespace-nowrap">S.No.</th>
-                <th className="px-3 py-2 w-[24%] min-w-[170px]">Trader Name</th>
-                <th className="px-3 py-2 w-[15%] min-w-[145px] whitespace-nowrap">GSTIN</th>
-                <th className="px-3 py-2 w-[11%] min-w-[110px] text-center whitespace-nowrap">
-                   <div className="flex justify-center flex-col items-center">
-                     <TableFilter label="GSTR-9" isActive={gstr9Filter !== 'All'}>
-                       {['All', 'Filed', 'Pending'].map(f => <button key={f} onClick={() => setGstr9Filter(f as any)} className={`w-full text-left px-3 py-2 text-xs font-semibold rounded-lg cursor-pointer ${gstr9Filter === f ? 'bg-indigo-600 text-white' : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'}`}>{f}</button>)}
-                     </TableFilter>
-                   </div>
-                </th>
-                <th className="px-3 py-2 w-[11%] min-w-[110px] text-center whitespace-nowrap">
-                   <div className="flex justify-center flex-col items-center">
-                     <TableFilter label="GSTR-9C" isActive={gstr9cFilter !== 'All'}>
-                       {['All', 'Filed', 'Pending', 'N/A'].map(f => <button key={f} onClick={() => setGstr9cFilter(f as any)} className={`w-full text-left px-3 py-2 text-xs font-semibold rounded-lg cursor-pointer ${gstr9cFilter === f ? 'bg-indigo-600 text-white' : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'}`}>{f}</button>)}
-                     </TableFilter>
-                   </div>
-                </th>
-                <th className="px-3 py-2 w-[12%] min-w-[110px] whitespace-nowrap">User ID</th>
-                <th className="px-3 py-2 w-[12%] min-w-[110px] whitespace-nowrap">Password</th>
-                <th className="px-3 py-2 w-[15%] min-w-[150px]">Remark</th>
-                <th className="sticky top-0 right-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 border-b border-slate-200/90 dark:border-slate-700/90 text-right min-w-[148px] w-[148px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
-              {groupedClients.map(({ sector, clients: sectorClients }) => (
-                <React.Fragment key={sector}>
-                  <tr>
-                    <td colSpan={9} className="sticky top-[33px] z-20 bg-slate-100/95 dark:bg-slate-800/95 backdrop-blur-md font-bold text-slate-800 dark:text-slate-200 py-1 px-3 uppercase text-[10px] tracking-wider border-y border-slate-200 dark:border-slate-700/80 shadow-2xs">{sector} ({sectorClients.length})</td>
-                  </tr>
-                  {sectorClients.map((client, idx) => {
-                const st = getStatus(client.id);
-                const app9c = is9CApplicable(client.id);
-                const isEditingPass = editingPasswordId === client.id;
-                const theme = getClientColorTheme(client);
-                return (
-                  <tr key={client.id} className={`transition-all group border-b border-slate-100 dark:border-slate-800/60 hover:bg-indigo-50/30 dark:hover:bg-slate-800/40 animate-in fade-in slide-in-from-bottom-1 duration-150 ${theme.rowClass}`}>
-                    <td className="px-3 py-1.5 font-black text-indigo-400 font-mono text-center whitespace-nowrap">{(idx + 1).toString().padStart(2, '0')}</td>
-                    <td className={`px-3 py-1.5 truncate min-w-[170px] ${theme.tradeNameClass}`} title={client.tradeName}>
-                      <div className="font-semibold truncate text-[var(--app-font-size)]">{client.tradeName || '---'}</div>
-                      <p className="legal-subtitle truncate font-medium" title={client.legalName}>{client.legalName || '---'}</p>
-                    </td>
-   
-                    <td className="px-3 py-1.5 whitespace-nowrap">
-                       <div className="flex items-center gap-1.5 group/gstin">
-                          <span className={`truncate font-semibold tracking-wider font-mono uppercase ${theme.gstinClass}`}>{client.gstProfile?.gstin || '---'}</span>
-                          {client.gstProfile?.gstin && (
-                            <button onClick={() => (navigator.clipboard.writeText(client.gstProfile?.gstin || '').then(() => { toast.success('GSTIN Copied!'); window.open('https://services.gst.gov.in/services/searchtp', '_blank'); }))} className="text-slate-400 hover:text-indigo-600 transition-colors shrink-0 cursor-pointer" title="Search Taxpayer">
-                              <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
-                            </button>
-                          )}
-                       </div>
-                    </td>
-                    <td className="px-3 py-1.5 text-center whitespace-nowrap">
-                       <button 
-                         type="button"
-                         onClick={() => toggleStatus(client.id, 'gstr9')} 
-                         className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium tracking-tight border transition-all cursor-pointer active:scale-95 shadow-2xs ${
-                           st.gstr9 
-                             ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/80 hover:bg-emerald-100/80' 
-                             : 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/80 hover:bg-amber-100/80'
-                         }`}
-                         title="Click to toggle GSTR-9 (Pending / Filed)"
-                       >
-                         <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${st.gstr9 ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-                         <span>{st.gstr9 ? 'Filed' : 'Pending'}</span>
-                       </button>
-                    </td>
-                    <td className="px-3 py-1.5 text-center whitespace-nowrap">
-                       {app9c ? (
-                         <button 
-                           type="button"
-                           onClick={() => toggleStatus(client.id, 'gstr9c')} 
-                           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium tracking-tight border transition-all cursor-pointer active:scale-95 shadow-2xs ${
-                             st.gstr9c 
-                               ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/80 hover:bg-emerald-100/80' 
-                               : 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/80 hover:bg-amber-100/80'
-                           }`}
-                           title="Click to toggle GSTR-9C (Pending / Filed)"
-                         >
-                           <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${st.gstr9c ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-                           <span>{st.gstr9c ? 'Filed' : 'Pending'}</span>
-                         </button>
-                       ) : (
-                         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium tracking-tight border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500">
-                           <span className="h-1.5 w-1.5 rounded-full bg-slate-400 dark:bg-slate-500 shrink-0" />
-                           <span>N/A</span>
-                         </span>
-                       )}
-                    </td>
-                    <td className="px-3 py-1.5 font-semibold text-slate-700 dark:text-slate-300 truncate">{client.gstProfile?.username || '---'}</td>
-                    <td className="px-3 py-1.5 whitespace-nowrap relative group/pass">
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {isEditingPass ? (
-                          <input 
-                            autoFocus 
-                            value={newPassVal} 
-                            onChange={e => setNewPassVal(e.target.value)} 
-                            onBlur={handleUpdatePassword} 
-                            onKeyDown={e => e.key === 'Enter' && handleUpdatePassword()} 
-                            className="bg-white border border-indigo-200 rounded px-2 h-6 font-semibold text-xs w-20 outline-none shadow-2xs" 
-                          />
-                        ) : (
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <span className="font-semibold text-indigo-600 dark:text-indigo-400 font-mono truncate">{client.gstProfile?.password || '---'}</span>
-                            <button 
-                              onClick={() => { setSelectedClient(client); setEditingPasswordId(client.id); setNewPassVal(client.gstProfile?.password || ''); }} 
-                              className="p-0.5 text-slate-300 hover:text-amber-500 opacity-0 group-hover/pass:opacity-100 transition-all shrink-0 cursor-pointer"
-                              title="Edit Password"
+          <div className="overflow-auto no-scrollbar flex-1 w-full relative h-full">
+            <table className="w-full text-left border-collapse table-fixed min-w-full gstr9-returns-table min-w-[1150px]">
+              <thead className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md border-b border-slate-200/90 dark:border-slate-700/90 shadow-2xs">
+                <tr className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 select-none">
+                  <th className="px-3 py-2 w-[50px] text-center whitespace-nowrap">S.No.</th>
+                  <th className="px-3 py-2 w-[24%] min-w-[170px]">Trader Name</th>
+                  <th className="px-3 py-2 w-[15%] min-w-[145px] whitespace-nowrap">GSTIN</th>
+                  <th className="px-3 py-2 w-[11%] min-w-[110px] text-center whitespace-nowrap">
+                    <div className="flex justify-center flex-col items-center">
+                      <TableFilter label="GSTR-9" isActive={gstr9Filter !== 'All'}>
+                        {['All', 'Filed', 'Pending'].map(f => <button key={f} onClick={() => setGstr9Filter(f as any)} className={`w-full text-left px-3 py-2 text-xs font-semibold rounded-lg cursor-pointer ${gstr9Filter === f ? 'bg-indigo-600 text-white' : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'}`}>{f}</button>)}
+                      </TableFilter>
+                    </div>
+                  </th>
+                  <th className="px-3 py-2 w-[11%] min-w-[110px] text-center whitespace-nowrap">
+                    <div className="flex justify-center flex-col items-center">
+                      <TableFilter label="GSTR-9C" isActive={gstr9cFilter !== 'All'}>
+                        {['All', 'Filed', 'Pending', 'N/A'].map(f => <button key={f} onClick={() => setGstr9cFilter(f as any)} className={`w-full text-left px-3 py-2 text-xs font-semibold rounded-lg cursor-pointer ${gstr9cFilter === f ? 'bg-indigo-600 text-white' : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'}`}>{f}</button>)}
+                      </TableFilter>
+                    </div>
+                  </th>
+                  <th className="px-3 py-2 w-[12%] min-w-[110px] whitespace-nowrap">User ID</th>
+                  <th className="px-3 py-2 w-[12%] min-w-[110px] whitespace-nowrap">Password</th>
+                  <th className="px-3 py-2 w-[15%] min-w-[150px]">Remark</th>
+                  <th className="sticky top-0 right-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 border-b border-slate-200/90 dark:border-slate-700/90 text-right min-w-[200px] w-[200px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                {groupedClients.map(({ sector, clients: sectorClients }) => (
+                  <React.Fragment key={sector}>
+                    <tr>
+                      <td colSpan={9} className="sticky top-[33px] z-20 bg-slate-100/95 dark:bg-slate-800/95 backdrop-blur-md font-bold text-slate-800 dark:text-slate-200 py-1 px-3 uppercase text-[10px] tracking-wider border-y border-slate-200 dark:border-slate-700/80 shadow-2xs">{sector} ({sectorClients.length})</td>
+                    </tr>
+                    {sectorClients.map((client, idx) => {
+                      const st = getStatus(client.id);
+                      const app9c = is9CApplicable(client.id);
+                      const isEditingPass = editingPasswordId === client.id;
+                      const theme = getClientColorTheme(client);
+                      return (
+                        <tr key={client.id} className={`transition-all group border-b border-slate-100 dark:border-slate-800/60 hover:bg-indigo-50/30 dark:hover:bg-slate-800/40 animate-in fade-in slide-in-from-bottom-1 duration-150 ${theme.rowClass}`}>
+                          <td className="px-3 py-1.5 font-black text-indigo-400 font-mono text-center whitespace-nowrap">{(idx + 1).toString().padStart(2, '0')}</td>
+                          <td className={`px-3 py-1.5 truncate min-w-[170px] ${theme.tradeNameClass}`} title={client.tradeName}>
+                            <div className="font-semibold truncate text-[var(--app-font-size)]">{client.tradeName || '---'}</div>
+                            <p className="legal-subtitle truncate font-medium" title={client.legalName}>{client.legalName || '---'}</p>
+                          </td>
+
+                          <td className="px-3 py-1.5 whitespace-nowrap">
+                            <div className="flex items-center gap-1.5 group/gstin">
+                              <span className={`truncate font-semibold tracking-wider font-mono uppercase ${theme.gstinClass}`}>{client.gstProfile?.gstin || '---'}</span>
+                              {client.gstProfile?.gstin && (
+                                <button onClick={() => (navigator.clipboard.writeText(client.gstProfile?.gstin || '').then(() => { toast.success('GSTIN Copied!'); window.open('https://services.gst.gov.in/services/searchtp', '_blank'); }))} className="text-slate-400 hover:text-indigo-600 transition-colors shrink-0 cursor-pointer" title="Search Taxpayer">
+                                  <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-3 py-1.5 text-center whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleGstr9WithAutoBill(client, 'gstr9')}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium tracking-tight border transition-all cursor-pointer active:scale-95 shadow-2xs ${st.gstr9
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/80 hover:bg-emerald-100/80'
+                                  : 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/80 hover:bg-amber-100/80'
+                                }`}
+                              title="Click to toggle GSTR-9 (Pending / Filed)"
                             >
-                              <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
+                              <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${st.gstr9 ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                              <span>{st.gstr9 ? 'Filed' : 'Pending'}</span>
                             </button>
-                            {client.gstProfile?.username && (
-                              <button 
-                                onClick={() => { 
-                                  navigator.clipboard.writeText(client.gstProfile?.username || ''); 
-                                  window.open('https://services.gst.gov.in/services/login', '_blank'); 
-                                }} 
-                                className="p-0.5 text-slate-300 hover:text-indigo-600 opacity-0 group-hover/pass:opacity-100 transition-all shrink-0 cursor-pointer" 
-                                title="Login to GST Portal"
+                          </td>
+                          <td className="px-3 py-1.5 text-center whitespace-nowrap">
+                            {app9c ? (
+                              <button
+                                type="button"
+                                onClick={() => toggleStatus(client.id, 'gstr9c')}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium tracking-tight border transition-all cursor-pointer active:scale-95 shadow-2xs ${st.gstr9c
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/80 hover:bg-emerald-100/80'
+                                    : 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/80 hover:bg-amber-100/80'
+                                  }`}
+                                title="Click to toggle GSTR-9C (Pending / Filed)"
                               >
-                                <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>
+                                <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${st.gstr9c ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                                <span>{st.gstr9c ? 'Filed' : 'Pending'}</span>
                               </button>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium tracking-tight border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500">
+                                <span className="h-1.5 w-1.5 rounded-full bg-slate-400 dark:bg-slate-500 shrink-0" />
+                                <span>N/A</span>
+                              </span>
                             )}
-                          </div>
-                        )}
-                      </div>
-                    </td>
-                    <td className="px-3 py-1.5 truncate" title={st.remark || 'Add remark...'}>
-                       <EditableRemark value={st.remark || ''} onSave={val => updateRemark(client.id, val)} />
-                    </td>
-                    <td className="sticky right-0 bg-white/95 dark:bg-slate-900/95 group-hover:bg-indigo-50/40 dark:group-hover:bg-slate-850 backdrop-blur-md z-20 px-3 py-1.5 text-right min-w-[148px] w-[148px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">
-                       <div className="flex items-center justify-end gap-1.5">
-                          <GSTReturnFetchButton client={client} onClick={setReturnFetchClient} />
-                          <GSTViewIcon client={client} onDataChange={handleRefreshClients} />
-                          <button onClick={(e) => openActionsMenu(e, client)} className="h-8 w-8 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-white dark:hover:bg-slate-700 flex items-center justify-center shadow-2xs transition-all cursor-pointer"><svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z" /></svg></button>
-                       </div>
-                    </td>
-                  </tr>
-                  );
-                })}
-                </React.Fragment>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                          </td>
+                          <td className="px-3 py-1.5 font-semibold text-slate-700 dark:text-slate-300 truncate">{client.gstProfile?.username || '---'}</td>
+                          <td className="px-3 py-1.5 whitespace-nowrap relative group/pass">
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {isEditingPass ? (
+                                <input
+                                  autoFocus
+                                  value={newPassVal}
+                                  onChange={e => setNewPassVal(e.target.value)}
+                                  onBlur={handleUpdatePassword}
+                                  onKeyDown={e => e.key === 'Enter' && handleUpdatePassword()}
+                                  className="bg-white border border-indigo-200 rounded px-2 h-6 font-semibold text-xs w-20 outline-none shadow-2xs"
+                                />
+                              ) : (
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <span className="font-semibold text-indigo-600 dark:text-indigo-400 font-mono truncate">{client.gstProfile?.password || '---'}</span>
+                                  <button
+                                    onClick={() => { setSelectedClient(client); setEditingPasswordId(client.id); setNewPassVal(client.gstProfile?.password || ''); }}
+                                    className="p-0.5 text-slate-300 hover:text-amber-500 opacity-0 group-hover/pass:opacity-100 transition-all shrink-0 cursor-pointer"
+                                    title="Edit Password"
+                                  >
+                                    <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
+                                  </button>
+                                  {(client.gstProfile?.username || client.gstProfile?.gstin) && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setLoginToolClient(client);
+                                        setLoginPortalType('gst');
+                                        setIsLoginBoxOpen(true);
+                                      }}
+                                      className="p-0.5 text-slate-400 hover:text-indigo-600 opacity-75 group-hover/pass:opacity-100 transition-all shrink-0 cursor-pointer"
+                                      title="GST Portal Login (Manual / Auto)"
+                                    >
+                                      <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-3 py-1.5 truncate" title={st.remark || 'Add remark...'}>
+                            <EditableRemark value={st.remark || ''} onSave={val => updateRemark(client.id, val)} />
+                          </td>
+                          <td className="sticky right-0 bg-white/95 dark:bg-slate-900/95 group-hover:bg-indigo-50/40 dark:group-hover:bg-slate-850 backdrop-blur-md z-20 px-3 py-1.5 text-right min-w-[200px] w-[200px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <GSTReturnFetchButton client={client} onClick={setReturnFetchClient} />
+                              <GSTViewIcon client={client} onDataChange={handleRefreshClients} />
+                              <ReturnClientBillButton
+                                client={client}
+                                scope="gst_gstr9"
+                                year={selectedYear}
+                                existingInvoice={getClientInvoice(client.id)}
+                                fee={resolveFeeForClientScope(client, 'gst_gstr9', billingRules)}
+                                onBill={() => billSingleClient(client)}
+                              />
+                              <button onClick={(e) => openActionsMenu(e, client)} className="h-8 w-8 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-white dark:hover:bg-slate-700 flex items-center justify-center shadow-2xs transition-all cursor-pointer"><svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z" /></svg></button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </React.Fragment>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
 
@@ -726,16 +781,16 @@ const GSTR9_9C: React.FC = () => {
       {activeActionsId && selectedClient && typeof document !== 'undefined' && createPortal(
         <div className="fixed inset-0 z-[999998] flex items-center justify-end p-3 sm:p-6 pointer-events-none">
           {/* Dismiss Backdrop */}
-          <div 
+          <div
             className="fixed inset-0 bg-slate-950/20 backdrop-blur-[2px] pointer-events-auto animate-in fade-in duration-150"
             onClick={(e) => {
               e.stopPropagation();
               setActiveActionsId(null);
-            }} 
+            }}
           />
 
           {/* Action Options Panel in Right Side Center */}
-          <div 
+          <div
             ref={actionsRef}
             onClick={(e) => e.stopPropagation()}
             className="relative pointer-events-auto w-80 max-w-[calc(100vw-24px)] max-h-[calc(100vh-32px)] flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl z-[999999] text-left animate-in fade-in slide-in-from-right-4 duration-200 ring-1 ring-black/5 dark:ring-white/10 overflow-hidden"
@@ -769,12 +824,12 @@ const GSTR9_9C: React.FC = () => {
             {/* Scrollable Action Buttons */}
             <div className="overflow-y-auto p-2 space-y-1 no-scrollbar flex-1">
               {/* View Complete Profile Dossier */}
-              <button 
+              <button
                 type="button"
-                onClick={() => { 
-                  handleViewProfile(selectedClient); 
-                  setActiveActionsId(null); 
-                }} 
+                onClick={() => {
+                  handleViewProfile(selectedClient);
+                  setActiveActionsId(null);
+                }}
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-8 w-8 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 group-hover:bg-white dark:group-hover:bg-slate-800 shadow-xs text-base font-bold shrink-0">
@@ -787,12 +842,12 @@ const GSTR9_9C: React.FC = () => {
               </button>
 
               {/* Edit / Modify Client Form */}
-              <button 
+              <button
                 type="button"
-                onClick={() => { 
-                  setIsEditModalOpen(true); 
-                  setActiveActionsId(null); 
-                }} 
+                onClick={() => {
+                  setIsEditModalOpen(true);
+                  setActiveActionsId(null);
+                }}
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/30 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-8 w-8 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 text-base shrink-0">
@@ -807,12 +862,12 @@ const GSTR9_9C: React.FC = () => {
               <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
 
               {/* View / Download Certificate Modal - REG-06 option */}
-              <button 
+              <button
                 type="button"
-                onClick={() => { 
-                  setIsCertModalOpen(true); 
-                  setActiveActionsId(null); 
-                }} 
+                onClick={() => {
+                  setIsCertModalOpen(true);
+                  setActiveActionsId(null);
+                }}
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/30 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 text-sm shrink-0">
@@ -833,9 +888,9 @@ const GSTR9_9C: React.FC = () => {
               </div>
 
               {/* 1. GST Portal */}
-              <button 
+              <button
                 type="button"
-                onClick={() => { setLoginToolClient(selectedClient); setLoginPortalType('gst'); setIsLoginBoxOpen(true); setActiveActionsId(null); }} 
+                onClick={() => { setLoginToolClient(selectedClient); setLoginPortalType('gst'); setIsLoginBoxOpen(true); setActiveActionsId(null); }}
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 text-xs shrink-0">🔐</div>
@@ -846,9 +901,9 @@ const GSTR9_9C: React.FC = () => {
               </button>
 
               {/* 2. E-Way Bill */}
-              <button 
+              <button
                 type="button"
-                onClick={() => { setLoginToolClient(selectedClient); setLoginPortalType('eway'); setIsLoginBoxOpen(true); setActiveActionsId(null); }} 
+                onClick={() => { setLoginToolClient(selectedClient); setLoginPortalType('eway'); setIsLoginBoxOpen(true); setActiveActionsId(null); }}
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 text-xs shrink-0">🚚</div>
@@ -859,9 +914,9 @@ const GSTR9_9C: React.FC = () => {
               </button>
 
               {/* 3. GSTAT Portal */}
-              <button 
+              <button
                 type="button"
-                onClick={() => { setLoginToolClient(selectedClient); setLoginPortalType('gstat'); setIsLoginBoxOpen(true); setActiveActionsId(null); }} 
+                onClick={() => { setLoginToolClient(selectedClient); setLoginPortalType('gstat'); setIsLoginBoxOpen(true); setActiveActionsId(null); }}
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-amber-50 dark:bg-amber-950/60 flex items-center justify-center text-amber-600 dark:text-amber-400 text-xs shrink-0">⚖️</div>
@@ -874,34 +929,34 @@ const GSTR9_9C: React.FC = () => {
               <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
 
               {/* Share Credentials & Profile */}
-              <button 
+              <button
                 type="button"
                 onClick={() => {
                   setIsCredentialShareModalOpen(true);
                   setActiveActionsId(null);
-                }} 
+                }}
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 text-xs shrink-0">🔑</div>
                 <span className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">Share Login Credentials</span>
               </button>
 
-              <button 
+              <button
                 type="button"
-                onClick={() => { 
+                onClick={() => {
                   const fullText = `*Client Details*\nTrade Name: ${selectedClient.tradeName || 'N/A'}\nLegal Name: ${selectedClient.legalName || 'N/A'}\nMobile: ${selectedClient.mobile || 'N/A'}\nEmail: ${selectedClient.email || 'N/A'}\n\n*GST Details*\nGSTIN: ${selectedClient.gstProfile?.gstin || 'N/A'}\nStatus: ${selectedClient.gstProfile?.gstStatus || 'N/A'}\nReg Type: ${selectedClient.gstProfile?.regType || 'N/A'}\nFiling: ${selectedClient.gstProfile?.filingFreq || 'N/A'}\nReg Date: ${formatDate(selectedClient.gstProfile?.regDate)}\nJurisdiction: ${selectedClient.gstProfile?.jurisdictionType || 'N/A'}\nSector/Range: ${selectedClient.gstProfile?.sector || selectedClient.gstProfile?.range || 'N/A'}\n9C Applies: ${is9CApplicable(selectedClient.id) ? 'YES' : 'NO'}\n\n*Credentials*\nGST User ID: ${selectedClient.gstProfile?.username || 'N/A'}\nGST Password: ${selectedClient.gstProfile?.password || 'N/A'}\n\n*IT Details*\nPAN: ${selectedClient.itProfile?.pan || 'N/A'}\nIT User ID: ${selectedClient.itProfile?.username || 'N/A'}\nIT Password: ${selectedClient.itProfile?.password || 'N/A'}`;
                   handleShareClick(fullText);
-                  setActiveActionsId(null); 
-                }} 
+                  setActiveActionsId(null);
+                }}
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300 text-xs shrink-0">📋</div>
                 <span className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">Full Profile Summary</span>
               </button>
 
-              <button 
+              <button
                 type="button"
-                onClick={() => { 
+                onClick={() => {
                   const text = `*Entity Profile*\nTrade Name: ${selectedClient.tradeName || 'N/A'}\nLegal Name: ${selectedClient.legalName || 'N/A'}\nMobile: ${selectedClient.mobile || 'N/A'}\nEmail: ${selectedClient.email || 'N/A'}\n\n*GST Details*\nGSTIN: ${selectedClient.gstProfile?.gstin || 'N/A'}\nStatus: ${selectedClient.gstProfile?.gstStatus || 'N/A'}\nReg Type: ${selectedClient.gstProfile?.regType || 'N/A'}\nFiling: ${selectedClient.gstProfile?.filingFreq || 'N/A'}\nReg Date: ${formatDate(selectedClient.gstProfile?.regDate)}\nJurisdiction: ${selectedClient.gstProfile?.jurisdictionType || 'N/A'}\nSector/Range: ${selectedClient.gstProfile?.sector || selectedClient.gstProfile?.range || 'N/A'}\n9C Applies: ${is9CApplicable(selectedClient.id) ? 'YES' : 'NO'}\n\n*Credentials*\nGST User ID: ${selectedClient.gstProfile?.username || 'N/A'}\nGST Password: ${selectedClient.gstProfile?.password || 'N/A'}`;
                   const phone = String(selectedClient.mobile || '').replace(/\D/g, '');
                   const cleanPhone = phone.length === 10 ? `91${phone}` : phone;
@@ -909,8 +964,8 @@ const GSTR9_9C: React.FC = () => {
                     ? `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodeURIComponent(text)}`
                     : `https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`;
                   window.open(url, '_blank');
-                  setActiveActionsId(null); 
-                }} 
+                  setActiveActionsId(null);
+                }}
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 text-xs shrink-0">💬</div>
@@ -920,13 +975,13 @@ const GSTR9_9C: React.FC = () => {
               <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
 
               {/* 9C Specific: Edit Applicability */}
-              <button 
+              <button
                 type="button"
-                onClick={() => { 
-                  setIsEditApplicabilityOpen(true); 
-                  setIs9CApplicableState(is9CApplicable(selectedClient.id)); 
-                  setActiveActionsId(null); 
-                }} 
+                onClick={() => {
+                  setIsEditApplicabilityOpen(true);
+                  setIs9CApplicableState(is9CApplicable(selectedClient.id));
+                  setActiveActionsId(null);
+                }}
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 text-xs shrink-0">📊</div>
@@ -937,14 +992,14 @@ const GSTR9_9C: React.FC = () => {
               </button>
 
               {/* 9C Specific: Remove from List */}
-              <button 
+              <button
                 type="button"
-                onClick={() => { 
+                onClick={() => {
                   if (confirm(`Remove "${selectedClient.tradeName || selectedClient.legalName}" from audit list?`)) {
-                    removeFromWatchlist(selectedClient.id); 
+                    removeFromWatchlist(selectedClient.id);
                   }
-                  setActiveActionsId(null); 
-                }} 
+                  setActiveActionsId(null);
+                }}
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-rose-50 dark:bg-rose-950/60 flex items-center justify-center text-rose-500 dark:text-rose-400 text-xs shrink-0">🗑️</div>
@@ -972,17 +1027,17 @@ const GSTR9_9C: React.FC = () => {
               onChange={(e) => setSelectedNote(e.target.value)}
             />
             <div className="flex gap-2 overflow-x-auto no-scrollbar mb-5">
-               {(() => {
-                 try {
-                   const saved = localStorage.getItem('clientify_custom_templates');
-                   const templates = saved ? JSON.parse(saved) : [];
-                   return (templates || []).map((t: any, i: number) => (
-                     <button key={i} onClick={() => setSelectedNote(t.text)} className="shrink-0 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer">{t.label}</button>
-                   ));
-                 } catch (e) {
-                   return null;
-                 }
-               })()}
+              {(() => {
+                try {
+                  const saved = localStorage.getItem('clientify_custom_templates');
+                  const templates = saved ? JSON.parse(saved) : [];
+                  return (templates || []).map((t: any, i: number) => (
+                    <button key={i} onClick={() => setSelectedNote(t.text)} className="shrink-0 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer">{t.label}</button>
+                  ));
+                } catch (e) {
+                  return null;
+                }
+              })()}
             </div>
             <div className="flex gap-3">
               <button onClick={() => setIsShareModalOpen(false)} className="flex-1 py-2.5 text-slate-600 dark:text-slate-400 font-semibold text-xs border border-slate-200 dark:border-slate-700 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer">Cancel</button>
@@ -1029,14 +1084,15 @@ const GSTR9_9C: React.FC = () => {
         isOpen={isCertModalOpen}
         onClose={() => setIsCertModalOpen(false)}
         client={selectedClient}
-        onUpdateCertificate={async (b64, name) => {
+        onUpdateCertificate={async (b64, name, cloudMeta) => {
           if (!selectedClient) return;
           const updated: Partial<Client> = {
             ...selectedClient,
             gstProfile: {
               ...(selectedClient.gstProfile as any),
               gstCertificate: b64,
-              gstCertificateName: name
+              gstCertificateName: name,
+              ...(cloudMeta || {})
             }
           };
           await api.saveClient(updated);
@@ -1086,9 +1142,9 @@ const GSTR9_9C: React.FC = () => {
                   Enroll client into GSTR-9 and 9C annual return filing list.
                 </p>
               </div>
-              <button 
+              <button
                 type="button"
-                onClick={() => { setIsAddModalOpen(false); setSelectedClient(null); setTurnoverState(''); }} 
+                onClick={() => { setIsAddModalOpen(false); setSelectedClient(null); setTurnoverState(''); }}
                 className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -1103,7 +1159,7 @@ const GSTR9_9C: React.FC = () => {
                 <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider mb-1.5 block">
                   Select Taxpayer
                 </label>
-                
+
                 {selectedClient ? (
                   <div className="p-3 bg-indigo-50/60 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 rounded-xl flex items-center justify-between gap-2">
                     <div className="min-w-0">
@@ -1131,15 +1187,15 @@ const GSTR9_9C: React.FC = () => {
                 ) : (
                   <div className="relative">
                     <div className="relative">
-                      <input 
-                        type="text" 
+                      <input
+                        type="text"
                         className="w-full h-10 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl pl-9 pr-8 text-xs font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all uppercase"
-                        placeholder="Search Trade Name or GSTIN..." 
-                        value={addSearch} 
-                        onChange={(e) => { 
+                        placeholder="Search Trade Name or GSTIN..."
+                        value={addSearch}
+                        onChange={(e) => {
                           setAddSearch(e.target.value);
                           setSelectedClient(null);
-                        }} 
+                        }}
                       />
                       <svg className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
@@ -1175,15 +1231,15 @@ const GSTR9_9C: React.FC = () => {
                           }
 
                           return results.map(c => (
-                            <button 
-                              key={c.id} 
-                              type="button" 
+                            <button
+                              key={c.id}
+                              type="button"
                               onClick={() => {
-                                setSelectedClient(c); 
+                                setSelectedClient(c);
                                 setAddSearch('');
                                 setIs9CApplicableState(true);
                                 setTurnoverState('');
-                              }} 
+                              }}
                               className="w-full text-left px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer group"
                             >
                               <p className="text-xs font-bold text-slate-900 dark:text-slate-100 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 truncate">
@@ -1212,18 +1268,18 @@ const GSTR9_9C: React.FC = () => {
                     </label>
                     <div className="relative">
                       <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">₹</span>
-                      <input 
-                        type="number" 
-                        placeholder="e.g. 55000000" 
-                        value={turnoverState} 
+                      <input
+                        type="number"
+                        placeholder="e.g. 55000000"
+                        value={turnoverState}
                         onChange={(e) => {
                           const val = e.target.value;
                           setTurnoverState(val);
                           const t = Number(val);
                           if (t > 50000000) setIs9CApplicableState(true);
                           else if (t && t <= 50000000) setIs9CApplicableState(false);
-                        }} 
-                        className="w-full h-10 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl pl-7 pr-3 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all font-mono" 
+                        }}
+                        className="w-full h-10 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl pl-7 pr-3 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all font-mono"
                       />
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5 flex items-center gap-1">
@@ -1236,16 +1292,14 @@ const GSTR9_9C: React.FC = () => {
                       <p className="text-xs font-bold text-slate-900 dark:text-slate-100">GSTR-9C Reconciliation Audit</p>
                       <p className="text-[10px] text-slate-500 dark:text-slate-400">Include reconciliation statement & certification</p>
                     </div>
-                    <button 
+                    <button
                       type="button"
-                      onClick={() => setIs9CApplicableState(!is9CApplicableState)} 
-                      className={`h-6 w-11 rounded-full transition-all relative p-0.5 cursor-pointer shrink-0 ${
-                        is9CApplicableState ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-700'
-                      }`}
+                      onClick={() => setIs9CApplicableState(!is9CApplicableState)}
+                      className={`h-6 w-11 rounded-full transition-all relative p-0.5 cursor-pointer shrink-0 ${is9CApplicableState ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-700'
+                        }`}
                     >
-                      <div className={`h-5 w-5 bg-white rounded-full shadow-sm transition-all ${
-                        is9CApplicableState ? 'translate-x-5' : 'translate-x-0'
-                      }`} />
+                      <div className={`h-5 w-5 bg-white rounded-full shadow-sm transition-all ${is9CApplicableState ? 'translate-x-5' : 'translate-x-0'
+                        }`} />
                     </button>
                   </div>
                 </div>
@@ -1254,23 +1308,23 @@ const GSTR9_9C: React.FC = () => {
 
             {/* Actions */}
             <div className="flex items-center gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
-              <button 
+              <button
                 type="button"
                 onClick={() => { setIsAddModalOpen(false); setSelectedClient(null); setTurnoverState(''); }}
                 className="flex-1 h-9 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all cursor-pointer"
               >
                 Cancel
               </button>
-              <button 
+              <button
                 type="button"
-                disabled={!selectedClient} 
-                onClick={() => { 
-                  addToWatchlist(selectedClient.id, is9CApplicableState); 
-                  setIsAddModalOpen(false); 
-                  setSelectedClient(null); 
-                  setTurnoverState(''); 
+                disabled={!selectedClient}
+                onClick={() => {
+                  addToWatchlist(selectedClient.id, is9CApplicableState);
+                  setIsAddModalOpen(false);
+                  setSelectedClient(null);
+                  setTurnoverState('');
                   toast.success('Client added to annual audit list!');
-                }} 
+                }}
                 className="flex-[2] h-9 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg font-semibold text-xs shadow-xs transition-all cursor-pointer active:scale-95"
               >
                 Add to Audit List
@@ -1293,33 +1347,31 @@ const GSTR9_9C: React.FC = () => {
                 <p className="text-xs font-bold text-slate-900 dark:text-slate-100">GSTR-9C Requirement</p>
                 <p className="text-[10px] text-slate-500 dark:text-slate-400">Reconciliation audit status for FY {selectedYear}</p>
               </div>
-              <button 
+              <button
                 type="button"
-                onClick={() => setIs9CApplicableState(!is9CApplicableState)} 
-                className={`h-6 w-11 rounded-full transition-all relative p-0.5 cursor-pointer shrink-0 ${
-                  is9CApplicableState ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-700'
-                }`}
+                onClick={() => setIs9CApplicableState(!is9CApplicableState)}
+                className={`h-6 w-11 rounded-full transition-all relative p-0.5 cursor-pointer shrink-0 ${is9CApplicableState ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
               >
-                <div className={`h-5 w-5 bg-white rounded-full shadow-sm transition-all ${
-                  is9CApplicableState ? 'translate-x-5' : 'translate-x-0'
-                }`} />
+                <div className={`h-5 w-5 bg-white rounded-full shadow-sm transition-all ${is9CApplicableState ? 'translate-x-5' : 'translate-x-0'
+                  }`} />
               </button>
             </div>
             <div className="flex gap-2.5 pt-2">
-              <button 
+              <button
                 type="button"
-                onClick={() => setIsEditApplicabilityOpen(false)} 
+                onClick={() => setIsEditApplicabilityOpen(false)}
                 className="flex-1 h-9 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 Cancel
               </button>
-              <button 
+              <button
                 type="button"
-                onClick={() => { 
-                  update9CApplicability(selectedClient.id, is9CApplicableState); 
-                  setIsEditApplicabilityOpen(false); 
+                onClick={() => {
+                  update9CApplicability(selectedClient.id, is9CApplicableState);
+                  setIsEditApplicabilityOpen(false);
                   toast.success('GSTR-9C requirement updated');
-                }} 
+                }}
                 className="flex-[2] h-9 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-semibold text-xs shadow-xs transition-all cursor-pointer active:scale-95"
               >
                 Save Changes
@@ -1338,6 +1390,28 @@ const GSTR9_9C: React.FC = () => {
         selectedYear={selectedYear}
         selectedPeriod="Annual"
         onApplyUpdates={handleApplyPortalReturnStatus}
+      />
+
+      <ReturnBillingModal
+        isOpen={isBillingModalOpen}
+        onClose={() => setIsBillingModalOpen(false)}
+        scope="gst_gstr9"
+        year={selectedYear}
+        subPeriod={`GSTR-9 FY ${selectedYear}`}
+        rows={allClients
+          .filter(c => (watchlist[selectedYear] || []).includes(c.id))
+          .map(c => ({
+            client: c,
+            isFiled: Boolean(getStatus(c.id).gstr9),
+          }))}
+        rules={billingRules}
+        invoices={billingInvoices}
+        invoiceSettings={invoiceSettings}
+        onRulesSaved={setBillingRules}
+        onInvoicesCreated={() => {
+          invalidateInvoices();
+          queryClient.invalidateQueries({ queryKey: ['gstr9_filing_page_data'] });
+        }}
       />
     </div>
   );

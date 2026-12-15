@@ -1,10 +1,12 @@
 import { API_BASE_URL } from '../constants.ts';
 import { 
-  Client, LitigationRecord, InvoiceRecord, PaymentRecord, 
+  Client, LitigationCategory, LitigationRecord, InvoiceRecord, PaymentRecord, 
   InvoiceSettings, GSTRegistrationRecord, FoodLicenseRecord, 
   MSMERegistrationRecord, MiscWorkRecord, PortalCredentialRecord, User,
   GstLookupMappedData, GstReturnLookupResult
 } from '../types.ts';
+import type { ParsedLitigationData } from '../shared/gstPortalParser.ts';
+import type { ParsedItDocumentData } from '../shared/itPortalParser';
 
 function getFinancialYear(): string {
   const today = new Date();
@@ -1515,6 +1517,214 @@ class ApiService {
       },
       'GST return lookup failed'
     );
+  }
+
+  async getGstinFinYears(gstin: string): Promise<{ gstin: string; finYears: Array<{ year: string; value: string }> }> {
+    return this.callGstEndpoint(
+      `/gst/finyears?gstin=${encodeURIComponent(gstin)}`,
+      { method: 'GET', cache: 'no-store' },
+      'Failed to load Financial Years'
+    );
+  }
+
+  private async parseGstPdfEndpoint<T>(
+    endpoint: string,
+    payload: Record<string, any>,
+    fallbackError: string
+  ): Promise<{ parsed: T; textPreview?: string }> {
+    return this.callGstEndpoint(
+      endpoint,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      fallbackError
+    );
+  }
+
+  async parseReg06Pdf(base64: string, fileName?: string): Promise<{ parsed: any; textPreview?: string }> {
+    return this.parseGstPdfEndpoint('/gst/parse-reg06', { base64, fileName }, 'REG-06 PDF parsing failed');
+  }
+
+  async parseLitigationPdf(
+    base64: string,
+    fileName?: string,
+    category?: LitigationCategory
+  ): Promise<{ parsed: ParsedLitigationData; textPreview?: string }> {
+    return this.parseGstPdfEndpoint<ParsedLitigationData>(
+      '/gst/parse-litigation-pdf',
+      { base64, fileName, category },
+      'Notice/Order PDF parsing failed'
+    );
+  }
+
+  async parseItrDocumentPdf(
+    base64: string,
+    fileName?: string,
+    password?: string
+  ): Promise<{ parsed: ParsedItDocumentData; textPreview?: string }> {
+    return this.parseGstPdfEndpoint<ParsedItDocumentData>(
+      '/it/parse-document',
+      { base64, fileName, password },
+      'Income Tax PDF parsing failed'
+    );
+  }
+
+  async normalizeItPortalSync(
+    extracted: Record<string, any>,
+    fallbackInput?: Record<string, any>
+  ): Promise<{ data: any }> {
+    return this.callGstEndpoint<{ data: any }>(
+      '/it/normalize-sync',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ extracted, fallbackInput }),
+      },
+      'Income Tax sync normalization failed'
+    );
+  }
+
+  async startGstLoginSession(payload: {
+    gstin?: string;
+    username?: string;
+    password?: string;
+    regDate?: string;
+    cancelDate?: string;
+  }): Promise<{
+    sessionId: string;
+    status: 'awaiting_login' | 'awaiting_otp' | 'extracting' | 'completed' | 'failed' | 'cancelled';
+    stageMessage: string;
+    captchaImage?: string;
+  }> {
+    return this.callGstEndpoint(
+      '/gst/login-session/start',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      'Failed to load GST Portal CAPTCHA'
+    );
+  }
+
+  async refreshGstLoginCaptcha(sessionId: string): Promise<{
+    sessionId: string;
+    captchaImage: string;
+  }> {
+    return this.callGstEndpoint(
+      `/gst/login-session/${encodeURIComponent(sessionId)}/refresh-captcha`,
+      { method: 'POST' },
+      'Failed to refresh GST CAPTCHA'
+    );
+  }
+
+  async submitGstLoginCredentials(
+    sessionId: string,
+    payload: { username: string; password: string; captcha: string }
+  ): Promise<{
+    sessionId: string;
+    status: 'awaiting_login' | 'awaiting_otp' | 'extracting' | 'completed' | 'failed' | 'cancelled';
+    stageMessage: string;
+    captchaImage?: string;
+    error?: string;
+  }> {
+    return this.callGstEndpoint(
+      `/gst/login-session/${encodeURIComponent(sessionId)}/submit`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      'Failed to submit GST login'
+    );
+  }
+
+  async submitGstLoginOtp(
+    sessionId: string,
+    otp: string
+  ): Promise<{
+    sessionId: string;
+    status: 'awaiting_login' | 'awaiting_otp' | 'extracting' | 'completed' | 'failed' | 'cancelled';
+    stageMessage: string;
+    captchaImage?: string;
+    error?: string;
+  }> {
+    return this.callGstEndpoint(
+      `/gst/login-session/${encodeURIComponent(sessionId)}/submit-otp`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ otp }),
+      },
+      'Failed to verify GST OTP'
+    );
+  }
+
+  async getGstLoginSessionStatus(sessionId: string): Promise<{
+    sessionId: string;
+    status: 'awaiting_login' | 'awaiting_otp' | 'extracting' | 'completed' | 'failed' | 'cancelled';
+    stageMessage: string;
+    error?: string;
+    data?: Record<string, any>;
+  }> {
+    return this.callGstEndpoint(
+      `/gst/login-session/${encodeURIComponent(sessionId)}/status`,
+      { method: 'GET', cache: 'no-store' },
+      'Failed to read GST login sync status'
+    );
+  }
+
+  async closeGstLoginSession(sessionId: string): Promise<{ closed: boolean }> {
+    return this.callGstEndpoint(
+      `/gst/login-session/${encodeURIComponent(sessionId)}/close`,
+      { method: 'POST' },
+      'Failed to close GST sync browser'
+    );
+  }
+
+  async normalizeGstSyncPayload(
+    extracted: Record<string, any>,
+    fallbackInput?: Record<string, any>
+  ): Promise<{ data: Record<string, any> }> {
+    return this.callGstEndpoint(
+      '/gst/normalize-sync',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ extracted, fallbackInput }),
+      },
+      'Failed to normalize GST Portal sync data'
+    );
+  }
+
+  async normalizeGstNoticesSyncPayload(
+    extracted: Record<string, any>,
+    options: {
+      existingRecords?: LitigationRecord[];
+      client?: Client | null;
+      fallbackInput?: Record<string, any>;
+    }
+  ): Promise<{ data: Record<string, any> }> {
+    return this.callGstEndpoint(
+      '/gst/normalize-notices-sync',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          extracted,
+          existingRecords: options?.existingRecords || [],
+          client: options?.client || null,
+          fallbackInput: options?.fallbackInput || {},
+        }),
+      },
+      'Failed to normalize GST Notices/Orders sync data'
+    );
+  }
+
+  getGstExtensionBundleUrl(): string {
+    return '/api/gst/extension-bundle.zip';
   }
 
 }

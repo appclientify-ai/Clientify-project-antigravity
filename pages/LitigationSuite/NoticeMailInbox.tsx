@@ -1,0 +1,949 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { Client, LitigationCategory, LitigationRecord, LitigationStatus } from '../../types';
+import { api } from '../../services/api';
+import {
+  clearProcessedGstMailIds,
+  connectGoogleWithScopes,
+  ALL_GOOGLE_SCOPES,
+  getGoogleAccessToken,
+  getGoogleAccountEmail,
+  getGoogleVaultSettingsLocal,
+  hasGoogleScope,
+  loadGoogleVaultSettings,
+  markGstMailIdsProcessed,
+} from '../../services/googleWorkspace';
+import {
+  ChallanReturnMailLogItem,
+  CHALLAN_AND_RETURN_MAIL_LOG_KEY,
+  GstMailQueueItem,
+  scanGstMailboxAndSyncReturns,
+  syncLitigationEmailItem,
+} from '../../services/gstMailSyncService';
+import { syncDeadlineToGoogleCalendar } from '../../services/googleCalendar';
+import { toast } from 'sonner';
+
+interface NoticeMailInboxProps {
+  onViewChange?: (view: any) => void;
+}
+
+export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }) => {
+  const queryClient = useQueryClient();
+
+  const [clients, setClients] = useState<Client[]>([]);
+  const [litigation, setLitigation] = useState<LitigationRecord[]>([]);
+  const [queueItems, setQueueItems] = useState<GstMailQueueItem[]>([]);
+  const [recentLogs, setRecentLogs] = useState<ChallanReturnMailLogItem[]>([]);
+
+  const [activeTab, setActiveTab] = useState<'notices' | 'returns'>('notices');
+  const [showProcessed, setShowProcessed] = useState(false);
+  const [includeAllMail, setIncludeAllMail] = useState(false);
+  const [lookbackDays, setLookbackDays] = useState<number>(
+    getGoogleVaultSettingsLocal().monitorLookbackDays || 45
+  );
+  const [search, setSearch] = useState('');
+
+  const [isScanning, setIsScanning] = useState(false);
+  const [isFetchingAll, setIsFetchingAll] = useState(false);
+  const [syncingMailId, setSyncingMailId] = useState<string | null>(null);
+  const [calendarSyncingId, setCalendarSyncingId] = useState<string | null>(null);
+  const [scanSummary, setScanSummary] = useState<{
+    returnsUpdated: number;
+    challansLogged: number;
+    scannedAt?: string;
+  } | null>(null);
+
+  // Per-mail manual overrides (Client, Category, Target Status)
+  const [overrides, setOverrides] = useState<
+    Record<
+      string,
+      {
+        clientId?: string;
+        targetCategory?: LitigationCategory;
+        targetStatus?: LitigationStatus;
+      }
+    >
+  >({});
+
+  const [vaultSettings, setVaultSettings] = useState(getGoogleVaultSettingsLocal());
+  const isGoogleConnected = Boolean(getGoogleAccessToken());
+  const hasReadScope = hasGoogleScope('gmail.readonly');
+
+  const loadBaseData = useCallback(async () => {
+    const [cList, lList, logs] = await Promise.all([
+      api.getClients().catch(() => []),
+      api.getLitigationRecords().catch(() => []),
+      api.getAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY).catch(() => []),
+    ]);
+    setClients(cList || []);
+    setLitigation(lList || []);
+    if (Array.isArray(logs)) setRecentLogs(logs);
+    const loadedVault = await loadGoogleVaultSettings();
+    setVaultSettings(loadedVault);
+    if (loadedVault.monitorLookbackDays) {
+      setLookbackDays(loadedVault.monitorLookbackDays);
+    }
+    return { cList: cList || [], lList: lList || [] };
+  }, []);
+
+  const handleScanMailbox = useCallback(
+    async (silent = false) => {
+      setIsScanning(true);
+      try {
+        const { cList, lList } =
+          clients.length > 0
+            ? { cList: clients, lList: litigation }
+            : await loadBaseData();
+
+        const res = await scanGstMailboxAndSyncReturns({
+          clients: cList,
+          litigation: lList,
+          lookbackDays,
+          includeAllMail,
+          autoApplyReturns: vaultSettings.autoSyncReturnMails ?? true,
+        });
+
+        setQueueItems(res.queueItems);
+        setRecentLogs(res.recentLogs);
+        setScanSummary({
+          returnsUpdated: res.returnsUpdated,
+          challansLogged: res.challansLogged,
+          scannedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        });
+
+        queryClient.invalidateQueries();
+
+        if (!silent) {
+          const pendingCount = res.queueItems.filter(x => !x.isProcessed).length;
+          toast.success(
+            `Scan complete: ${pendingCount} Notice/Order mail(s), ${res.returnsUpdated} Return(s) & ${res.challansLogged} Challan(s) auto-synced.`
+          );
+        } else if (res.returnsUpdated > 0 || res.challansLogged > 0) {
+          toast.success(
+            `Auto-synced ${res.returnsUpdated} Return(s) & ${res.challansLogged} Challan(s) from Gmail!`
+          );
+        }
+      } catch (err: any) {
+        if (!silent) {
+          toast.error(err?.message || 'Failed to scan Gmail inbox');
+        }
+      } finally {
+        setIsScanning(false);
+      }
+    },
+    [
+      clients,
+      litigation,
+      loadBaseData,
+      lookbackDays,
+      includeAllMail,
+      vaultSettings.autoSyncReturnMails,
+      queryClient,
+    ]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    loadBaseData().then(({ cList, lList }) => {
+      if (cancelled) return;
+      if (getGoogleAccessToken() && hasGoogleScope('gmail.readonly')) {
+        scanGstMailboxAndSyncReturns({
+          clients: cList,
+          litigation: lList,
+          lookbackDays,
+          includeAllMail,
+          autoApplyReturns: getGoogleVaultSettingsLocal().autoSyncReturnMails ?? true,
+        })
+          .then(res => {
+            if (cancelled) return;
+            setQueueItems(res.queueItems);
+            setRecentLogs(res.recentLogs);
+            setScanSummary({
+              returnsUpdated: res.returnsUpdated,
+              challansLogged: res.challansLogged,
+              scannedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            });
+            if (res.returnsUpdated > 0 || res.challansLogged > 0) {
+              toast.success(
+                `Auto-updated ${res.returnsUpdated} Return(s) & ${res.challansLogged} Challan(s) from Gmail.`
+              );
+            }
+          })
+          .catch(() => {});
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleConnectGmail = async () => {
+    try {
+      await connectGoogleWithScopes(
+        ALL_GOOGLE_SCOPES,
+        'consent',
+        vaultSettings.monitoredEmail || undefined
+      );
+      const updatedSettings = await loadGoogleVaultSettings();
+      setVaultSettings(updatedSettings);
+      toast.success(`Gmail connected (${getGoogleAccountEmail() || 'Active'}). Scanning inbox...`);
+      await handleScanMailbox(false);
+    } catch (err: any) {
+      toast.error(err?.message || 'Gmail connection cancelled or failed');
+    }
+  };
+
+  const handleFetchSingleMail = async (item: GstMailQueueItem) => {
+    const ov = overrides[item.mail.id] || {};
+    setSyncingMailId(item.mail.id);
+    try {
+      const result = await syncLitigationEmailItem(item, clients, {
+        clientId: ov.clientId,
+        targetCategory: ov.targetCategory,
+        targetStatus: ov.targetStatus,
+        matchedRecord: item.recommendation.matchedRecord,
+      });
+
+      // Remove immediately from active queue so user sees it cleared on success
+      setQueueItems(prev =>
+        prev.map(q => (q.mail.id === item.mail.id ? { ...q, isProcessed: true } : q))
+      );
+
+      // Refresh litigation list so next items match updated records
+      const freshLit = await api.getLitigationRecords().catch(() => litigation);
+      setLitigation(freshLit);
+      queryClient.invalidateQueries();
+
+      if (result.warnings.length > 0) {
+        toast.warning(result.warnings[0]);
+      }
+      toast.success(
+        `Fetched & shifted to ${result.savedRecord.category} -> ${result.savedRecord.status}! Mail cleared from queue.`
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to fetch notice mail into Vault');
+    } finally {
+      setSyncingMailId(null);
+    }
+  };
+
+  const handleDismissMail = async (mailId: string) => {
+    await markGstMailIdsProcessed([mailId]);
+    setQueueItems(prev =>
+      prev.map(q => (q.mail.id === mailId ? { ...q, isProcessed: true } : q))
+    );
+    toast.info('Mail dismissed from active queue');
+  };
+
+  const handleFetchAllReady = async () => {
+    const ready = filteredQueue.filter(
+      q =>
+        !q.isProcessed &&
+        (overrides[q.mail.id]?.clientId || q.matchedClient) &&
+        q.recommendation.action !== 'ALREADY_EXISTS'
+    );
+    if (ready.length === 0) {
+      toast.info('No unmatched/ready items to auto-fetch.');
+      return;
+    }
+
+    setIsFetchingAll(true);
+    let doneCount = 0;
+    let currentLit = [...litigation];
+    try {
+      for (const item of ready) {
+        const ov = overrides[item.mail.id] || {};
+        try {
+          const res = await syncLitigationEmailItem(item, clients, {
+            clientId: ov.clientId,
+            targetCategory: ov.targetCategory,
+            targetStatus: ov.targetStatus,
+            matchedRecord: item.recommendation.matchedRecord,
+          });
+          doneCount++;
+          currentLit = [
+            res.savedRecord,
+            ...currentLit.filter(r => r.id !== res.savedRecord.id),
+          ];
+          setQueueItems(prev =>
+            prev.map(q => (q.mail.id === item.mail.id ? { ...q, isProcessed: true } : q))
+          );
+        } catch {
+          // Continue remaining items
+        }
+      }
+      setLitigation(currentLit);
+      queryClient.invalidateQueries();
+      toast.success(`Fetched & updated ${doneCount} Notice/Order mail(s) into Litigation Vault!`);
+    } finally {
+      setIsFetchingAll(false);
+    }
+  };
+
+  const handleResetProcessed = async () => {
+    await clearProcessedGstMailIds();
+    toast.success('Processed mail history cleared. Re-scanning inbox...');
+    await handleScanMailbox(false);
+  };
+
+  const openWhatsAppOrCopy = (rawPhone: string | undefined, message: string, label: string) => {
+    const digits = (rawPhone || '').replace(/\D/g, '');
+    if (digits.length >= 10) {
+      const waPhone = digits.length === 10 ? `91${digits}` : digits;
+      window.open(`https://wa.me/${waPhone}?text=${encodeURIComponent(message)}`, '_blank');
+      return;
+    }
+    navigator.clipboard.writeText(message).then(() => {
+      toast.info(`${label}: Phone number missing — update copied to clipboard!`);
+    });
+  };
+
+  const handleNotifyLitigationMailClient = (item: GstMailQueueItem) => {
+    const ov = overrides[item.mail.id] || {};
+    const cid = ov.clientId ?? item.matchedClient?.id;
+    const client = clients.find(c => c.id === cid) || item.matchedClient;
+    const partyName = client?.tradeName || client?.legalName || 'Valued Client';
+    const lit = item.parsed.litigationData;
+    const kind =
+      item.parsed.emailType === 'ORDER_PASSED'
+        ? 'GST Order Update'
+        : item.parsed.emailType === 'REPLY_FILED'
+        ? 'GST Reply / Appeal Confirmation'
+        : 'GST Notice Alert';
+    const lines = [
+      `*${kind}*`,
+      `Party: ${partyName}`,
+      item.parsed.gstin ? `GSTIN: ${item.parsed.gstin}` : '',
+      lit?.formType ? `Form: ${lit.formType}` : '',
+      lit?.referenceNo || lit?.oioRefNo ? `Ref/Order No: ${lit?.referenceNo || lit?.oioRefNo}` : '',
+      lit?.arn || item.parsed.arn ? `ARN: ${lit?.arn || item.parsed.arn}` : '',
+      lit?.totalDemandAmount !== undefined ? `Demand: Rs. ${lit.totalDemandAmount.toLocaleString('en-IN')}` : '',
+      lit?.dueDate ? `Reply/Action Due: ${lit.dueDate}` : '',
+    ].filter(Boolean);
+    const phone = client?.mobile || client?.gstProfile?.stakeholders?.[0]?.mobile;
+    openWhatsAppOrCopy(phone, lines.join('\n'), partyName);
+  };
+
+  const handleAddMailDueToCalendar = async (item: GstMailQueueItem) => {
+    const lit = item.parsed.litigationData;
+    const dueStr = lit?.dueDate || lit?.hearingDate || item.parsed.eventDate;
+    if (!dueStr) {
+      toast.error('No due date or hearing date found in this mail.');
+      return;
+    }
+    const ov = overrides[item.mail.id] || {};
+    const cid = ov.clientId ?? item.matchedClient?.id;
+    const client = clients.find(c => c.id === cid) || item.matchedClient;
+    const partyName = client?.tradeName || client?.legalName || item.parsed.gstin || 'GST Client';
+    setCalendarSyncingId(item.mail.id);
+    try {
+      const ok = await syncDeadlineToGoogleCalendar(
+        `${lit?.formType || 'GST Notice'} Due - ${partyName}`,
+        `GSTIN: ${item.parsed.gstin || 'N/A'}\nRef: ${lit?.referenceNo || lit?.oioRefNo || 'N/A'}\nSection: ${lit?.section || 'N/A'}\nSubject: ${item.mail.subject}`,
+        dueStr,
+        `gst_mail_${item.mail.id}`
+      );
+      if (ok) toast.success(`Google Calendar reminder set for ${dueStr}!`);
+    } finally {
+      setCalendarSyncingId(null);
+    }
+  };
+
+  const handleNotifyReturnLogClient = (log: ChallanReturnMailLogItem) => {
+    const client = clients.find(c => c.id === log.clientId);
+    const phone = client?.mobile || client?.gstProfile?.stakeholders?.[0]?.mobile;
+    const lines = [
+      log.emailType === 'CHALLAN_PAID' ? '*GST Challan Payment Update*' : '*GST Return Filing Update*',
+      `Party: ${log.clientName}`,
+      log.gstin ? `GSTIN: ${log.gstin}` : '',
+      log.returnType ? `Return: ${log.returnType}` : '',
+      log.periodLabel ? `Period: ${log.periodLabel}${log.fy && log.periodLabel !== log.fy ? ` (${log.fy})` : ''}` : log.fy ? `FY: ${log.fy}` : '',
+      log.arn ? `ARN: ${log.arn}` : '',
+      log.cpin ? `CPIN: ${log.cpin}` : '',
+      log.amount !== undefined ? `Amount: Rs. ${log.amount.toLocaleString('en-IN')}` : '',
+      `Status Updated: ${log.appliedToModule || 'Synced'}`,
+    ].filter(Boolean);
+    openWhatsAppOrCopy(phone, lines.join('\n'), log.clientName);
+  };
+
+  const activeQueue = useMemo(
+    () => (showProcessed ? queueItems : queueItems.filter(q => !q.isProcessed)),
+    [queueItems, showProcessed]
+  );
+
+  const filteredQueue = useMemo(() => {
+    const s = search.toLowerCase().trim();
+    if (!s) return activeQueue;
+    return activeQueue.filter(item => {
+      const cname = item.matchedClient?.tradeName || item.matchedClient?.legalName || '';
+      return (
+        item.mail.subject.toLowerCase().includes(s) ||
+        item.parsed.gstin.toLowerCase().includes(s) ||
+        cname.toLowerCase().includes(s) ||
+        (item.parsed.litigationData?.referenceNo || '').toLowerCase().includes(s) ||
+        (item.parsed.litigationData?.formType || '').toLowerCase().includes(s) ||
+        item.parsed.arn.toLowerCase().includes(s)
+      );
+    });
+  }, [activeQueue, search]);
+
+  const filteredLogs = useMemo(() => {
+    const s = search.toLowerCase().trim();
+    if (!s) return recentLogs;
+    return recentLogs.filter(
+      l =>
+        l.clientName.toLowerCase().includes(s) ||
+        l.gstin.toLowerCase().includes(s) ||
+        (l.returnType || '').toLowerCase().includes(s) ||
+        (l.arn || '').toLowerCase().includes(s) ||
+        (l.cpin || '').toLowerCase().includes(s)
+    );
+  }, [recentLogs, search]);
+
+  const pendingCount = useMemo(() => queueItems.filter(q => !q.isProcessed).length, [queueItems]);
+
+  return (
+    <div className="h-full flex flex-col gap-4 pb-6 animate-in fade-in duration-300">
+      {/* Top Watcher Header Card */}
+      <div className="bg-white/95 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300">
+                Gmail Auto-Watcher
+              </span>
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                  isGoogleConnected && hasReadScope
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                    : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                }`}
+              >
+                {isGoogleConnected && hasReadScope
+                  ? `Monitoring: ${getGoogleAccountEmail() || vaultSettings.monitoredEmail || 'Active'}`
+                  : 'Gmail Inbox Permission Required'}
+              </span>
+              {vaultSettings.monitoredEmail &&
+                getGoogleAccountEmail() &&
+                vaultSettings.monitoredEmail.toLowerCase() !==
+                  getGoogleAccountEmail()!.toLowerCase() && (
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700">
+                    Settings target: {vaultSettings.monitoredEmail}
+                  </span>
+                )}
+            </div>
+            <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white tracking-tight">
+              GST Notice, Order &amp; Return Mail Sync
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Party ke GST Notices, Replies, Orders aur Return/Challan confirmation mails yahan live scan hote hain.
+              Fetch dabate hi Notice/Order sahi module mein shift ho kar yahan se hat jaayega.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <select
+              value={lookbackDays}
+              onChange={e => setLookbackDays(Number(e.target.value) || 45)}
+              className="h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 outline-none"
+            >
+              <option value={7}>Last 7 Days</option>
+              <option value={15}>Last 15 Days</option>
+              <option value={30}>Last 30 Days</option>
+              <option value={45}>Last 45 Days</option>
+              <option value={90}>Last 90 Days</option>
+            </select>
+
+            <label className="h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeAllMail}
+                onChange={e => setIncludeAllMail(e.target.checked)}
+                className="rounded border-slate-300 text-indigo-600"
+              />
+              <span>Forwarded Mails</span>
+            </label>
+
+            {(!isGoogleConnected || !hasReadScope) && (
+              <button
+                type="button"
+                onClick={handleConnectGmail}
+                className="h-10 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
+              >
+                <i className="fas fa-envelope-open-text mr-1.5"></i>
+                Connect Monitored Gmail
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={isScanning}
+              onClick={() => handleScanMailbox(false)}
+              className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition-all flex items-center gap-2 cursor-pointer disabled:opacity-60"
+            >
+              <i className={`fas ${isScanning ? 'fa-circle-notch fa-spin' : 'fa-sync-alt'}`}></i>
+              <span>{isScanning ? 'Scanning Gmail...' : 'Auto Scan Gmail'}</span>
+            </button>
+
+            {onViewChange && (
+              <button
+                type="button"
+                onClick={() => onViewChange('settings')}
+                className="h-10 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors cursor-pointer"
+                title="Change monitored email in Settings"
+              >
+                <i className="fas fa-cog mr-1"></i>Mail Settings
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Sub-Toolbar: Tabs, Search, Batch Fetch */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab('notices')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                activeTab === 'notices'
+                  ? 'bg-slate-900 text-white dark:bg-indigo-600 shadow-sm'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
+              }`}
+            >
+              📩 Notice / Order Mails ({pendingCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('returns')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                activeTab === 'returns'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
+              }`}
+            >
+              ✅ Auto-Synced Returns &amp; Challans ({recentLogs.length})
+            </button>
+
+            {scanSummary?.scannedAt && (
+              <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 rounded-lg">
+                Last scan {scanSummary.scannedAt} • {scanSummary.returnsUpdated} Returns,{' '}
+                {scanSummary.challansLogged} Challans synced
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              placeholder="Search Party, GSTIN, ARN, Ref No..."
+              className="h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium outline-none focus:ring-2 focus:ring-indigo-500/20 w-56"
+            />
+            {activeTab === 'notices' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowProcessed(s => !s)}
+                  className={`h-9 px-3 rounded-xl border text-[11px] font-bold cursor-pointer ${
+                    showProcessed
+                      ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                      : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {showProcessed ? 'Hide Fetched' : 'Show Fetched History'}
+                </button>
+                {showProcessed && (
+                  <button
+                    type="button"
+                    onClick={handleResetProcessed}
+                    className="h-9 px-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold hover:bg-amber-100 cursor-pointer"
+                  >
+                    Re-queue Old Mails
+                  </button>
+                )}
+                {pendingCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={isFetchingAll}
+                    onClick={handleFetchAllReady}
+                    className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isFetchingAll ? 'Fetching All...' : '⚡ Fetch All Matched'}
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Main Tab Body */}
+      <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1">
+        {activeTab === 'notices' ? (
+          filteredQueue.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-12 text-center space-y-3">
+              <div className="w-14 h-14 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center text-2xl mx-auto">
+                <i className="fas fa-inbox"></i>
+              </div>
+              <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                {!isGoogleConnected || !hasReadScope
+                  ? 'Connect Gmail Account to Monitor GST Notices & Orders'
+                  : 'All Caught Up — Koi Pending Notice / Order Mail Nahi Hai'}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-lg mx-auto">
+                {!isGoogleConnected || !hasReadScope
+                  ? 'Settings > Gmail & Drive Vault me apni monitored email link karein ya upar Connect Monitored Gmail button dabayein.'
+                  : 'Aapki monitored email par koi naya Notice, Reply ya Order mail aane par yahan details dikhenge aur Fetch dabate hi shift ho kar hat jayega.'}
+              </p>
+            </div>
+          ) : (
+            filteredQueue.map(item => {
+              const ov = overrides[item.mail.id] || {};
+              const selectedClientId = ov.clientId ?? item.matchedClient?.id ?? '';
+              const targetCategory = ov.targetCategory ?? item.recommendation.targetCategory;
+              const targetStatus = ov.targetStatus ?? item.recommendation.targetStatus;
+              const lit = item.parsed.litigationData;
+              const isBusy = syncingMailId === item.mail.id;
+              const pdfAtt = item.mail.attachments.find(a =>
+                a.filename.toLowerCase().endsWith('.pdf')
+              );
+
+              const typeBadgeClass =
+                item.parsed.emailType === 'ORDER_PASSED'
+                  ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                  : item.parsed.emailType === 'REPLY_FILED'
+                  ? 'bg-indigo-100 text-indigo-800 border-indigo-200'
+                  : 'bg-amber-100 text-amber-800 border-amber-200';
+
+              const typeLabel =
+                item.parsed.emailType === 'ORDER_PASSED'
+                  ? '⚖️ Order Passed'
+                  : item.parsed.emailType === 'REPLY_FILED'
+                  ? '✅ Reply / Appeal Filed'
+                  : '📩 New Notice';
+
+              return (
+                <div
+                  key={item.mail.id}
+                  className={`bg-white dark:bg-slate-900 border rounded-2xl p-4 shadow-xs space-y-3 transition-all ${
+                    item.isProcessed
+                      ? 'border-slate-200 opacity-65'
+                      : 'border-slate-200/90 dark:border-slate-800 hover:border-indigo-300'
+                  }`}
+                >
+                  {/* Top Row: Badges, Subject & Mail Date */}
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase border ${typeBadgeClass}`}
+                        >
+                          {typeLabel}
+                        </span>
+                        {lit?.formType && (
+                          <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-black uppercase">
+                            {lit.formType}
+                          </span>
+                        )}
+                        <span className="text-[11px] font-mono text-slate-400">
+                          {item.parsed.eventDate ||
+                            new Date(item.mail.internalDate).toISOString().split('T')[0]}
+                        </span>
+                        {pdfAtt && (
+                          <span className="px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">
+                            <i className="fas fa-file-pdf mr-1"></i>
+                            {pdfAtt.filename}
+                          </span>
+                        )}
+                      </div>
+                      <h4 className="text-sm font-black text-slate-900 dark:text-white leading-snug">
+                        {item.mail.subject || '(No Subject)'}
+                      </h4>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">
+                        {item.mail.snippet}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleNotifyLitigationMailClient(item)}
+                        className="px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold hover:bg-emerald-100 cursor-pointer"
+                        title="Send WhatsApp / Copy client alert"
+                      >
+                        <i className="fab fa-whatsapp mr-1 text-[11px]"></i>Notify Client
+                      </button>
+                      {(lit?.dueDate || lit?.hearingDate || item.parsed.eventDate) && (
+                        <button
+                          type="button"
+                          disabled={calendarSyncingId === item.mail.id}
+                          onClick={() => handleAddMailDueToCalendar(item)}
+                          className="px-2.5 py-1.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 text-[11px] font-bold hover:bg-indigo-100 cursor-pointer disabled:opacity-50"
+                          title="Add reply/hearing deadline to Google Calendar"
+                        >
+                          <i className={`fas ${calendarSyncingId === item.mail.id ? 'fa-circle-notch fa-spin' : 'fa-calendar-plus'} mr-1 text-[10px]`}></i>
+                          Calendar
+                        </button>
+                      )}
+                      <a
+                        href={item.mail.gmailUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-bold hover:bg-rose-100 shrink-0"
+                      >
+                        <i className="fas fa-external-link-alt mr-1 text-[10px]"></i>Open Mail
+                      </a>
+                    </div>
+                  </div>
+
+                  {/* Extracted Particulars Grid */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 bg-slate-50 dark:bg-slate-800/50 p-3 rounded-xl border border-slate-100 dark:border-slate-800 text-[11px]">
+                    <div>
+                      <span className="text-[10px] text-slate-400 block uppercase font-bold">GSTIN</span>
+                      <span className="font-mono font-black text-indigo-700 dark:text-indigo-300">
+                        {item.parsed.gstin || '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-400 block uppercase font-bold">Ref / Order No</span>
+                      <span className="font-mono font-bold text-slate-800 dark:text-slate-200 break-all">
+                        {lit?.referenceNo || lit?.oioRefNo || '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-400 block uppercase font-bold">ARN</span>
+                      <span className="font-mono font-bold text-slate-800 dark:text-slate-200 break-all">
+                        {lit?.arn || item.parsed.arn || '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-400 block uppercase font-bold">DIN</span>
+                      <span className="font-mono font-bold text-slate-800 dark:text-slate-200 truncate block" title={lit?.din}>
+                        {lit?.din || '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-400 block uppercase font-bold">Section / FY</span>
+                      <span className="font-bold text-slate-800 dark:text-slate-200">
+                        {lit?.section ? `U/s ${lit.section}` : '—'}
+                        {lit?.taxPeriod || item.parsed.fy ? ` • ${lit?.taxPeriod || item.parsed.fy}` : ''}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-400 block uppercase font-bold">Demand / Due</span>
+                      <span className="font-bold text-rose-700 dark:text-rose-400">
+                        {lit?.totalDemandAmount !== undefined
+                          ? `₹${lit.totalDemandAmount.toLocaleString('en-IN')}`
+                          : lit?.dueDate
+                          ? `Due ${lit.dueDate}`
+                          : '—'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Smart Match & Destination Shift Banner + Override Controls */}
+                  <div className="bg-indigo-50/60 dark:bg-indigo-950/25 border border-indigo-200/80 dark:border-indigo-900 rounded-xl p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="space-y-1 flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[10px] font-black uppercase">
+                          {item.recommendation.badgeText}
+                        </span>
+                        {item.recommendation.matchedRecord && (
+                          <span className="text-[11px] font-mono font-bold text-indigo-900 dark:text-indigo-200">
+                            Matched Existing #{item.recommendation.matchedRecord.referenceNo} ({item.recommendation.matchedRecord.status})
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-700 dark:text-slate-300 font-medium">
+                        {item.recommendation.targetDescription}
+                      </p>
+                    </div>
+
+                    {/* Inline Party & Shift Target Controls */}
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <select
+                        value={selectedClientId}
+                        onChange={e =>
+                          setOverrides(prev => ({
+                            ...prev,
+                            [item.mail.id]: { ...prev[item.mail.id], clientId: e.target.value },
+                          }))
+                        }
+                        className={`h-9 px-2.5 rounded-xl border text-xs font-bold max-w-[200px] outline-none ${
+                          selectedClientId
+                            ? 'bg-white dark:bg-slate-800 border-emerald-300 text-slate-800 dark:text-slate-100'
+                            : 'bg-rose-50 border-rose-300 text-rose-700'
+                        }`}
+                      >
+                        <option value="">-- Select Party --</option>
+                        {clients.map(c => (
+                          <option key={c.id} value={c.id}>
+                            {c.tradeName || c.legalName} ({c.gstProfile?.gstin || 'No GSTIN'})
+                          </option>
+                        ))}
+                      </select>
+
+                      <select
+                        value={targetCategory}
+                        onChange={e =>
+                          setOverrides(prev => ({
+                            ...prev,
+                            [item.mail.id]: {
+                              ...prev[item.mail.id],
+                              targetCategory: e.target.value as LitigationCategory,
+                            },
+                          }))
+                        }
+                        className="h-9 px-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-100 outline-none"
+                      >
+                        <option value="Notice">Notice</option>
+                        <option value="Appeal">Appeal</option>
+                        <option value="Tribunal">Tribunal</option>
+                        <option value="HighCourt">High Court</option>
+                      </select>
+
+                      <select
+                        value={targetStatus}
+                        onChange={e =>
+                          setOverrides(prev => ({
+                            ...prev,
+                            [item.mail.id]: {
+                              ...prev[item.mail.id],
+                              targetStatus: e.target.value as LitigationStatus,
+                            },
+                          }))
+                        }
+                        className="h-9 px-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-100 outline-none"
+                      >
+                        <option value="Pending">Pending</option>
+                        <option value="Filed">Filed (Reply/Appeal)</option>
+                        <option value="Demand">Demand Order</option>
+                        <option value="Drop">Dropped / Relieved</option>
+                      </select>
+
+                      {!item.isProcessed && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusy || !selectedClientId}
+                            onClick={() => handleFetchSingleMail(item)}
+                            className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-sm transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                          >
+                            {isBusy ? (
+                              <i className="fas fa-circle-notch fa-spin"></i>
+                            ) : (
+                              <i className="fas fa-bolt"></i>
+                            )}
+                            <span>
+                              {item.recommendation.matchedRecord
+                                ? `Fetch & Shift to ${targetStatus}`
+                                : `Fetch into ${targetCategory} (${targetStatus})`}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDismissMail(item.mail.id)}
+                            className="h-9 px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600 text-xs font-bold cursor-pointer"
+                            title="Dismiss from inbox queue"
+                          >
+                            Ignore
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )
+        ) : (
+          /* TAB 2: AUTO-SYNCED RETURNS & CHALLANS LOG */
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
+            {filteredLogs.length === 0 ? (
+              <div className="p-12 text-center space-y-2">
+                <p className="text-sm font-black text-slate-800 dark:text-white">
+                  No Auto-Synced Return or Challan Mails Yet
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Click &quot;Auto Scan Gmail&quot; to read GSTR-1, GSTR-3B, CMP-08, GSTR-4, GSTR-9 &amp; Challan Paid mails and auto-update client statuses.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-[11px] uppercase font-bold text-slate-500">
+                    <tr>
+                      <th className="px-4 py-3">Client / GSTIN</th>
+                      <th className="px-4 py-3">Type</th>
+                      <th className="px-4 py-3">Period / FY</th>
+                      <th className="px-4 py-3">ARN / CPIN / Amount</th>
+                      <th className="px-4 py-3">Updated Module</th>
+                      <th className="px-4 py-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {filteredLogs.map(log => (
+                      <tr key={log.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="px-4 py-3">
+                          <div className="font-bold text-slate-900 dark:text-white">{log.clientName}</div>
+                          <div className="font-mono text-[11px] text-slate-500">{log.gstin || '—'}</div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                              log.emailType === 'RETURN_FILED'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {log.returnType || (log.emailType === 'CHALLAN_PAID' ? 'Challan Paid' : 'Return Filed')}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 font-semibold text-slate-700 dark:text-slate-300">
+                          {log.periodLabel || log.fy || '—'} {log.fy && log.periodLabel !== log.fy ? `(${log.fy})` : ''}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                          {log.arn && <div>ARN: {log.arn}</div>}
+                          {log.cpin && <div>CPIN: {log.cpin}</div>}
+                          {log.amount !== undefined && (
+                            <div className="font-bold text-emerald-700">₹{log.amount.toLocaleString('en-IN')}</div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 font-bold text-indigo-700 dark:text-indigo-300">
+                          ✓ {log.appliedToModule || 'Synced'}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleNotifyReturnLogClient(log)}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold text-[11px] cursor-pointer"
+                              title="Send WhatsApp / Copy filing confirmation to client"
+                            >
+                              Notify
+                            </button>
+                            <a
+                              href={log.gmailUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 font-bold text-[11px]"
+                            >
+                              Gmail ↗
+                            </a>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default NoticeMailInbox;

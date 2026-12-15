@@ -6,6 +6,16 @@ import { formatISOToDDMMYYYY } from '../dateUtils';
 import { api } from '../services/api';
 import { toast } from 'sonner';
 import { syncDeadlineToGoogleCalendar } from '../services/googleCalendar';
+import { LitigationDocumentModal } from './LitigationDocumentModal';
+import { GSTNoticeSyncModal } from './GSTNoticeSyncModal';
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  autoBillForLitigationStage,
+  buildLitigationDeadlineAlertMessage,
+  calculateStatutoryAppealPreDeposit,
+  LitigationBillingScope,
+} from '../services/litigationAutomationService';
+import { openWhatsAppShare } from '../services/litigationImportHelper';
 
 interface LitigationDetailModalProps {
   isOpen: boolean;
@@ -24,12 +34,34 @@ export const LitigationDetailModal: React.FC<LitigationDetailModalProps> = ({
   onEdit,
   onDataChange
 }) => {
+  const queryClient = useQueryClient();
   const [isSavingRemarks, setIsSavingRemarks] = useState(false);
   const [editingRemarks, setEditingRemarks] = useState(false);
   const [remarksText, setRemarksText] = useState('');
   const [isSyncingCalendar, setIsSyncingCalendar] = useState(false);
+  const [isGeneratingFeeInv, setIsGeneratingFeeInv] = useState(false);
+  const [isDocModalOpen, setIsDocModalOpen] = useState(false);
+  const [docModalInitialKey, setDocModalInitialKey] = useState<string | undefined>(undefined);
+  const [isPortalSyncOpen, setIsPortalSyncOpen] = useState(false);
 
   if (!isOpen || !record) return null;
+
+  const saveByCategory = async (targetRecord: LitigationRecord) => {
+    const cat = targetRecord.category || 'Notice';
+    if (cat === 'Tribunal') return api.saveTribunalRecord(targetRecord);
+    if (cat === 'HighCourt' || (cat as string) === 'High Court') return api.saveHighCourtRecord(targetRecord);
+    return api.saveLitigationRecord(targetRecord);
+  };
+
+  const handleUpdateDocument = async (
+    targetRecord: LitigationRecord,
+    patch: Partial<LitigationRecord>
+  ) => {
+    const updated = { ...targetRecord, ...patch };
+    await saveByCategory(updated);
+    Object.assign(record, patch);
+    if (onDataChange) onDataChange();
+  };
 
   const client = clients.find(c => c.id === record.clientId);
   const category = record.category || 'Notice';
@@ -61,7 +93,7 @@ export const LitigationDetailModal: React.FC<LitigationDetailModalProps> = ({
       }
       
       const updatedRecord = { ...record, isCalendarSynced: newSyncState };
-      await api.saveLitigationRecord(updatedRecord);
+      await saveByCategory(updatedRecord);
       record.isCalendarSynced = newSyncState;
       if (onDataChange) onDataChange();
     } catch (err) {
@@ -203,6 +235,17 @@ export const LitigationDetailModal: React.FC<LitigationDetailModalProps> = ({
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {(isNotice || isAppeal) && client?.gstProfile?.gstin && (
+              <button
+                type="button"
+                onClick={() => setIsPortalSyncOpen(true)}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase tracking-wider transition-all shadow-md active:scale-95 flex items-center gap-1.5"
+                title="Auto-Login & Fetch Replies / Order Updates for This Case"
+              >
+                <i className="fas fa-sync-alt text-[11px]" />
+                <span className="hidden sm:inline">Fetch Case / Order</span>
+              </button>
+            )}
             {onEdit && (
               <button
                 type="button"
@@ -425,7 +468,93 @@ export const LitigationDetailModal: React.FC<LitigationDetailModalProps> = ({
                   )}
                 </div>
               </div>
+
+              {(record.formType || record.arn || record.din || record.demandId || record.issuingAuthority) && (
+                <>
+                  <div className="bg-white p-3.5 rounded-xl border border-slate-200/80">
+                    <p className="text-[10px] font-black uppercase text-slate-400">GST Form Type</p>
+                    <p className="text-xs font-black text-indigo-700 uppercase">{record.formType || 'N/A'}</p>
+                  </div>
+
+                  <div className="bg-white p-3.5 rounded-xl border border-slate-200/80">
+                    <p className="text-[10px] font-black uppercase text-slate-400">ARN (Application Ref)</p>
+                    <p className="text-xs font-black font-mono text-slate-900 uppercase truncate" title={record.arn}>
+                      {record.arn || 'N/A'}
+                    </p>
+                  </div>
+
+                  <div className="bg-white p-3.5 rounded-xl border border-slate-200/80">
+                    <p className="text-[10px] font-black uppercase text-slate-400">DIN / RFN</p>
+                    <p className="text-xs font-black font-mono text-slate-900 uppercase truncate" title={record.din}>
+                      {record.din || 'N/A'}
+                    </p>
+                  </div>
+
+                  {record.demandId && (
+                    <div className="bg-white p-3.5 rounded-xl border border-rose-200/80">
+                      <p className="text-[10px] font-black uppercase text-rose-500">Demand ID</p>
+                      <p className="text-xs font-black font-mono text-rose-700 uppercase truncate" title={record.demandId}>
+                        {record.demandId}
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="bg-white p-3.5 rounded-xl border border-slate-200/80">
+                    <p className="text-[10px] font-black uppercase text-slate-400">Issuing Authority</p>
+                    <p className="text-xs font-bold text-slate-800 truncate" title={record.issuingAuthority}>
+                      {record.issuingAuthority || 'N/A'}
+                    </p>
+                  </div>
+                </>
+              )}
             </div>
+
+            {(record.totalDemandAmount !== undefined ||
+              record.taxAmount !== undefined ||
+              record.interestAmount !== undefined ||
+              record.penaltyAmount !== undefined ||
+              record.preDepositAmount !== undefined) && (() => {
+              const computedPreDep =
+                record.preDepositAmount !== undefined
+                  ? { amount: record.preDepositAmount, basis: 'tax_10pct' as const }
+                  : calculateStatutoryAppealPreDeposit(record.taxAmount, record.totalDemandAmount);
+              return (
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-2">
+                <div className="bg-white p-2.5 rounded-xl border border-slate-200/80">
+                  <p className="text-[9px] font-black uppercase text-slate-400">Tax</p>
+                  <p className="text-xs font-black font-mono text-slate-900">
+                    {record.taxAmount !== undefined ? `₹${record.taxAmount.toLocaleString('en-IN')}` : '—'}
+                  </p>
+                </div>
+                <div className="bg-white p-2.5 rounded-xl border border-slate-200/80">
+                  <p className="text-[9px] font-black uppercase text-slate-400">Interest</p>
+                  <p className="text-xs font-black font-mono text-slate-900">
+                    {record.interestAmount !== undefined ? `₹${record.interestAmount.toLocaleString('en-IN')}` : '—'}
+                  </p>
+                </div>
+                <div className="bg-white p-2.5 rounded-xl border border-slate-200/80">
+                  <p className="text-[9px] font-black uppercase text-slate-400">Penalty</p>
+                  <p className="text-xs font-black font-mono text-slate-900">
+                    {record.penaltyAmount !== undefined ? `₹${record.penaltyAmount.toLocaleString('en-IN')}` : '—'}
+                  </p>
+                </div>
+                <div className="bg-rose-50/70 p-2.5 rounded-xl border border-rose-200">
+                  <p className="text-[9px] font-black uppercase text-rose-600">Total Demand</p>
+                  <p className="text-xs font-black font-mono text-rose-700">
+                    {record.totalDemandAmount !== undefined ? `₹${record.totalDemandAmount.toLocaleString('en-IN')}` : '—'}
+                  </p>
+                </div>
+                <div className="bg-indigo-50/70 p-2.5 rounded-xl border border-indigo-200">
+                  <p className="text-[9px] font-black uppercase text-indigo-600">
+                    {computedPreDep.basis === 'demand_est_10pct' ? 'Est. 10% u/s 107(6)' : 'Pre-Deposit (10%)'}
+                  </p>
+                  <p className="text-xs font-black font-mono text-indigo-700">
+                    {computedPreDep.amount > 0 ? `₹${computedPreDep.amount.toLocaleString('en-IN')}` : '—'}
+                  </p>
+                </div>
+              </div>
+              );
+            })()}
           </div>
 
           {/* SECTION 3: Key Timelines & Statutory Deadlines */}
@@ -493,8 +622,30 @@ export const LitigationDetailModal: React.FC<LitigationDetailModalProps> = ({
 
               {record.hearingDate && (
                 <div className="bg-white p-3.5 rounded-xl border border-slate-200/80">
-                  <p className="text-[10px] font-black uppercase text-indigo-600">Scheduled Hearing Date</p>
+                  <p className="text-[10px] font-black uppercase text-indigo-600">Last / Scheduled Hearing Date</p>
                   <p className="text-xs font-black text-indigo-600 font-mono">{formatDisplayDate(record.hearingDate)}</p>
+                </div>
+              )}
+
+              {isAppeal && (record.previousNoticeRef || record.oioRefNo) && (
+                <div className="bg-indigo-50/70 p-3.5 rounded-xl border border-indigo-200/80">
+                  <p className="text-[10px] font-black uppercase text-indigo-700">Linked Notice / OIO Ref</p>
+                  <p className="text-xs font-black text-indigo-900 font-mono truncate">
+                    {record.previousNoticeRef || record.oioRefNo}
+                    {record.oioRefNo && record.previousNoticeRef && record.oioRefNo !== record.previousNoticeRef
+                      ? ` • OIO: ${record.oioRefNo}`
+                      : ''}
+                  </p>
+                </div>
+              )}
+
+              {isNotice && (record.aioArn || record.aioDate) && (
+                <div className="bg-emerald-50/70 p-3.5 rounded-xl border border-emerald-200/80">
+                  <p className="text-[10px] font-black uppercase text-emerald-700">Linked Appeal (APL-01 / OIA)</p>
+                  <p className="text-xs font-black text-emerald-900 font-mono truncate">
+                    {record.aioArn || 'Appeal Filed'}
+                    {record.aioDate ? ` (${formatDisplayDate(record.aioDate)})` : ''}
+                  </p>
                 </div>
               )}
             </div>
@@ -530,6 +681,208 @@ export const LitigationDetailModal: React.FC<LitigationDetailModalProps> = ({
               </button>
             </div>
 
+            {/* Client WhatsApp / Email Intimation & Direct Fee Billing Bar */}
+            {(isNotice || isAppeal) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 p-3.5 bg-white rounded-2xl border border-slate-200/80">
+                <div className="text-[11px] font-bold text-slate-600">
+                  Quick Client Alert &amp; Litigation Fee Billing
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const msg = buildLitigationDeadlineAlertMessage(record, client);
+                      openWhatsAppShare(msg.body, client?.mobile);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-black cursor-pointer flex items-center gap-1.5"
+                  >
+                    <i className="fab fa-whatsapp text-xs" />
+                    <span>WhatsApp Deadline Alert</span>
+                  </button>
+                  <a
+                    href={(() => {
+                      const msg = buildLitigationDeadlineAlertMessage(record, client);
+                      return `mailto:${encodeURIComponent(client?.email || '')}?subject=${encodeURIComponent(msg.subject)}&body=${encodeURIComponent(msg.body)}`;
+                    })()}
+                    className="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-black cursor-pointer flex items-center gap-1.5"
+                  >
+                    <i className="fas fa-envelope text-[10px]" />
+                    <span>Email Draft</span>
+                  </a>
+                  <button
+                    type="button"
+                    disabled={isGeneratingFeeInv}
+                    onClick={async () => {
+                      setIsGeneratingFeeInv(true);
+                      try {
+                        const scope: LitigationBillingScope = isAppeal
+                          ? record.status === 'Drop'
+                            ? 'appeal_drop'
+                            : 'appeal_filing'
+                          : record.status === 'Drop'
+                            ? 'notice_drop'
+                            : 'notice_reply';
+                        const res = await autoBillForLitigationStage({
+                          client,
+                          record,
+                          scope,
+                          forceIfDisabled: true,
+                        });
+                        queryClient.invalidateQueries({ queryKey: ['invoices'] });
+                        queryClient.invalidateQueries({ queryKey: ['category_items', 'invoice'] });
+                        window.dispatchEvent(new Event('clientify_db_change'));
+                        if (res.status === 'created' && res.invoice) {
+                          toast.success(`Invoice ${res.invoice.invoiceNo} (${res.invoice.status}) created!`);
+                        } else if (res.status === 'skipped_duplicate' && res.invoice) {
+                          toast.info(`Invoice ${res.invoice.invoiceNo} already exists for this stage.`);
+                        } else {
+                          toast.error('Please set a Fee > 0 in Settings -> Litigation Auto-Billing.');
+                        }
+                      } catch (err: any) {
+                        toast.error(err?.message || 'Could not generate fee invoice');
+                      } finally {
+                        setIsGeneratingFeeInv(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-black cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <i className="fas fa-file-invoice-dollar text-[10px]" />
+                    <span>{isGeneratingFeeInv ? 'Creating...' : 'Create Fee Invoice'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+          </div>
+
+          {/* Notice / Order PDF Document Vault */}
+          <div className="bg-slate-50 p-5 rounded-2xl border border-slate-200/80 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                    record.activeDocType === 'Order'
+                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                      : record.activeDocType === 'Notice'
+                      ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                      : 'bg-slate-200 text-slate-600'
+                  }`}
+                >
+                  {record.activeDocType === 'Order'
+                    ? '⚖️ Order Copy PDF Active'
+                    : record.activeDocType === 'Notice'
+                    ? '📄 Notice Copy PDF Active'
+                    : 'No PDF Stored'}
+                </span>
+                {record.activeDocName && (
+                  <span className="text-xs font-mono font-bold text-slate-700 truncate max-w-[260px]">
+                    {record.activeDocName}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {record.activeDocDriveUrl && (
+                  <a
+                    href={record.activeDocDriveUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 text-[10px] font-black uppercase hover:bg-blue-100"
+                  >
+                    Google Drive
+                  </a>
+                )}
+                {record.activeDocGmailUrl && (
+                  <a
+                    href={record.activeDocGmailUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-black uppercase hover:bg-rose-100"
+                  >
+                    Gmail Link
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setIsDocModalOpen(true)}
+                  className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-black uppercase tracking-wider shadow-sm transition-colors"
+                >
+                  {record.activeDocType === 'Order'
+                    ? 'Open / Share Order PDF'
+                    : record.activeDocData || record.activeDocDriveId
+                    ? 'View Notice / Upload Order PDF'
+                    : 'Upload Notice / Order PDF'}
+                </button>
+              </div>
+            </div>
+            {record.noticeDocClearedForOrder && record.activeDocType === 'Order' && (
+              <p className="text-[11px] font-semibold text-emerald-700">
+                ✓ Prior Notice PDF copy was marked archived when the final Order PDF was saved.
+              </p>
+            )}
+
+            {/* Quick Clickable Portal Case Folder Document Pills (Intimation / Notice / Reply / Hearing / Appeal / Order) */}
+            {(record.portalDocuments?.length || record.intimationDocData || record.noticeDocData || record.replyDocData || record.orderDocData) ? (
+              <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center gap-2">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                  Portal Tabs:
+                </span>
+                {record.portalDocuments && record.portalDocuments.length > 0 ? (
+                  record.portalDocuments.map((pd, i) => (
+                    <button
+                      key={`${pd.tab}-${i}`}
+                      type="button"
+                      onClick={() => {
+                        setDocModalInitialKey(`portal_${i}_${pd.tab}`);
+                        setIsDocModalOpen(true);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-700 text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                    >
+                      <i className={`fas ${pd.dataUrl ? 'fa-file-pdf text-rose-500' : 'fa-file-alt text-indigo-500'} text-[11px]`} />
+                      <span>👁️ View {pd.title || pd.tab}</span>
+                    </button>
+                  ))
+                ) : (
+                  <>
+                    {record.intimationDocData && (
+                      <button
+                        type="button"
+                        onClick={() => { setDocModalInitialKey('intimation_doc'); setIsDocModalOpen(true); }}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-amber-200 text-amber-800 text-xs font-bold cursor-pointer"
+                      >
+                        📄 View Intimation PDF
+                      </button>
+                    )}
+                    {record.noticeDocData && (
+                      <button
+                        type="button"
+                        onClick={() => { setDocModalInitialKey('notice_doc'); setIsDocModalOpen(true); }}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-amber-200 text-amber-800 text-xs font-bold cursor-pointer"
+                      >
+                        📄 View Notice PDF
+                      </button>
+                    )}
+                    {record.replyDocData && (
+                      <button
+                        type="button"
+                        onClick={() => { setDocModalInitialKey('reply_doc'); setIsDocModalOpen(true); }}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-indigo-200 text-indigo-700 text-xs font-bold cursor-pointer"
+                      >
+                        ↩️ View Reply PDF
+                      </button>
+                    )}
+                    {record.orderDocData && (
+                      <button
+                        type="button"
+                        onClick={() => { setDocModalInitialKey('order_doc'); setIsDocModalOpen(true); }}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-emerald-200 text-emerald-700 text-xs font-bold cursor-pointer"
+                      >
+                        ⚖️ View Order PDF
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            ) : null}
           </div>
 
           {/* Preceding History / Escalation Trail */}
@@ -664,6 +1017,34 @@ export const LitigationDetailModal: React.FC<LitigationDetailModalProps> = ({
         </div>
 
       </div>
+      <LitigationDocumentModal
+        isOpen={isDocModalOpen}
+        onClose={() => {
+          setIsDocModalOpen(false);
+          setDocModalInitialKey(undefined);
+        }}
+        record={record}
+        client={client || null}
+        category={category}
+        initialDocKey={docModalInitialKey}
+        onUpdateDocument={handleUpdateDocument}
+      />
+
+      {(isNotice || isAppeal) && (
+        <GSTNoticeSyncModal
+          isOpen={isPortalSyncOpen}
+          onClose={() => setIsPortalSyncOpen(false)}
+          clients={clients}
+          existingRecords={[record]}
+          defaultClientId={record.clientId}
+          scopeCategory={isAppeal ? 'Appeal' : 'Notice'}
+          targetRecord={record}
+          onSynced={() => {
+            setIsPortalSyncOpen(false);
+            if (onDataChange) onDataChange();
+          }}
+        />
+      )}
     </div>,
     document.body
   );

@@ -7,7 +7,7 @@ import { Client } from '../../../types';
 import { api } from '../../../services/api.ts';
 import Loader from '../../../components/Loader';
 import { TableFilter } from '../../../components/TableFilter';
-import { useITRReturnLogic, RefundStatus } from './ITRReturnlogic';
+import { useITRReturnLogic, RefundStatus, ITRFilingStatus } from './ITRReturnlogic';
 import { EditableRemark } from '../../../components/EditableRemark';
 import { YEARS } from '../GSTReturn/filinglogic/MonthlyFilingLogic';
 import { toast } from 'sonner';
@@ -18,6 +18,18 @@ import { formatISOToDDMMYYYY } from '../../../dateUtils';
 import { ViewControl } from '../../../components/ViewControl';
 import { CustomSelect } from '../../../components/CustomSelect';
 import ITDetailModal from '../../../components/ITDetailModal';
+import ITPortalLoginModal from '../../../components/ITPortalLoginModal';
+import { ITReturnSyncModal } from '../../../components/ITReturnSyncModal';
+import ITPortalSyncModal from '../../../components/ITPortalSyncModal';
+import { shareItDocument } from '../../../services/itShareHelper';
+import {
+  ReturnBillingModal,
+  ReturnClientBillButton,
+  useReturnBilling,
+} from '../../../components/ReturnBillingControls';
+import { findExistingReturnInvoice, resolveFeeForClientScope } from '../../../services/returnBillingService';
+import { downloadStoredItFile, parseItUploadedFile, readFileAsDataUrl } from '../../../services/itMailSyncService';
+import { archiveItDocToGoogleVault, getGoogleAccessToken, hasGoogleScope } from '../../../services/googleWorkspace';
 
 const ITRReturn: React.FC = () => {
   const queryClient = useQueryClient();
@@ -35,10 +47,10 @@ const ITRReturn: React.FC = () => {
 
   const [search, setSearch] = useState('');
   const [selectedAY, setSelectedAY] = useState(getPreviousAY());
-  
+
   const { getGlobalDueDate } = useGlobalDueDates(selectedAY);
   const itrDueDate = getGlobalDueDate('itr_return', 'Annual');
-  
+
   // Filters
   const [statusFilter, setStatusFilter] = useState<'All' | 'Filed' | 'Prepared' | 'Pending'>('All');
   const [isFilterDropdownOpen, setIsFilterDropdownOpen] = useState(false);
@@ -54,7 +66,14 @@ const ITRReturn: React.FC = () => {
   const [isLoginBoxOpen, setIsLoginBoxOpen] = useState(false);
   const [detailClient, setDetailClient] = useState<Client | null>(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
-  
+  const [isReturnSyncOpen, setIsReturnSyncOpen] = useState(false);
+  const [isPortalSyncOpen, setIsPortalSyncOpen] = useState(false);
+  const [portalSyncMode, setPortalSyncMode] = useState<'all' | 'profile' | 'itr'>('itr');
+  const [portalSyncClient, setPortalSyncClient] = useState<Client | null>(null);
+  const [isBillingModalOpen, setIsBillingModalOpen] = useState(false);
+  const [uploadTarget, setUploadTarget] = useState<{ client: Client; docKind: 'itrFile' | 'compFile' } | null>(null);
+  const rowFileInputRef = useRef<HTMLInputElement>(null);
+
   const [editingPasswordId, setEditingPasswordId] = useState<string | null>(null);
   const [newPasswordValue, setNewPasswordValue] = useState('');
 
@@ -62,11 +81,37 @@ const ITRReturn: React.FC = () => {
   const [activeActionsId, setActiveActionsId] = useState<string | null>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
 
-  const { getStatus, toggleStatus, updateRemark, updateFilingDate, cycleRefundStatus, getDueDate } = useITRReturnLogic(
+  const { allData, getStatus, toggleStatus, updateRemark, updateFilingDate, cycleRefundStatus, updateFileData, getDueDate } = useITRReturnLogic(
     selectedAY,
     pageData?.filingData,
     pageData?.dueDates
   );
+
+  const {
+    rules: billingRules,
+    setRules: setBillingRules,
+    isAutoEnabled,
+    invoices: billingInvoices,
+    invoiceSettings,
+    getClientInvoice,
+    billSingleClient,
+    triggerAutoBillOnFiled,
+    invalidateInvoices,
+  } = useReturnBilling({
+    scope: 'itr',
+    year: selectedAY,
+    subPeriod: `AY ${selectedAY}`,
+    clients,
+  });
+
+  const handleToggleItrStatusWithAutoBill = useCallback((client: Client) => {
+    const prev = getStatus(client.id);
+    const willBecomeFiled = !prev.filed && Boolean(prev.prepared);
+    toggleStatus(client.id);
+    if (willBecomeFiled) {
+      triggerAutoBillOnFiled(client, { itrForm: prev.itrForm || client.itProfile?.itrFiled });
+    }
+  }, [getStatus, toggleStatus, triggerAutoBillOnFiled]);
 
   const isClientsLoading = isPageLoading && !pageData;
 
@@ -142,20 +187,20 @@ const ITRReturn: React.FC = () => {
   }, [filterOptions, statusFilter]);
 
   const filteredClients = useMemo(() => {
-    let list = clients.filter(c => 
-      (c.legalName || '').toLowerCase().includes(search.toLowerCase()) || 
-      (c.tradeName || '').toLowerCase().includes(search.toLowerCase()) || 
+    let list = clients.filter(c =>
+      (c.legalName || '').toLowerCase().includes(search.toLowerCase()) ||
+      (c.tradeName || '').toLowerCase().includes(search.toLowerCase()) ||
       (c.itProfile?.pan || '').toLowerCase().includes(search.toLowerCase()) ||
       (c.itProfile?.fatherName || '').toLowerCase().includes(search.toLowerCase())
     );
-    
+
     if (statusFilter !== 'All') {
       list = list.filter(c => {
-         const st = getStatus(c.id);
-         if (statusFilter === 'Filed') return st.filed;
-         if (statusFilter === 'Prepared') return st.prepared && !st.filed;
-         if (statusFilter === 'Pending') return !st.filed && !st.prepared;
-         return true;
+        const st = getStatus(c.id);
+        if (statusFilter === 'Filed') return st.filed;
+        if (statusFilter === 'Prepared') return st.prepared && !st.filed;
+        if (statusFilter === 'Pending') return !st.filed && !st.prepared;
+        return true;
       });
     }
 
@@ -178,6 +223,14 @@ const ITRReturn: React.FC = () => {
 
     return [...list].sort((a, b) => (a.legalName || '').localeCompare(b.legalName || ''));
   }, [clients, search, statusFilter, refundStatusFilter, itrFilter, getStatus]);
+
+  const unbilledFiledCount = useMemo(() => {
+    return clients.filter(c => {
+      const st = getStatus(c.id);
+      if (!st.filed) return false;
+      return !findExistingReturnInvoice(billingInvoices, c.id, 'itr', selectedAY, `AY ${selectedAY}`);
+    }).length;
+  }, [clients, getStatus, billingInvoices, selectedAY]);
 
   const handleExportCSV = () => {
     const headers = ["ID", "Name", "ITR", "Father Name", "Status", "Filing Date", "Refund Status", "PAN", "Password"].join(",");
@@ -235,31 +288,139 @@ const ITRReturn: React.FC = () => {
     window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`, '_blank');
   };
 
+  const triggerRowUpload = (client: Client, docKind: 'itrFile' | 'compFile') => {
+    setUploadTarget({ client, docKind });
+    setTimeout(() => {
+      if (rowFileInputRef.current) {
+        rowFileInputRef.current.accept =
+          docKind === 'itrFile'
+            ? '.pdf,application/pdf'
+            : '.pdf,.xlsx,.xls,.csv,.doc,.docx,application/pdf,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv';
+        rowFileInputRef.current.value = '';
+        rowFileInputRef.current.click();
+      }
+    }, 0);
+  };
+
+  const handleRowFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const target = uploadTarget;
+    if (!file || !target) return;
+
+    const { client, docKind } = target;
+    const toastId = toast.loading(
+      docKind === 'itrFile' ? `Processing ITR PDF (${file.name})...` : `Uploading Computation (${file.name})...`
+    );
+
+    try {
+      let dataUrl = await readFileAsDataUrl(file);
+      let extraPatch: Partial<ITRFilingStatus> =
+        docKind === 'itrFile'
+          ? { itrFileName: file.name, syncedFrom: 'manual' }
+          : { compFileName: file.name };
+
+      if (docKind === 'itrFile') {
+        try {
+          const parsedRes = await parseItUploadedFile(file, undefined, { clientsForUnlock: clients });
+          if (parsedRes.parsed) {
+            extraPatch = {
+              ...extraPatch,
+              filed: true,
+              prepared: false,
+              date: parsedRes.parsed.filingDate || getStatus(client.id).date || new Date().toISOString().split('T')[0],
+              ackNo: parsedRes.parsed.acknowledgementNo || getStatus(client.id).ackNo,
+              itrForm: parsedRes.parsed.itrForm || getStatus(client.id).itrForm,
+            };
+          }
+        } catch {
+          extraPatch = { ...extraPatch, filed: true, prepared: false };
+        }
+      }
+
+      if (getGoogleAccessToken() && hasGoogleScope('drive.file')) {
+        try {
+          const vaultRes = await archiveItDocToGoogleVault({
+            dataUrl,
+            fileName: file.name,
+            pan: client.itProfile?.pan || client.pan || '',
+            clientName: client.legalName || client.tradeName || 'IT Client',
+            ay: selectedAY,
+            docKind: docKind === 'itrFile' ? 'ITR' : 'Computation',
+            ackNo: extraPatch.ackNo,
+          });
+          if (docKind === 'itrFile') {
+            if (vaultRes.driveId) extraPatch.itrDriveId = vaultRes.driveId;
+            if (vaultRes.driveUrl) extraPatch.itrDriveUrl = vaultRes.driveUrl;
+          } else {
+            if (vaultRes.driveId) extraPatch.compDriveId = vaultRes.driveId;
+            if (vaultRes.driveUrl) extraPatch.compDriveUrl = vaultRes.driveUrl;
+          }
+        } catch {
+          // App vault still stores file safely
+        }
+      }
+
+      updateFileData(client.id, docKind, dataUrl, extraPatch);
+      toast.dismiss(toastId);
+      toast.success(
+        docKind === 'itrFile'
+          ? `ITR Return uploaded & ready for download!`
+          : `Computation (${file.name}) uploaded successfully!`
+      );
+      if (docKind === 'itrFile') {
+        triggerAutoBillOnFiled(client, {
+          itrForm: extraPatch.itrForm || client.itProfile?.itrFiled,
+        });
+      }
+    } catch (err: any) {
+      toast.dismiss(toastId);
+      toast.error(err?.message || 'File upload failed');
+    } finally {
+      setUploadTarget(null);
+      if (rowFileInputRef.current) rowFileInputRef.current.value = '';
+    }
+  };
+
+  const handleDownloadRowDoc = async (client: Client, status: ITRFilingStatus, docKind: 'itrFile' | 'compFile') => {
+    const panLabel = client.itProfile?.pan || client.legalName || 'Client';
+    const isItr = docKind === 'itrFile';
+    try {
+      await downloadStoredItFile({
+        dataUrl: isItr ? status.itrFile : status.compFile,
+        driveId: isItr ? status.itrDriveId : status.compDriveId,
+        driveUrl: isItr ? status.itrDriveUrl : status.compDriveUrl,
+        fileName: (isItr ? status.itrFileName : status.compFileName) || `${panLabel}_AY_${selectedAY}_${isItr ? 'ITR' : 'Computation'}.pdf`,
+      });
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to download file');
+    }
+  };
+
   if (isClientsLoading) return <Loader />;
 
   return (
     <div className="w-full max-w-full min-w-0 flex flex-col h-full space-y-2 pb-1 overflow-hidden animate-in fade-in duration-300">
-      
+
       {/* Modern Unified Single-Line Toolbar */}
       <div className="relative z-50 flex items-center justify-between gap-1.5 sm:gap-2 bg-white dark:bg-slate-900 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-2xs shrink-0 w-full max-w-full min-w-0 flex-nowrap overflow-visible transition-colors">
-        
+
         {/* Left Section: Search Bar + Count Dropdown + Due Dates */}
         <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0 flex-nowrap">
           {/* Search Bar - Full Available Space */}
           <div className="relative group flex-1 min-w-[180px] sm:min-w-[240px]">
-            <input 
+            <input
               ref={searchInputRef}
-              type="text" 
-              placeholder="Search client name, trade name, PAN, father name..." 
-              value={search} 
+              type="text"
+              placeholder="Search client name, trade name, PAN, father name..."
+              value={search}
               onChange={e => setSearch(e.target.value)}
-              className="w-full h-9 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg pl-8 pr-7 sm:pr-14 text-xs font-semibold text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all outline-none" 
+              className="w-full h-9 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg pl-8 pr-7 sm:pr-14 text-xs font-semibold text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all outline-none"
             />
             <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 group-focus-within:text-slate-600 dark:group-focus-within:text-slate-300 transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
             </svg>
             {search ? (
-              <button 
+              <button
                 type="button"
                 onClick={() => setSearch('')}
                 className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-0.5 rounded cursor-pointer"
@@ -278,31 +439,29 @@ const ITRReturn: React.FC = () => {
             <button
               type="button"
               onClick={() => setIsFilterDropdownOpen(!isFilterDropdownOpen)}
-              className={`h-9 px-2.5 rounded-lg border text-xs font-semibold tracking-wide transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs active:scale-95 whitespace-nowrap ${
-                isFilterDropdownOpen
+              className={`h-9 px-2.5 rounded-lg border text-xs font-semibold tracking-wide transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs active:scale-95 whitespace-nowrap ${isFilterDropdownOpen
                   ? 'bg-slate-900 text-white dark:bg-indigo-600 border-slate-900 dark:border-indigo-600'
                   : statusFilter !== 'All'
                     ? 'bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-900'
                     : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-750'
-              }`}
+                }`}
               title="Click to view all status counts and filters"
             >
               <span className={`h-2 w-2 rounded-full ${currentFilterOption.dot} shrink-0`} />
               <span>{currentFilterOption.shortLabel}</span>
-              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold leading-none ${
-                isFilterDropdownOpen
+              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold leading-none ${isFilterDropdownOpen
                   ? 'bg-slate-800 dark:bg-indigo-700 text-white'
                   : statusFilter !== 'All'
                     ? 'bg-indigo-100 dark:bg-indigo-900 text-indigo-900 dark:text-indigo-100'
                     : 'bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-200'
-              }`}>
+                }`}>
                 {currentFilterOption.count}
               </span>
-              <svg 
-                className={`h-3 w-3 text-slate-400 transition-transform duration-200 ${isFilterDropdownOpen ? 'rotate-180 text-white' : ''}`} 
-                fill="none" 
-                viewBox="0 0 24 24" 
-                stroke="currentColor" 
+              <svg
+                className={`h-3 w-3 text-slate-400 transition-transform duration-200 ${isFilterDropdownOpen ? 'rotate-180 text-white' : ''}`}
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
               >
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
               </svg>
@@ -326,21 +485,19 @@ const ITRReturn: React.FC = () => {
                           setStatusFilter(option.value as any);
                           setIsFilterDropdownOpen(false);
                         }}
-                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                          isSelected
+                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${isSelected
                             ? 'bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-semibold'
                             : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
+                          }`}
                       >
                         <div className="flex items-center gap-2">
                           <span className={`h-2 w-2 rounded-full ${option.dot} shrink-0`} />
                           <span>{option.label}</span>
                         </div>
-                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                          isSelected
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${isSelected
                             ? 'bg-indigo-100 dark:bg-indigo-900 text-indigo-800 dark:text-indigo-200'
                             : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                        }`}>
+                          }`}>
                           {option.count}
                         </span>
                       </button>
@@ -360,20 +517,58 @@ const ITRReturn: React.FC = () => {
           )}
         </div>
 
-        {/* Right Section: ViewControl, ExportMenu, AY Selector */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto flex-nowrap overflow-visible">
-          <ViewControl 
-            viewMode={viewMode} 
-            onViewChange={setViewMode} 
+        {/* Right Section: Profile Fetch, ITR Fetch, Sync ITR, ViewControl, ExportMenu, AY Selector */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto flex-wrap overflow-visible">
+          <button
+            type="button"
+            onClick={() => {
+              setPortalSyncClient(null);
+              setPortalSyncMode('profile');
+              setIsPortalSyncOpen(true);
+            }}
+            className="h-9 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer shrink-0 whitespace-nowrap active:scale-95"
+            title="Fetch Client Personal Details, DOB, Father Name, Contact & Bank from IT Portal"
+          >
+            <i className="fas fa-user-check text-[11px]" />
+            <span>Profile Fetch</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setPortalSyncClient(null);
+              setPortalSyncMode('itr');
+              setIsPortalSyncOpen(true);
+            }}
+            className="h-9 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer shrink-0 whitespace-nowrap active:scale-95"
+            title="Fetch Filed ITR from IT Portal, Set Fetched AY & Mark Filed"
+          >
+            <i className="fas fa-sync-alt text-[11px]" />
+            <span>ITR Fetch (Ext)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsReturnSyncOpen(true)}
+            className="h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer shrink-0 whitespace-nowrap active:scale-95"
+            title="Auto-Sync ITR Filed from Gmail or upload bulk ITR-V PDF / Portal JSON"
+          >
+            <span>⚡</span>
+            <span>Sync ITR</span>
+          </button>
+
+          <ViewControl
+            viewMode={viewMode}
+            onViewChange={setViewMode}
             className="h-9 rounded-lg shrink-0"
           />
 
           <ExportMenu onExportCSV={handleExportCSV} onExportPDF={handleExportPDF} />
 
-          <CustomSelect 
-            value={selectedAY} 
-            onChange={setSelectedAY} 
-            options={YEARS} 
+          <CustomSelect
+            value={selectedAY}
+            onChange={setSelectedAY}
+            options={YEARS}
             labelPrefix="AY "
             title="Select Assessment Year"
             align="right"
@@ -421,30 +616,30 @@ const ITRReturn: React.FC = () => {
                         <span className="font-bold text-[9px] text-slate-400 uppercase">PWD:</span>
                         <div className="flex items-center gap-1">
                           {editingPasswordId === client.id ? (
-                            <input 
-                              autoFocus 
-                              value={newPasswordValue} 
-                              onChange={e => setNewPasswordValue(e.target.value)} 
-                              onBlur={() => saveQuickPassword(client)} 
-                              onKeyDown={e => e.key === 'Enter' && saveQuickPassword(client)} 
-                              className="bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-600 rounded px-1.5 py-0.5 text-[10px] font-bold w-20 outline-none h-5 text-slate-900 dark:text-white" 
+                            <input
+                              autoFocus
+                              value={newPasswordValue}
+                              onChange={e => setNewPasswordValue(e.target.value)}
+                              onBlur={() => saveQuickPassword(client)}
+                              onKeyDown={e => e.key === 'Enter' && saveQuickPassword(client)}
+                              className="bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-600 rounded px-1.5 py-0.5 text-[10px] font-bold w-20 outline-none h-5 text-slate-900 dark:text-white"
                             />
                           ) : (
                             <>
                               <span className="font-mono font-bold text-indigo-500 dark:text-indigo-400">{client.itProfile?.password || '---'}</span>
-                              <button 
-                                onClick={() => { setEditingPasswordId(client.id); setNewPasswordValue(client.itProfile?.password || ''); }} 
+                              <button
+                                onClick={() => { setEditingPasswordId(client.id); setNewPasswordValue(client.itProfile?.password || ''); }}
                                 className="p-0.5 text-slate-300 hover:text-amber-500 transition-all inline-flex"
                                 title="Edit Password"
                               >
                                 <svg className="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
                               </button>
-                              <button 
-                                onClick={() => { 
-                                  navigator.clipboard.writeText(client.itProfile?.pan || client.itProfile?.username || ''); 
-                                  window.open('https://eportal.incometax.gov.in/iec/foservices/#/login', '_blank'); 
-                                }} 
-                                className="p-0.5 text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 transition-all inline-flex" 
+                              <button
+                                onClick={() => {
+                                  navigator.clipboard.writeText(client.itProfile?.pan || client.itProfile?.username || '');
+                                  window.open('https://eportal.incometax.gov.in/iec/foservices/#/login', '_blank');
+                                }}
+                                className="p-0.5 text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 transition-all inline-flex"
                                 title="Login to Portal"
                               >
                                 <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>
@@ -458,28 +653,77 @@ const ITRReturn: React.FC = () => {
 
                   <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-800 text-[10px]">
                     <span className="font-semibold text-slate-500 dark:text-slate-400">ITR Status ({client.itProfile?.itrFiled || 'ITR'}):</span>
-                    <button 
+                    <button
                       type="button"
-                      onClick={() => toggleStatus(client.id)} 
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold tracking-tight border shadow-2xs transition-all cursor-pointer ${
-                        status.filed 
-                          ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' 
-                          : status.prepared 
-                            ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800' 
+                      onClick={() => handleToggleItrStatusWithAutoBill(client)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold tracking-tight border shadow-2xs transition-all cursor-pointer ${status.filed
+                          ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                          : status.prepared
+                            ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
                             : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
-                      }`}
+                        }`}
                     >
                       <span className={`h-1.5 w-1.5 rounded-full ${status.filed ? 'bg-emerald-500' : status.prepared ? 'bg-amber-500' : 'bg-rose-500'}`} />
                       <span>{status.filed ? 'Filed' : (status.prepared ? 'Prepared' : 'Pending')}</span>
                     </button>
                   </div>
 
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-200/60 dark:border-slate-800">
-                    <span className="text-[9px] font-bold text-slate-400 uppercase">AY {selectedAY}</span>
+                  <div className="flex items-center justify-between pt-2 border-t border-slate-200/60 dark:border-slate-800 gap-1.5 flex-wrap">
                     <div className="flex items-center gap-1">
-                      <button 
+                      {(status.itrFile || status.itrDriveId || status.itrDriveUrl) ? (
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadRowDoc(client, status, 'itrFile')}
+                          className="h-7 px-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold hover:bg-emerald-100 cursor-pointer"
+                          title={status.itrFileName || 'Download Filed ITR PDF'}
+                        >
+                          ITR ↓
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => triggerRowUpload(client, 'itrFile')}
+                          className="h-7 px-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[10px] font-bold hover:border-indigo-300 cursor-pointer"
+                          title="Upload ITR Return PDF"
+                        >
+                          + ITR
+                        </button>
+                      )}
+                      {(status.compFile || status.compDriveId || status.compDriveUrl) ? (
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadRowDoc(client, status, 'compFile')}
+                          className="h-7 px-2 rounded-lg bg-cyan-50 dark:bg-cyan-950/50 border border-cyan-200 dark:border-cyan-800 text-cyan-700 dark:text-cyan-300 text-[10px] font-bold hover:bg-cyan-100 cursor-pointer"
+                          title={status.compFileName || 'Download Computation'}
+                        >
+                          Comp ↓
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => triggerRowUpload(client, 'compFile')}
+                          className="h-7 px-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[10px] font-bold hover:border-indigo-300 cursor-pointer"
+                          title="Upload Tax Computation"
+                        >
+                          + Comp
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 ml-auto">
+                      <button
                         type="button"
-                        onClick={() => handleViewProfile(client)} 
+                        onClick={() => {
+                          setPortalSyncClient(client);
+                          setIsPortalSyncOpen(true);
+                        }}
+                        className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 shrink-0"
+                        title="Step-by-Step Fetch Profile & ITR from IT Portal (Auto-Filed)"
+                      >
+                        <i className="fas fa-sync-alt text-[11px]" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleViewProfile(client)}
                         className="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-50 dark:hover:bg-slate-750 transition-all flex items-center gap-1 shadow-2xs cursor-pointer text-xs font-medium active:scale-95"
                         title="View Client Profile"
                       >
@@ -489,9 +733,17 @@ const ITRReturn: React.FC = () => {
                         </svg>
                         <span>View</span>
                       </button>
-                      <button 
+                      <ReturnClientBillButton
+                        client={client}
+                        scope="itr"
+                        year={selectedAY}
+                        existingInvoice={getClientInvoice(client.id)}
+                        fee={resolveFeeForClientScope(client, 'itr', billingRules, status.itrForm || client.itProfile?.itrFiled)}
+                        onBill={() => billSingleClient(client, { itrForm: status.itrForm || client.itProfile?.itrFiled })}
+                      />
+                      <button
                         type="button"
-                        onClick={() => { setSelectedClient(client); setActiveActionsId(client.id); }} 
+                        onClick={() => { setSelectedClient(client); setActiveActionsId(client.id); }}
                         className="px-2.5 py-1 text-[10px] font-bold uppercase bg-slate-900 dark:bg-indigo-600 text-white rounded-lg shadow-xs hover:bg-indigo-600 dark:hover:bg-indigo-500 transition-colors cursor-pointer"
                       >
                         Actions
@@ -503,270 +755,371 @@ const ITRReturn: React.FC = () => {
             })}
           </div>
         ) : (
-        <div className="overflow-auto no-scrollbar flex-1 w-full relative h-full">
-          <table className="w-full text-left border-collapse table-fixed min-w-full itr-returns-table min-w-[1150px]">
-            <thead className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md border-b border-slate-200/90 dark:border-slate-700/90 shadow-2xs">
-              <tr className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 select-none">
-                <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[50px] text-center whitespace-nowrap">S.No.</th>
-                <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[22%] min-w-[170px]">Name</th>
-                <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[8%] min-w-[80px] text-center whitespace-nowrap">
-                  <div className="flex justify-center flex-col items-center">
-                    <TableFilter label="ITR" isActive={itrFilter !== 'All'}>
-                      {['All', 'ITR-1', 'ITR-2', 'ITR-3', 'ITR-4', 'N/A'].map(f => (
-                        <button key={f} type="button" onClick={() => setItrFilter(f as any)} className={`w-full text-left px-3 py-2 text-xs font-semibold rounded-lg cursor-pointer ${itrFilter === f ? 'bg-indigo-600 text-white' : 'hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'}`}>{f}</button>
-                      ))}
-                    </TableFilter>
-                  </div>
-                </th>
-                <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[11%] min-w-[105px] text-center whitespace-nowrap">
-                  <div className="flex justify-center flex-col items-center">
-                    <TableFilter label="Status" isActive={statusFilter !== 'All'}>
-                      {['All', 'Filed', 'Prepared', 'Pending'].map(f => (
-                        <button key={f} type="button" onClick={() => setStatusFilter(f as any)} className={`w-full text-left px-3 py-2 text-xs font-semibold rounded-lg cursor-pointer ${statusFilter === f ? 'bg-indigo-600 text-white' : 'hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'}`}>{f}</button>
-                      ))}
-                    </TableFilter>
-                  </div>
-                </th>
-                <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[11%] min-w-[115px] text-center whitespace-nowrap">Filing Date</th>
-                <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[12%] min-w-[115px] text-center whitespace-nowrap">
-                  <div className="flex justify-center flex-col items-center">
-                    <TableFilter label="Refund Status" isActive={refundStatusFilter !== 'All'}>
-                      {['All', 'Pending', 'Received', 'No Refund'].map(f => (
-                        <button key={f} type="button" onClick={() => setRefundStatusFilter(f as any)} className={`w-full text-left px-3 py-2 text-xs font-semibold rounded-lg cursor-pointer ${refundStatusFilter === f ? 'bg-indigo-600 text-white' : 'hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'}`}>{f}</button>
-                      ))}
-                    </TableFilter>
-                  </div>
-                </th>
-                <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[12%] min-w-[130px] whitespace-nowrap">Pan No.</th>
-                <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[12%] min-w-[120px] whitespace-nowrap">Password</th>
-                <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[13%] min-w-[150px]">Remark</th>
-                <th className="sticky top-0 right-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 text-right w-[95px] min-w-[95px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
-              {filteredClients.length === 0 ? (
-                <tr>
-                  <td colSpan={10} className="py-20 text-center text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wider text-xs">
-                    No matching IT return records found
-                  </td>
+          <div className="overflow-auto no-scrollbar flex-1 w-full relative h-full">
+            <table className="w-full text-left border-collapse table-auto min-w-full itr-returns-table min-w-[1360px]">
+              <thead className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md border-b border-slate-200/90 dark:border-slate-700/90 shadow-2xs">
+                <tr className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 select-none">
+                  <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[50px] text-center whitespace-nowrap">S.No.</th>
+                  <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[22%] min-w-[170px]">Name</th>
+                  <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[8%] min-w-[80px] text-center whitespace-nowrap">
+                    <div className="flex justify-center flex-col items-center">
+                      <TableFilter label="ITR" isActive={itrFilter !== 'All'}>
+                        {['All', 'ITR-1', 'ITR-2', 'ITR-3', 'ITR-4', 'N/A'].map(f => (
+                          <button key={f} type="button" onClick={() => setItrFilter(f as any)} className={`w-full text-left px-3 py-2 text-xs font-semibold rounded-lg cursor-pointer ${itrFilter === f ? 'bg-indigo-600 text-white' : 'hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'}`}>{f}</button>
+                        ))}
+                      </TableFilter>
+                    </div>
+                  </th>
+                  <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[11%] min-w-[105px] text-center whitespace-nowrap">
+                    <div className="flex justify-center flex-col items-center">
+                      <TableFilter label="Status" isActive={statusFilter !== 'All'}>
+                        {['All', 'Filed', 'Prepared', 'Pending'].map(f => (
+                          <button key={f} type="button" onClick={() => setStatusFilter(f as any)} className={`w-full text-left px-3 py-2 text-xs font-semibold rounded-lg cursor-pointer ${statusFilter === f ? 'bg-indigo-600 text-white' : 'hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'}`}>{f}</button>
+                        ))}
+                      </TableFilter>
+                    </div>
+                  </th>
+                  <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[11%] min-w-[115px] text-center whitespace-nowrap">Filing Date</th>
+                  <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[12%] min-w-[115px] text-center whitespace-nowrap">
+                    <div className="flex justify-center flex-col items-center">
+                      <TableFilter label="Refund Status" isActive={refundStatusFilter !== 'All'}>
+                        {['All', 'Pending', 'Received', 'No Refund'].map(f => (
+                          <button key={f} type="button" onClick={() => setRefundStatusFilter(f as any)} className={`w-full text-left px-3 py-2 text-xs font-semibold rounded-lg cursor-pointer ${refundStatusFilter === f ? 'bg-indigo-600 text-white' : 'hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'}`}>{f}</button>
+                        ))}
+                      </TableFilter>
+                    </div>
+                  </th>
+                  <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[12%] min-w-[130px] whitespace-nowrap">Pan No.</th>
+                  <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[12%] min-w-[120px] whitespace-nowrap">Password</th>
+                  <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[10%] min-w-[110px] text-center whitespace-nowrap">Return (ITR)</th>
+                  <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[10%] min-w-[115px] text-center whitespace-nowrap">Computation</th>
+                  <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[12%] min-w-[150px]">Remark</th>
+                  <th className="sticky top-0 right-0 z-30 bg-slate-50 dark:bg-slate-800 px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 text-right w-auto min-w-max whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">Action</th>
                 </tr>
-              ) : (
-                filteredClients.map((client, idx) => {
-                  const status = getStatus(client.id);
-                  const isEditingPass = editingPasswordId === client.id;
-                  return (
-                    <tr key={client.id} className="transition-all group border-b border-slate-100 dark:border-slate-800/60 hover:bg-indigo-50/30 dark:hover:bg-slate-800/40 animate-in fade-in slide-in-from-bottom-1 duration-150">
-                      <td className="px-3 py-1.5 font-bold text-indigo-500 dark:text-indigo-400 font-mono text-center whitespace-nowrap">
-                        {(idx + 1).toString().padStart(2, '0')}
-                      </td>
-                      <td className="px-3 py-1.5 truncate min-w-[170px]" title={client.legalName}>
-                        <div className="font-semibold text-slate-900 dark:text-white truncate text-xs leading-normal">{client.legalName || '---'}</div>
-                        {client.tradeName && (
-                          <p className="trade-subtitle truncate leading-tight font-medium text-slate-500 dark:text-slate-400 text-[11px]" title={client.tradeName}>
-                            Trade: {client.tradeName}
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                {filteredClients.length === 0 ? (
+                  <tr>
+                    <td colSpan={12} className="py-20 text-center text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wider text-xs">
+                      No matching IT return records found
+                    </td>
+                  </tr>
+                ) : (
+                  filteredClients.map((client, idx) => {
+                    const status = getStatus(client.id);
+                    const isEditingPass = editingPasswordId === client.id;
+                    return (
+                      <tr key={client.id} className="transition-all group border-b border-slate-100 dark:border-slate-800/60 hover:bg-indigo-50/30 dark:hover:bg-slate-800/40 animate-in fade-in slide-in-from-bottom-1 duration-150">
+                        <td className="px-3 py-1.5 font-bold text-indigo-500 dark:text-indigo-400 font-mono text-center whitespace-nowrap">
+                          {(idx + 1).toString().padStart(2, '0')}
+                        </td>
+                        <td className="px-3 py-1.5 truncate min-w-[170px]" title={client.legalName}>
+                          <div className="font-semibold text-slate-900 dark:text-white truncate text-xs leading-normal">{client.legalName || '---'}</div>
+                          {client.tradeName && (
+                            <p className="trade-subtitle truncate leading-tight font-medium text-slate-500 dark:text-slate-400 text-[11px]" title={client.tradeName}>
+                              Trade: {client.tradeName}
+                            </p>
+                          )}
+                          <p className="father-subtitle truncate leading-tight font-medium text-slate-400 dark:text-slate-500 text-[10px]" title={client.itProfile?.fatherName}>
+                            {client.itProfile?.fatherName ? `Father: ${client.itProfile.fatherName}` : 'Father: ---'}
                           </p>
-                        )}
-                        <p className="father-subtitle truncate leading-tight font-medium text-slate-400 dark:text-slate-500 text-[10px]" title={client.itProfile?.fatherName}>
-                          {client.itProfile?.fatherName ? `Father: ${client.itProfile.fatherName}` : 'Father: ---'}
-                        </p>
-                      </td>
-                      <td className="px-3 py-1.5 text-center whitespace-nowrap">
-                        <div className="flex items-center justify-center">
-                          <span className="inline-flex items-center justify-center bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-100 dark:border-indigo-800/50 text-indigo-700 dark:text-indigo-300 px-2 py-0.5 rounded-md font-bold text-[11px] tracking-wide">
-                            {client.itProfile?.itrFiled || 'N/A'}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="px-3 py-1.5 text-center whitespace-nowrap">
-                        <div className="flex items-center justify-center">
-                          <button 
-                            type="button"
-                            onClick={() => toggleStatus(client.id)} 
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold tracking-tight border shadow-2xs transition-all cursor-pointer active:scale-95 ${
-                              status.filed 
-                                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/60' 
-                                : status.prepared 
-                                  ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60' 
-                                  : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/60'
-                            }`}
-                            title="Click to toggle status"
-                          >
-                            <span className={`h-1.5 w-1.5 rounded-full ${
-                              status.filed ? 'bg-emerald-500' : status.prepared ? 'bg-amber-500' : 'bg-rose-500'
-                            }`} />
-                            <span>{status.filed ? 'Filed' : (status.prepared ? 'Prepared' : 'Pending')}</span>
-                          </button>
-                        </div>
-                      </td>
-                      <td className="px-3 py-1.5 text-center whitespace-nowrap">
-                        {status.filed ? (
-                          <input 
-                            type="date" 
-                            value={status.date || ''} 
-                            onChange={e => updateFilingDate(client.id, e.target.value)} 
-                            className="bg-transparent border-none p-0 text-xs font-semibold text-slate-700 dark:text-slate-300 outline-none uppercase cursor-pointer text-center" 
-                          />
-                        ) : (
-                          <span className="text-slate-400 dark:text-slate-600 font-semibold text-xs">---</span>
-                        )}
-                      </td>
-                      <td className="px-3 py-1.5 text-center whitespace-nowrap">
-                        <div className="flex items-center justify-center">
-                          <button 
-                            type="button"
-                            onClick={() => status.filed && cycleRefundStatus(client.id)} 
-                            disabled={!status.filed} 
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold tracking-tight border shadow-2xs transition-all ${
-                              !status.filed 
-                                ? 'opacity-40 cursor-not-allowed bg-slate-50 dark:bg-slate-800/40 text-slate-400 border-slate-200 dark:border-slate-700' 
-                                : 'cursor-pointer active:scale-95 ' + (
-                                  status.refundStatus === 'Issued' || status.refundStatus === 'Processed'
-                                    ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100'
-                                    : status.refundStatus === 'Pending'
-                                      ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100'
-                                      : status.refundStatus === 'Adjusted'
-                                        ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800 hover:bg-blue-100'
-                                        : status.refundStatus === 'Rejected'
-                                          ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-100'
-                                          : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
-                                )
-                            }`}
-                            title={status.filed ? "Click to change refund status" : "File return to track refund"}
-                          >
-                            <span className={`h-1.5 w-1.5 rounded-full ${
-                              status.refundStatus === 'Issued' || status.refundStatus === 'Processed'
-                                ? 'bg-emerald-500'
-                                : status.refundStatus === 'Pending'
-                                  ? 'bg-amber-500'
-                                  : status.refundStatus === 'Adjusted'
-                                    ? 'bg-blue-500'
-                                    : status.refundStatus === 'Rejected'
-                                      ? 'bg-rose-500'
-                                      : 'bg-slate-400'
-                            }`} />
-                            <span>{status.refundStatus || 'No Refund'}</span>
-                          </button>
-                        </div>
-                      </td>
-                      <td className="px-3 py-1.5 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5 group/pan">
-                          <span className="font-semibold font-mono tracking-wider text-emerald-600 dark:text-emerald-400 uppercase text-xs">
-                            {client.itProfile?.pan || '---'}
-                          </span>
-                          {client.itProfile?.pan && (
-                            <button 
-                              onClick={() => { 
-                                navigator.clipboard.writeText(client.itProfile?.pan || ''); 
-                                toast.success('PAN Copied!'); 
-                              }} 
-                              className="h-5 w-5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-600 hover:text-white transition-all flex items-center justify-center opacity-0 group-hover/pan:opacity-100 shadow-2xs border border-emerald-100 dark:border-emerald-800 shrink-0 cursor-pointer" 
-                              title="Copy PAN"
+                        </td>
+                        <td className="px-3 py-1.5 text-center whitespace-nowrap">
+                          <div className="flex items-center justify-center">
+                            <span className="inline-flex items-center justify-center bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-100 dark:border-indigo-800/50 text-indigo-700 dark:text-indigo-300 px-2 py-0.5 rounded-md font-bold text-[11px] tracking-wide">
+                              {client.itProfile?.itrFiled || 'N/A'}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-1.5 text-center whitespace-nowrap">
+                          <div className="flex items-center justify-center">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleItrStatusWithAutoBill(client)}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold tracking-tight border shadow-2xs transition-all cursor-pointer active:scale-95 ${status.filed
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
+                                  : status.prepared
+                                    ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60'
+                                    : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/60'
+                                }`}
+                              title="Click to toggle status (Pending → Prepared → Filed)"
                             >
-                              <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2" /></svg>
+                              <span className={`h-1.5 w-1.5 rounded-full ${status.filed ? 'bg-emerald-500' : status.prepared ? 'bg-amber-500' : 'bg-rose-500'
+                                }`} />
+                              <span>{status.filed ? 'Filed' : (status.prepared ? 'Prepared' : 'Pending')}</span>
+                            </button>
+                          </div>
+                        </td>
+                        <td className="px-3 py-1.5 text-center whitespace-nowrap">
+                          {status.filed ? (
+                            <div className="flex flex-col items-center gap-0.5">
+                              <input
+                                type="date"
+                                value={status.date || ''}
+                                onChange={e => updateFilingDate(client.id, e.target.value)}
+                                className="bg-transparent border-none p-0 text-xs font-semibold text-slate-700 dark:text-slate-300 outline-none uppercase cursor-pointer text-center"
+                              />
+                              {status.ackNo && (
+                                <span className="text-[9px] font-mono text-indigo-600 dark:text-indigo-400" title={`Acknowledgement: ${status.ackNo}`}>
+                                  Ack: {status.ackNo.slice(-8)}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-slate-400 dark:text-slate-600 font-semibold text-xs">---</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-1.5 text-center whitespace-nowrap">
+                          <div className="flex items-center justify-center">
+                            <button
+                              type="button"
+                              onClick={() => status.filed && cycleRefundStatus(client.id)}
+                              disabled={!status.filed}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold tracking-tight border shadow-2xs transition-all ${!status.filed
+                                  ? 'opacity-40 cursor-not-allowed bg-slate-50 dark:bg-slate-800/40 text-slate-400 border-slate-200 dark:border-slate-700'
+                                  : 'cursor-pointer active:scale-95 ' + (
+                                    status.refundStatus === 'Issued' || status.refundStatus === 'Processed'
+                                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100'
+                                      : status.refundStatus === 'Pending'
+                                        ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100'
+                                        : status.refundStatus === 'Adjusted'
+                                          ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800 hover:bg-blue-100'
+                                          : status.refundStatus === 'Rejected'
+                                            ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-100'
+                                            : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+                                  )
+                                }`}
+                              title={status.filed ? "Click to change refund status" : "File return to track refund"}
+                            >
+                              <span className={`h-1.5 w-1.5 rounded-full ${status.refundStatus === 'Issued' || status.refundStatus === 'Processed'
+                                  ? 'bg-emerald-500'
+                                  : status.refundStatus === 'Pending'
+                                    ? 'bg-amber-500'
+                                    : status.refundStatus === 'Adjusted'
+                                      ? 'bg-blue-500'
+                                      : status.refundStatus === 'Rejected'
+                                        ? 'bg-rose-500'
+                                        : 'bg-slate-400'
+                                }`} />
+                              <span>{status.refundStatus || 'No Refund'}</span>
+                            </button>
+                          </div>
+                        </td>
+                        <td className="px-3 py-1.5 whitespace-nowrap">
+                          <div className="flex items-center gap-1.5 group/pan">
+                            <span className="font-semibold font-mono tracking-wider text-emerald-600 dark:text-emerald-400 uppercase text-xs">
+                              {client.itProfile?.pan || '---'}
+                            </span>
+                            {client.itProfile?.pan && (
+                              <button
+                                onClick={() => {
+                                  navigator.clipboard.writeText(client.itProfile?.pan || '');
+                                  toast.success('PAN Copied!');
+                                }}
+                                className="h-5 w-5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-600 hover:text-white transition-all flex items-center justify-center opacity-0 group-hover/pan:opacity-100 shadow-2xs border border-emerald-100 dark:border-emerald-800 shrink-0 cursor-pointer"
+                                title="Copy PAN"
+                              >
+                                <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2" /></svg>
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-3 py-1.5 whitespace-nowrap">
+                          <div className="flex items-center gap-1.5 group/pass">
+                            {isEditingPass ? (
+                              <input
+                                autoFocus
+                                value={newPasswordValue}
+                                onChange={e => setNewPasswordValue(e.target.value)}
+                                onBlur={() => saveQuickPassword(client)}
+                                onKeyDown={e => { if (e.key === 'Enter') saveQuickPassword(client); }}
+                                className="bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-600 rounded px-2 h-7 font-semibold w-24 outline-none text-xs text-slate-900 dark:text-white"
+                              />
+                            ) : (
+                              <>
+                                <span className="font-semibold text-indigo-500 dark:text-indigo-400 font-mono tracking-wider truncate text-xs">
+                                  {client.itProfile?.password || '---'}
+                                </span>
+                                <button
+                                  onClick={() => { setEditingPasswordId(client.id); setNewPasswordValue(client.itProfile?.password || ''); }}
+                                  className="p-1 text-slate-300 hover:text-amber-500 opacity-0 group-hover/pass:opacity-100 transition-all shrink-0 cursor-pointer"
+                                  title="Edit Password"
+                                >
+                                  <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
+                                </button>
+                                {client.itProfile?.pan && (
+                                  <button
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(client.itProfile?.pan || client.itProfile?.username || '');
+                                      toast.success('PAN/User ID copied');
+                                      window.open('https://eportal.incometax.gov.in/iec/foservices/#/login', '_blank');
+                                    }}
+                                    className="p-1 text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 opacity-0 group-hover/pass:opacity-100 transition-all shrink-0 cursor-pointer"
+                                    title="Login to IT Portal"
+                                  >
+                                    <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" /></svg>
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-3 py-1.5 text-center whitespace-nowrap">
+                          {(status.itrFile || status.itrDriveId || status.itrDriveUrl) ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadRowDoc(client, status, 'itrFile')}
+                                className="h-7 px-2 rounded-md bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-100 cursor-pointer flex items-center gap-1"
+                                title={status.itrFileName || 'Download Filed ITR Return PDF'}
+                              >
+                                <span>ITR ↓</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => triggerRowUpload(client, 'itrFile')}
+                                className="h-7 w-6 rounded-md border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-indigo-600 text-[10px] font-bold cursor-pointer"
+                                title="Replace ITR PDF"
+                              >
+                                ↻
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => updateFileData(client.id, 'itrFile', null)}
+                                className="h-7 w-5 rounded-md text-slate-300 hover:text-rose-600 text-[10px] font-bold cursor-pointer"
+                                title="Remove ITR PDF"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => triggerRowUpload(client, 'itrFile')}
+                              className="h-7 px-2.5 rounded-md bg-slate-50 dark:bg-slate-800 border border-dashed border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-indigo-400 hover:text-indigo-600 text-[11px] font-semibold cursor-pointer"
+                              title="Upload ITR-V / Acknowledgement PDF"
+                            >
+                              + ITR PDF
                             </button>
                           )}
-                        </div>
-                      </td>
-                      <td className="px-3 py-1.5 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5 group/pass">
-                          {isEditingPass ? (
-                            <input 
-                              autoFocus 
-                              value={newPasswordValue} 
-                              onChange={e => setNewPasswordValue(e.target.value)} 
-                              onBlur={() => saveQuickPassword(client)} 
-                              onKeyDown={e => { if (e.key === 'Enter') saveQuickPassword(client); }} 
-                              className="bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-600 rounded px-2 h-7 font-semibold w-24 outline-none text-xs text-slate-900 dark:text-white" 
-                            />
-                          ) : (
-                            <>
-                              <span className="font-semibold text-indigo-500 dark:text-indigo-400 font-mono tracking-wider truncate text-xs">
-                                {client.itProfile?.password || '---'}
-                              </span>
-                              <button 
-                                onClick={() => { setEditingPasswordId(client.id); setNewPasswordValue(client.itProfile?.password || ''); }} 
-                                className="p-1 text-slate-300 hover:text-amber-500 opacity-0 group-hover/pass:opacity-100 transition-all shrink-0 cursor-pointer" 
-                                title="Edit Password"
+                        </td>
+                        <td className="px-3 py-1.5 text-center whitespace-nowrap">
+                          {(status.compFile || status.compDriveId || status.compDriveUrl) ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadRowDoc(client, status, 'compFile')}
+                                className="h-7 px-2 rounded-md bg-cyan-50 dark:bg-cyan-950/50 border border-cyan-200 dark:border-cyan-800 text-cyan-700 dark:text-cyan-300 text-[11px] font-bold hover:bg-cyan-100 cursor-pointer flex items-center gap-1"
+                                title={status.compFileName || 'Download Tax Computation'}
                               >
-                                <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
+                                <span>Comp ↓</span>
                               </button>
-                              {client.itProfile?.pan && (
-                                <button 
-                                  onClick={() => { 
-                                    navigator.clipboard.writeText(client.itProfile?.pan || client.itProfile?.username || ''); 
-                                    toast.success('PAN/User ID copied');
-                                    window.open('https://eportal.incometax.gov.in/iec/foservices/#/login', '_blank'); 
-                                  }} 
-                                  className="p-1 text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 opacity-0 group-hover/pass:opacity-100 transition-all shrink-0 cursor-pointer" 
-                                  title="Login to IT Portal"
-                                >
-                                  <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" /></svg>
-                                </button>
-                              )}
-                            </>
+                              <button
+                                type="button"
+                                onClick={() => triggerRowUpload(client, 'compFile')}
+                                className="h-7 w-6 rounded-md border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-indigo-600 text-[10px] font-bold cursor-pointer"
+                                title="Replace Computation"
+                              >
+                                ↻
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => updateFileData(client.id, 'compFile', null)}
+                                className="h-7 w-5 rounded-md text-slate-300 hover:text-rose-600 text-[10px] font-bold cursor-pointer"
+                                title="Remove Computation"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => triggerRowUpload(client, 'compFile')}
+                              className="h-7 px-2.5 rounded-md bg-slate-50 dark:bg-slate-800 border border-dashed border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-indigo-400 hover:text-indigo-600 text-[11px] font-semibold cursor-pointer"
+                              title="Upload Tax Computation Sheet (PDF / Excel / CSV)"
+                            >
+                              + Comp
+                            </button>
                           )}
-                        </div>
-                      </td>
-                      <td className="px-3 py-1.5 truncate min-w-[150px]">
-                        <EditableRemark value={status?.remark || getStatus?.(client.id)?.remark || ''} onSave={val => updateRemark(client.id, val)} />
-                      </td>
-                      <td className="sticky right-0 bg-white/95 dark:bg-slate-900/95 group-hover:bg-indigo-50/40 dark:group-hover:bg-slate-850 backdrop-blur-md z-20 px-3 py-1.5 text-right w-[95px] min-w-[95px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)] overflow-visible">
-                        <div className="flex items-center justify-end gap-1">
-                          <button 
-                            type="button"
-                            onClick={() => handleViewProfile(client)} 
-                            className="h-7 px-2 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800/80 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/80 transition-all flex items-center gap-1 shadow-2xs text-[11px] font-semibold cursor-pointer active:scale-95" 
-                            title="View Client Profile"
-                          >
-                            <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7S1.732 16.057.458 10z" />
-                            </svg>
-                            <span>View</span>
-                          </button>
-                          <button 
-                            type="button"
-                            onClick={() => {
-                              setSelectedClient(client);
-                              setActiveActionsId(client.id);
-                            }} 
-                            className={`h-7 w-7 rounded-lg border transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 ${
-                              activeActionsId === client.id 
-                                ? 'bg-slate-900 text-white dark:bg-indigo-600 border-slate-900 dark:border-indigo-600' 
-                                : 'bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-750 border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                            }`}
-                            title="More Actions"
-                          >
-                            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 12h.01M12 12h.01M19 12h.01" />
-                            </svg>
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      )}
+                        </td>
+                        <td className="px-3 py-1.5 truncate min-w-[150px]">
+                          <EditableRemark value={status?.remark || getStatus?.(client.id)?.remark || ''} onSave={val => updateRemark(client.id, val)} />
+                        </td>
+                        <td className="sticky right-0 bg-white dark:bg-slate-900 group-hover:bg-indigo-50/40 dark:group-hover:bg-slate-850 z-20 px-3 py-1.5 text-right w-auto min-w-max whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)] overflow-visible">
+                          <div className="flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPortalSyncClient(client);
+                                setIsPortalSyncOpen(true);
+                              }}
+                              className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 shrink-0"
+                              title="Step-by-Step Fetch from IT Portal & Auto-Convert AY to Filed"
+                            >
+                              <i className="fas fa-sync-alt text-[11px]" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleViewProfile(client)}
+                              className="h-7 px-2 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800/80 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/80 transition-all flex items-center gap-1 shadow-2xs text-[11px] font-semibold cursor-pointer active:scale-95"
+                              title="View Client Profile"
+                            >
+                              <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7S1.732 16.057.458 10z" />
+                              </svg>
+                              <span>View</span>
+                            </button>
+                            <ReturnClientBillButton
+                              client={client}
+                              scope="itr"
+                              year={selectedAY}
+                              existingInvoice={getClientInvoice(client.id)}
+                              fee={resolveFeeForClientScope(client, 'itr', billingRules, status.itrForm || client.itProfile?.itrFiled)}
+                              onBill={() => billSingleClient(client, { itrForm: status.itrForm || client.itProfile?.itrFiled })}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedClient(client);
+                                setActiveActionsId(client.id);
+                              }}
+                              className={`h-7 w-7 rounded-lg border transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 ${activeActionsId === client.id
+                                  ? 'bg-slate-900 text-white dark:bg-indigo-600 border-slate-900 dark:border-indigo-600'
+                                  : 'bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-750 border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                                }`}
+                              title="More Actions"
+                            >
+                              <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 12h.01M12 12h.01M19 12h.01" />
+                              </svg>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Global Actions Menu - Opened in Right Side Center & Portaled to body to never hide */}
       {activeActionsId && selectedClient && typeof document !== 'undefined' && createPortal(
         <div className="fixed inset-0 z-[999998] flex items-center justify-end p-3 sm:p-6 pointer-events-none">
           {/* Dismiss Backdrop */}
-          <div 
+          <div
             className="fixed inset-0 bg-slate-950/20 backdrop-blur-[2px] pointer-events-auto animate-in fade-in duration-150"
             onClick={(e) => {
               e.stopPropagation();
               setActiveActionsId(null);
-            }} 
+            }}
           />
 
           {/* Action Options Panel in Right Side Center */}
-          <div 
+          <div
             ref={actionsRef}
             onClick={(e) => e.stopPropagation()}
             className="relative pointer-events-auto w-80 max-w-[calc(100vw-24px)] max-h-[calc(100vh-32px)] flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl z-[999999] text-left animate-in fade-in slide-in-from-right-4 duration-200 ring-1 ring-black/5 dark:ring-white/10 overflow-hidden"
@@ -800,12 +1153,12 @@ const ITRReturn: React.FC = () => {
             {/* Scrollable Action Buttons */}
             <div className="overflow-y-auto p-2 space-y-1 no-scrollbar flex-1">
               {/* View Complete Profile */}
-              <button 
+              <button
                 type="button"
-                onClick={() => { 
-                  handleViewProfile(selectedClient); 
-                  setActiveActionsId(null); 
-                }} 
+                onClick={() => {
+                  handleViewProfile(selectedClient);
+                  setActiveActionsId(null);
+                }}
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-8 w-8 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 group-hover:bg-white dark:group-hover:bg-slate-800 shadow-xs text-base font-bold shrink-0">
@@ -818,36 +1171,156 @@ const ITRReturn: React.FC = () => {
               </button>
 
               {/* Portal Access Modal */}
-              <button 
+              <button
                 type="button"
-                onClick={() => { 
-                  setIsLoginBoxOpen(true); 
-                  setActiveActionsId(null); 
-                }} 
+                onClick={() => {
+                  setIsLoginBoxOpen(true);
+                  setActiveActionsId(null);
+                }}
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/30 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-8 w-8 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 text-base shrink-0">
                   🔑
                 </div>
                 <div className="min-w-0">
-                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 block truncate">Portal Access Box</span>
-                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">Quick credentials & login link</span>
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 block truncate">IT &amp; TRACES Login Assistant</span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">Visible credentials &amp; 1-click portal open</span>
+                </div>
+              </button>
+
+              {/* Generate ITR Invoice */}
+              <button
+                type="button"
+                onClick={() => {
+                  const st = getStatus(selectedClient.id);
+                  billSingleClient(selectedClient, { itrForm: st.itrForm || selectedClient.itProfile?.itrFiled });
+                  setActiveActionsId(null);
+                }}
+                className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30 rounded-xl transition-colors text-left group cursor-pointer"
+              >
+                <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 text-base shrink-0">
+                  🧾
+                </div>
+                <div className="min-w-0">
+                  <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 block truncate">
+                    {getClientInvoice(selectedClient.id)
+                      ? `Billed: ${getClientInvoice(selectedClient.id)!.invoiceNo}`
+                      : `Generate ITR Invoice (₹${resolveFeeForClientScope(selectedClient, 'itr', billingRules, selectedClient.itProfile?.itrFiled).toLocaleString('en-IN')})`}
+                  </span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">
+                    Create fee bill for AY {selectedAY}
+                  </span>
                 </div>
               </button>
 
               <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
 
-              {/* Share Credentials on WhatsApp */}
-              <button 
+              {/* Separate IT Profile Details vs Filed ITR Extension Options */}
+              <button
                 type="button"
-                onClick={() => { 
-                  shareViaWhatsApp(`*IT Return Credentials*\n*Entity:* ${selectedClient.legalName}\n*PAN:* ${selectedClient.itProfile?.pan || '---'}\n*User ID:* ${selectedClient.itProfile?.username || selectedClient.itProfile?.pan || '---'}\n*Password:* ${selectedClient.itProfile?.password || '---'}`); 
-                  setActiveActionsId(null); 
-                }} 
+                onClick={() => {
+                  setPortalSyncClient(selectedClient);
+                  setPortalSyncMode('profile');
+                  setIsPortalSyncOpen(true);
+                  setActiveActionsId(null);
+                }}
+                className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-xl transition-colors text-left group cursor-pointer"
+              >
+                <div className="h-8 w-8 rounded-lg bg-sky-50 dark:bg-sky-950/60 flex items-center justify-center text-sky-600 dark:text-sky-400 shadow-xs shrink-0">
+                  <i className="fas fa-user-check text-xs" />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-xs font-semibold text-sky-700 dark:text-sky-300 block truncate">Fetch IT Client Profile Only</span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">Name, Father, DOB, Mobile, Email &amp; Bank</span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPortalSyncClient(selectedClient);
+                  setPortalSyncMode('itr');
+                  setIsPortalSyncOpen(true);
+                  setActiveActionsId(null);
+                }}
+                className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-xl transition-colors text-left group cursor-pointer"
+              >
+                <div className="h-8 w-8 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shadow-xs shrink-0">
+                  <i className="fas fa-sync-alt text-xs" />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 block truncate">Fetch Filed ITR (Set AY &amp; Mark Filed)</span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">Fetch AY return, switch to AY &amp; mark Filed</span>
+                </div>
+              </button>
+
+              {/* Share Filed ITR (WhatsApp / PDF File) */}
+              <button
+                type="button"
+                onClick={() => {
+                  const st = getStatus(selectedClient.id);
+                  const pan = selectedClient.itProfile?.pan || 'N/A';
+                  shareItDocument({
+                    title: `Filed ITR (AY ${selectedAY})`,
+                    summaryText: `*Filed ITR Details (AY ${selectedAY})*\n*Assessee:* ${selectedClient.legalName || 'N/A'}\n*PAN:* ${pan}\n*ITR Form:* ${st.itrForm || selectedClient.itProfile?.itrFiled || 'ITR'}\n*Status:* ${st.filed ? 'Filed' : st.prepared ? 'Prepared' : 'Pending'}\n*Filing Date:* ${st.date ? formatDate(st.date) : 'N/A'}\n*Ack No:* ${st.ackNo || 'N/A'}\n*Refund Status:* ${st.refundStatus || 'N/A'}`,
+                    phone: selectedClient.mobile,
+                    dataUrl: st.itrFile,
+                    driveId: st.itrDriveId,
+                    driveUrl: st.itrDriveUrl,
+                    fileName: st.itrFileName || `${pan}_AY_${selectedAY}_ITR.pdf`,
+                  });
+                  setActiveActionsId(null);
+                }}
+                className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-xl transition-colors text-left group cursor-pointer"
+              >
+                <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shadow-xs shrink-0">
+                  <i className="fas fa-file-pdf text-xs" />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 block truncate">Share Filed ITR</span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">Send ITR PDF &amp; Ack via WhatsApp / Share</span>
+                </div>
+              </button>
+
+              {/* Share Computation (WhatsApp / File) */}
+              <button
+                type="button"
+                onClick={() => {
+                  const st = getStatus(selectedClient.id);
+                  const pan = selectedClient.itProfile?.pan || 'N/A';
+                  shareItDocument({
+                    title: `Tax Computation (AY ${selectedAY})`,
+                    summaryText: `*Income Tax Computation (AY ${selectedAY})*\n*Assessee:* ${selectedClient.legalName || 'N/A'}\n*PAN:* ${pan}\n*ITR Form:* ${st.itrForm || selectedClient.itProfile?.itrFiled || 'ITR'}\n*Remark:* ${st.remark || 'Prepared & Verified'}`,
+                    phone: selectedClient.mobile,
+                    dataUrl: st.compFile,
+                    driveId: st.compDriveId,
+                    driveUrl: st.compDriveUrl,
+                    fileName: st.compFileName || `${pan}_AY_${selectedAY}_Computation.pdf`,
+                  });
+                  setActiveActionsId(null);
+                }}
+                className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-purple-50 dark:hover:bg-purple-950/40 rounded-xl transition-colors text-left group cursor-pointer"
+              >
+                <div className="h-8 w-8 rounded-lg bg-purple-50 dark:bg-purple-950/60 flex items-center justify-center text-purple-600 dark:text-purple-400 shadow-xs shrink-0">
+                  <i className="fas fa-calculator text-xs" />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-xs font-semibold text-purple-700 dark:text-purple-400 block truncate">Share Computation</span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">Send Computation PDF / Excel &amp; Summary</span>
+                </div>
+              </button>
+
+              {/* Share Credentials on WhatsApp */}
+              <button
+                type="button"
+                onClick={() => {
+                  shareViaWhatsApp(`*IT Return Credentials*\n*Entity:* ${selectedClient.legalName}\n*PAN:* ${selectedClient.itProfile?.pan || '---'}\n*User ID:* ${selectedClient.itProfile?.username || selectedClient.itProfile?.pan || '---'}\n*Password:* ${selectedClient.itProfile?.password || '---'}`);
+                  setActiveActionsId(null);
+                }}
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 group-hover:bg-white dark:group-hover:bg-slate-800 shadow-xs shrink-0">
-                  <svg className="h-4 w-4" fill="currentColor" viewBox="0 0 24 24"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L0 24l6.335-1.662c1.72.94 3.659 1.437 5.634 1.437h.005c6.558 0 11.894-5.335 11.897-11.893a11.821 11.821 0 00-3.48-8.413Z"/></svg>
+                  <svg className="h-4 w-4" fill="currentColor" viewBox="0 0 24 24"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L0 24l6.335-1.662c1.72.94 3.659 1.437 5.634 1.437h.005c6.558 0 11.894-5.335 11.897-11.893a11.821 11.821 0 00-3.48-8.413Z" /></svg>
                 </div>
                 <div className="min-w-0">
                   <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 block truncate">Share Credentials</span>
@@ -856,12 +1329,12 @@ const ITRReturn: React.FC = () => {
               </button>
 
               {/* Share Full Details on WhatsApp */}
-              <button 
+              <button
                 type="button"
-                onClick={() => { 
-                  shareViaWhatsApp(`*IT Return Profile*\nName: ${selectedClient.legalName || 'N/A'}\nMobile: ${selectedClient.mobile || 'N/A'}\nEmail: ${selectedClient.email || 'N/A'}\n\n*IT Details*\nPAN: ${selectedClient.itProfile?.pan || 'N/A'}\nFather Name: ${selectedClient.itProfile?.fatherName || 'N/A'}\nDOB: ${formatDate(selectedClient.itProfile?.dob)}\nAddress: ${selectedClient.address || (selectedClient.itProfile as any)?.address || 'N/A'}`); 
-                  setActiveActionsId(null); 
-                }} 
+                onClick={() => {
+                  shareViaWhatsApp(`*IT Return Profile*\nName: ${selectedClient.legalName || 'N/A'}\nMobile: ${selectedClient.mobile || 'N/A'}\nEmail: ${selectedClient.email || 'N/A'}\n\n*IT Details*\nPAN: ${selectedClient.itProfile?.pan || 'N/A'}\nFather Name: ${selectedClient.itProfile?.fatherName || 'N/A'}\nDOB: ${formatDate(selectedClient.itProfile?.dob)}\nAddress: ${selectedClient.address || (selectedClient.itProfile as any)?.address || 'N/A'}`);
+                  setActiveActionsId(null);
+                }}
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 group-hover:bg-white dark:group-hover:bg-slate-800 shadow-xs shrink-0">
@@ -878,36 +1351,85 @@ const ITRReturn: React.FC = () => {
         document.body
       )}
 
-      {/* LOGIN BOX MODAL */}
-      {isLoginBoxOpen && selectedClient && (
-        <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-900/80 backdrop-blur-xl p-4 animate-in fade-in duration-200">
-           <div className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-[2.5rem] shadow-2xl flex flex-col overflow-hidden border border-slate-200/80 dark:border-slate-800">
-              <div className="p-6 bg-slate-900 text-white flex items-center justify-between shrink-0">
-                 <div><p className="text-[10px] font-bold tracking-[0.3em] text-indigo-400 uppercase mb-1">Portal Access</p><h3 className="text-xl font-bold truncate">{selectedClient.legalName}</h3></div>
-                 <button onClick={() => setIsLoginBoxOpen(false)} className="h-9 w-9 flex items-center justify-center rounded-xl hover:bg-white/10 transition-colors"><svg className="h-5 w-5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M6 18L18 6" /></svg></button>
-              </div>
-              <div className="p-6 space-y-6">
-                 <div className="bg-slate-50 dark:bg-slate-800/60 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-700/80 flex flex-col gap-4">
-                    <div><p className="text-[9px] font-bold uppercase text-slate-400 mb-1">PAN Identity</p><p className="text-lg font-bold text-indigo-600 dark:text-indigo-400 font-mono tracking-widest">{selectedClient.itProfile?.pan}</p></div>
-                    <div className="grid grid-cols-2 gap-4 pt-4 border-t border-slate-200/60 dark:border-slate-700/60">
-                       <div><p className="text-[9px] font-bold text-slate-400 mb-1">User ID</p><p className="text-sm font-bold text-slate-900 dark:text-white font-mono break-all select-all">{selectedClient.itProfile?.username || selectedClient.itProfile?.pan || '---'}</p></div>
-                       <div><p className="text-[9px] font-bold text-slate-400 mb-1">Password</p><p className="text-sm font-bold text-indigo-600 dark:text-indigo-400 font-mono tracking-wider break-all select-all">{selectedClient.itProfile?.password || '---'}</p></div>
-                    </div>
-                 </div>
-              </div>
-              <div className="p-6 bg-slate-50 dark:bg-slate-800/40 border-t border-slate-200/80 dark:border-slate-800">
-                <button onClick={() => { navigator.clipboard.writeText(selectedClient.itProfile?.username || selectedClient.itProfile?.pan || ''); window.open('https://eportal.incometax.gov.in/iec/foservices/#/login', '_blank'); }} className="w-full py-3.5 bg-slate-900 hover:bg-indigo-600 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white rounded-xl font-bold text-xs tracking-wider transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer">Launch IT Portal & Copy ID</button>
-              </div>
-           </div>
-        </div>
-      )}
+      {/* IT & TRACES Portal Login Assistant */}
+      <ITPortalLoginModal
+        isOpen={isLoginBoxOpen}
+        onClose={() => setIsLoginBoxOpen(false)}
+        client={selectedClient}
+        onDataChange={handleRefreshClients}
+      />
 
       {/* Complete IT Detail Modal */}
-      <ITDetailModal 
-        isOpen={isDetailModalOpen} 
-        onClose={() => setIsDetailModalOpen(false)} 
-        client={detailClient} 
-        onDataChange={handleRefreshClients} 
+      <ITDetailModal
+        isOpen={isDetailModalOpen}
+        onClose={() => setIsDetailModalOpen(false)}
+        client={detailClient}
+        onDataChange={handleRefreshClients}
+      />
+
+      {/* Hidden File Input for per-row ITR PDF / Computation Upload */}
+      <input
+        ref={rowFileInputRef}
+        type="file"
+        onChange={handleRowFileSelected}
+        className="hidden"
+      />
+
+      {/* ITR Auto-Sync Modal (Gmail ITRs & Bulk ITR-V PDF / JSON) */}
+      <ITReturnSyncModal
+        isOpen={isReturnSyncOpen}
+        onClose={() => setIsReturnSyncOpen(false)}
+        selectedAY={selectedAY}
+        clients={clients}
+        existingFilingData={allData}
+        onSynced={() => {
+          handleRefreshClients();
+          invalidateInvoices();
+          queryClient.invalidateQueries();
+        }}
+      />
+
+      <ITPortalSyncModal
+        isOpen={isPortalSyncOpen}
+        onClose={() => setIsPortalSyncOpen(false)}
+        clients={clients}
+        defaultClientId={portalSyncClient?.id}
+        selectedAY={selectedAY}
+        mode={portalSyncMode}
+        onSynced={({ convertedAys, focusedAy }) => {
+          const nextAy = focusedAy || convertedAys?.[0];
+          if (nextAy && YEARS.includes(nextAy) && nextAy !== selectedAY) {
+            setSelectedAY(nextAy);
+            toast.success(`Return page switched to AY ${nextAy} & marked Filed!`);
+          }
+          handleRefreshClients();
+          invalidateInvoices();
+        }}
+      />
+
+      {/* Return Auto-Bill & Batch Invoice Modal */}
+      <ReturnBillingModal
+        isOpen={isBillingModalOpen}
+        onClose={() => setIsBillingModalOpen(false)}
+        scope="itr"
+        year={selectedAY}
+        subPeriod={`AY ${selectedAY}`}
+        rows={filteredClients.map(c => {
+          const st = getStatus(c.id);
+          return {
+            client: c,
+            isFiled: Boolean(st.filed),
+            itrForm: st.itrForm || c.itProfile?.itrFiled,
+          };
+        })}
+        rules={billingRules}
+        invoices={billingInvoices}
+        invoiceSettings={invoiceSettings}
+        onRulesSaved={setBillingRules}
+        onInvoicesCreated={() => {
+          invalidateInvoices();
+          handleRefreshClients();
+        }}
       />
     </div>
   );

@@ -9,6 +9,7 @@ import itemRoutes from './routes/items.routes.js';
 import miscRoutes from './routes/miscellaneous.routes.js';
 import litigationRoutes from './routes/litigation.routes.js';
 import gstRoutes from './routes/gst.routes.js';
+import itRoutes from './routes/it.routes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,6 +29,7 @@ app.use(express.urlencoded({ limit: '50mb', extended: true }));
 app.use('/api/auth', authRoutes);
 app.use('/api/items', itemRoutes);
 app.use('/api/gst', gstRoutes);
+app.use('/api/it', itRoutes);
 app.use('/api', miscRoutes);
 app.use('/api', litigationRoutes);
 

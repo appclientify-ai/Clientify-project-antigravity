@@ -33,7 +33,16 @@ export interface StatutoryDeadlineItem {
   origin: 'statutory';
 }
 
-const DEFAULT_YEARS = ['2024-2025', '2025-2026'];
+export function getStatutoryFinancialYears(referenceDate: Date = new Date()): string[] {
+  const year = referenceDate.getFullYear();
+  const currentFyStart = referenceDate.getMonth() >= 3 ? year : year - 1;
+  return [
+    `${currentFyStart - 1}-${currentFyStart}`,
+    `${currentFyStart}-${currentFyStart + 1}`,
+    `${currentFyStart + 1}-${currentFyStart + 2}`,
+  ];
+}
+
 const MONTHS = ['April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December', 'January', 'February', 'March'];
 const QUARTERS = ['Q1 (Apr-Jun)', 'Q2 (Jul-Sep)', 'Q3 (Oct-Dec)', 'Q4 (Jan-Mar)'];
 
@@ -49,9 +58,10 @@ export function getAllStatutoryDeadlines(includePast = false): StatutoryDeadline
   }
 
   const itemsMap: Map<string, StatutoryDeadlineItem> = new Map();
+  const activeYears = getStatutoryFinancialYears();
 
-  // Generate all standard statutory deadlines across current & next FY
-  DEFAULT_YEARS.forEach(yr => {
+  // Generate all standard statutory deadlines across previous, current & next FY dynamically
+  activeYears.forEach(yr => {
     // Monthly GST
     MONTHS.forEach(m => {
       ['monthly_r1', 'monthly_r3b'].forEach(mod => {

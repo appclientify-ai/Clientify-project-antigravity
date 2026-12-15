@@ -76,7 +76,7 @@ const GSTDetailModal: React.FC<GSTDetailModalProps> = ({ isOpen, onClose, client
     };
   };
 
-  const handleUpdateCertificate = async (certificateBase64: string, fileName: string) => {
+  const handleUpdateCertificate = async (certificateBase64: string, fileName: string, cloudMeta?: Partial<GSTProfile>) => {
     if (!currentClient) return;
     try {
       const updated: Client = {
@@ -84,7 +84,8 @@ const GSTDetailModal: React.FC<GSTDetailModalProps> = ({ isOpen, onClose, client
         gstProfile: {
           ...getBaseGstProfile(currentClient),
           gstCertificate: certificateBase64,
-          gstCertificateName: fileName
+          gstCertificateName: fileName,
+          ...(cloudMeta || {})
         }
       };
       await api.saveClient(updated);
@@ -640,12 +641,36 @@ const GSTDetailModal: React.FC<GSTDetailModalProps> = ({ isOpen, onClose, client
                     <div className="flex items-center gap-2">
                       <h4 className="text-sm font-black text-emerald-950 dark:text-emerald-200 uppercase tracking-tight">Form GST REG-06 Certificate</h4>
                       <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase bg-emerald-200/80 dark:bg-emerald-900 text-emerald-900 dark:text-emerald-200">
-                        {gstProf?.gstCertificate ? 'Certificate Attached' : 'Auto Generated A4'}
+                        {gstProf?.gstCertificate || gstProf?.gstCertificateDriveId ? 'Certificate Attached' : 'No PDF Attached'}
                       </span>
                     </div>
                     <p className="text-xs font-medium text-emerald-800 dark:text-emerald-400 mt-0.5">
-                      Government of India Registration Certificate with QR Code, Annexure A & B.
+                      Government of India Registration Certificate with Annexure A &amp; B.
                     </p>
+                    {(gstProf?.gstCertificateDriveUrl || gstProf?.gstCertificateGmailUrl) && (
+                      <div className="flex flex-wrap items-center gap-2 mt-2">
+                        {gstProf.gstCertificateDriveUrl && (
+                          <a
+                            href={gstProf.gstCertificateDriveUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="px-2 py-0.5 rounded bg-white/90 dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold hover:underline"
+                          >
+                            📂 Drive Link ↗
+                          </a>
+                        )}
+                        {gstProf.gstCertificateGmailUrl && (
+                          <a
+                            href={gstProf.gstCertificateGmailUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="px-2 py-0.5 rounded bg-white/90 dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold hover:underline"
+                          >
+                            ✉️ Gmail Copy ↗
+                          </a>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -654,10 +679,43 @@ const GSTDetailModal: React.FC<GSTDetailModalProps> = ({ isOpen, onClose, client
                     onClick={() => setIsCertModalOpen(true)}
                     className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black uppercase tracking-wider shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <span>📜 View & Print A4</span>
+                    <span>📜 View / Share PDF</span>
                   </button>
                 </div>
               </div>
+
+              {/* Filing History Timeline & Return Filing Range */}
+              {((gstProf?.filingHistory && gstProf.filingHistory.length > 0) || gstProf?.filingRangeSummary) && (
+                <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Scheme Transition &amp; Filing Timeline
+                    </h4>
+                    {gstProf?.filingRangeSummary && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                        {gstProf.filingRangeSummary}
+                      </span>
+                    )}
+                  </div>
+                  {gstProf?.filingHistory && gstProf.filingHistory.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {gstProf.filingHistory.map((h, i) => (
+                        <div
+                          key={h.id || i}
+                          className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-200"
+                        >
+                          <span className="font-bold text-indigo-600 dark:text-indigo-400">
+                            {h.regType} ({h.filingFreq})
+                          </span>
+                          <span className="text-slate-500 ml-2 font-mono text-[11px]">
+                            {h.startDate} → {h.endDate || 'Ongoing'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -688,7 +746,9 @@ const GSTDetailModal: React.FC<GSTDetailModalProps> = ({ isOpen, onClose, client
                         </div>
                         <div>
                           <p className="font-black text-slate-900 dark:text-slate-100 text-sm">{s.name || `Unnamed ${stakeholderTitle}`}</p>
-                          <p className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider">{stakeholderTitle} #{idx + 1}</p>
+                          <p className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider">
+                            {s.designation || `${stakeholderTitle} #${idx + 1}`}
+                          </p>
                         </div>
                       </div>
 
@@ -701,7 +761,11 @@ const GSTDetailModal: React.FC<GSTDetailModalProps> = ({ isOpen, onClose, client
                           <p className="text-[10px] font-black uppercase text-slate-400">PAN No</p>
                           <p className="font-mono font-bold text-slate-900 dark:text-slate-100">{s.pan || '---'}</p>
                         </div>
-                        <div className="col-span-2">
+                        <div>
+                          <p className="text-[10px] font-black uppercase text-slate-400">Date of Birth</p>
+                          <p className="font-mono font-bold text-slate-900 dark:text-slate-100">{s.dob ? formatDate(s.dob) : '---'}</p>
+                        </div>
+                        <div>
                           <p className="text-[10px] font-black uppercase text-slate-400">Email Address</p>
                           <p className="font-medium text-slate-800 dark:text-slate-200 truncate">{s.email || '---'}</p>
                         </div>

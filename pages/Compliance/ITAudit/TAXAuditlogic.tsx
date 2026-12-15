@@ -11,6 +11,18 @@ export interface AuditFinancialStatus {
   caName?: string;
   bsDate?: string;
   auditDate?: string;
+  auditFormType?: string;
+  auditAckNo?: string;
+  udin?: string;
+  bsFile?: string;
+  bsFileName?: string;
+  bsDriveId?: string;
+  bsDriveUrl?: string;
+  auditReportFile?: string;
+  auditReportFileName?: string;
+  auditReportDriveId?: string;
+  auditReportDriveUrl?: string;
+  syncedFrom?: string;
 }
 
 const STORAGE_KEY_DATA = 'clientify_audit_fin_data_v3';
@@ -156,6 +168,57 @@ export const useTaxAuditLogic = (
       .catch(console.error);
   }, [selectedYear]);
 
+  const updateAuditFileData = useCallback(
+    (
+      clientId: string,
+      type: 'bsFile' | 'auditReportFile',
+      base64: string | null,
+      extraPatch?: Partial<AuditFinancialStatus>
+    ) => {
+      const yearData = allData[selectedYear] || {};
+      const clientData: AuditFinancialStatus = {
+        ...(yearData[clientId] || { bsStatus: 'Pending', auditFiled: false }),
+      };
+
+      if (base64) {
+        clientData[type] = base64;
+        if (type === 'bsFile') {
+          clientData.bsStatus = 'Ready';
+          clientData.bsDate = clientData.bsDate || new Date().toISOString().split('T')[0];
+        } else {
+          clientData.auditFiled = true;
+          clientData.auditDate = clientData.auditDate || new Date().toISOString().split('T')[0];
+        }
+      } else {
+        delete clientData[type];
+        if (type === 'bsFile') {
+          delete clientData.bsFileName;
+          delete clientData.bsDriveId;
+          delete clientData.bsDriveUrl;
+        } else {
+          delete clientData.auditReportFileName;
+          delete clientData.auditReportDriveId;
+          delete clientData.auditReportDriveUrl;
+        }
+      }
+
+      if (extraPatch) {
+        Object.assign(clientData, extraPatch);
+      }
+
+      setAllData(prev => {
+        const yData = { ...(prev[selectedYear] || {}) };
+        yData[clientId] = clientData;
+        return { ...prev, [selectedYear]: yData };
+      });
+
+      api
+        .patchAppData(STORAGE_KEY_DATA, { [`data.${selectedYear}.${clientId}`]: clientData })
+        .catch(console.error);
+    },
+    [selectedYear, allData]
+  );
+
   const updateDueDate = (val: string) => {
     const next = { ...dueDates, [selectedYear]: val };
     setDueDates(next);
@@ -165,5 +228,5 @@ export const useTaxAuditLogic = (
 
   const getDueDate = () => dueDates[selectedYear] || '';
 
-  return { getStatus, toggleAuditStatus, setBSStatus, updateCaName, updateRemark, updateDueDate, getDueDate, watchlist, yearWatchlist, addToWatchlist, removeFromWatchlist, isDataLoaded };
+  return { getStatus, toggleAuditStatus, setBSStatus, updateCaName, updateRemark, updateAuditFileData, updateDueDate, getDueDate, watchlist, yearWatchlist, addToWatchlist, removeFromWatchlist, isDataLoaded };
 };

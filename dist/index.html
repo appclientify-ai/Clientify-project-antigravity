@@ -74,6 +74,7 @@
         --sar: env(safe-area-inset-right, 0px);
         --ui-font-size: 16px;
         --ui-font-size-num: 16;
+        --ui-font-scale: 1;
         --app-primary: #4f46e5;
         --app-primary-hover: #4338ca;
         --app-primary-light: #e0e7ff;
@@ -83,8 +84,8 @@
         --app-text: #0f172a;
         --app-card-bg: #ffffff;
         --app-font-size: var(--ui-font-size, 16px);
-        --table-font-size: max(14px, var(--ui-font-size, 16px));
-        --table-header-font-size: max(14px, var(--ui-font-size, 16px));
+        --table-font-size: calc(14px * var(--ui-font-scale, 1));
+        --table-header-font-size: calc(13.5px * var(--ui-font-scale, 1));
       }
       .safe-area-pt { padding-top: max(env(safe-area-inset-top, 0px), 0px); }
       .safe-area-pb { padding-bottom: max(env(safe-area-inset-bottom, 0px), 0.75rem); }
@@ -111,9 +112,9 @@
         background: rgba(100, 116, 139, 0.6);
       }
 
-      html { 
-        font-size: var(--ui-font-size, 16px) !important; 
-        scroll-behavior: smooth; 
+      html {
+        font-size: 16px !important;
+        scroll-behavior: smooth;
         -webkit-overflow-scrolling: touch;
       }
       body, #root {
@@ -123,33 +124,75 @@
         -webkit-tap-highlight-color: transparent;
         transition: background-color 0.2s ease, color 0.2s ease;
       }
-      .text-xs { font-size: max(12px, calc(0.75rem * (var(--ui-font-size-num, 16) / 16))) !important; }
-      .text-sm { font-size: max(13.5px, calc(0.875rem * (var(--ui-font-size-num, 16) / 16))) !important; }
-      .text-base { font-size: max(14.5px, calc(1rem * (var(--ui-font-size-num, 16) / 16))) !important; }
-      .text-lg { font-size: max(16px, calc(1.125rem * (var(--ui-font-size-num, 16) / 16))) !important; }
-      .text-xl { font-size: max(18px, calc(1.25rem * (var(--ui-font-size-num, 16) / 16))) !important; }
+      /* Proportional Typography Scaling with Laptop 1.5ft Readability Floors (no double rem multiplication) */
+      .text-xs { font-size: max(12px, calc(13px * var(--ui-font-scale, 1))) !important; line-height: 1.45 !important; }
+      .text-sm { font-size: max(13px, calc(14.5px * var(--ui-font-scale, 1))) !important; line-height: 1.45 !important; }
+      .text-base { font-size: max(14px, calc(16px * var(--ui-font-scale, 1))) !important; line-height: 1.5 !important; }
+      .text-lg { font-size: max(15.5px, calc(18px * var(--ui-font-scale, 1))) !important; line-height: 1.35 !important; }
+      .text-xl { font-size: max(17px, calc(20px * var(--ui-font-scale, 1))) !important; line-height: 1.3 !important; }
+      .text-2xl { font-size: max(19px, calc(24px * var(--ui-font-scale, 1))) !important; line-height: 1.25 !important; }
 
-      .text-\[8px\] { font-size: max(11px, calc(0.5rem * (var(--ui-font-size-num, 16) / 16))) !important; }
-      .text-\[9px\] { font-size: max(11.5px, calc(0.5625rem * (var(--ui-font-size-num, 16) / 16))) !important; }
-      .text-\[10px\] { font-size: max(12px, calc(0.625rem * (var(--ui-font-size-num, 16) / 16))) !important; }
-      .text-\[11px\] { font-size: max(12.5px, calc(0.6875rem * (var(--ui-font-size-num, 16) / 16))) !important; }
-      .text-\[12px\] { font-size: max(13px, calc(0.75rem * (var(--ui-font-size-num, 16) / 16))) !important; }
-      .text-\[13px\] { font-size: max(13.5px, calc(0.8125rem * (var(--ui-font-size-num, 16) / 16))) !important; }
-      .text-\[14px\] { font-size: max(14px, calc(0.875rem * (var(--ui-font-size-num, 16) / 16))) !important; }
-      .text-\[15px\] { font-size: max(15px, calc(0.9375rem * (var(--ui-font-size-num, 16) / 16))) !important; }
+      .text-\[8px\] { font-size: max(11px, calc(11px * var(--ui-font-scale, 1))) !important; line-height: 1.35 !important; }
+      .text-\[9px\] { font-size: max(11px, calc(11.5px * var(--ui-font-scale, 1))) !important; line-height: 1.35 !important; }
+      .text-\[10px\] { font-size: max(11.5px, calc(12px * var(--ui-font-scale, 1))) !important; line-height: 1.4 !important; }
+      .text-\[11px\] { font-size: max(12px, calc(12.5px * var(--ui-font-scale, 1))) !important; line-height: 1.4 !important; }
+      .text-\[12px\] { font-size: max(12px, calc(13px * var(--ui-font-scale, 1))) !important; line-height: 1.45 !important; }
+      .text-\[13px\] { font-size: max(12.5px, calc(13.5px * var(--ui-font-scale, 1))) !important; line-height: 1.45 !important; }
+      .text-\[14px\] { font-size: max(13px, calc(14px * var(--ui-font-scale, 1))) !important; line-height: 1.45 !important; }
+      .text-\[15px\] { font-size: max(13.5px, calc(15px * var(--ui-font-scale, 1))) !important; line-height: 1.45 !important; }
 
-      /* Inside Table Font Size & Header Standards (min 14px and scales with Quick App Customizer) */
-      table th, .gst-portfolio-table th, .food-licenses-table th, .msme-registration-table th, .gst-registration-table th, .misc-work-table th, .invoices-table th {
-        font-size: max(14px, var(--app-font-size, 14px)) !important;
+      /* Global Table Scaling & Anti-Collapse / Anti-Overlap Protection */
+      main table:not(.a4-print-table) {
+        table-layout: auto !important;
       }
-      table td, .gst-portfolio-table td, .food-licenses-table td, .msme-registration-table td, .gst-registration-table td, .misc-work-table td, .invoices-table td {
-        font-size: max(14px, var(--app-font-size, 14px)) !important;
+      main table th, .gst-portfolio-table th, .food-licenses-table th, .msme-registration-table th, .gst-registration-table th, .misc-work-table th, .invoices-table th {
+        font-size: max(12px, calc(13.5px * var(--ui-font-scale, 1))) !important;
       }
-      table td p, table td span, table td input, table td select, table td button {
-        font-size: max(14px, var(--app-font-size, 14px)) !important;
+      main table td, .gst-portfolio-table td, .food-licenses-table td, .msme-registration-table td, .gst-registration-table td, .misc-work-table td, .invoices-table td {
+        font-size: max(12px, calc(14px * var(--ui-font-scale, 1))) !important;
       }
-      table td p.sub-text, table td span.sub-text, table td .sub-text {
-        font-size: max(12.5px, calc(max(14px, var(--app-font-size, 14px)) - 1.5px)) !important;
+      main table td p, main table td span, main table td input, main table td select, main table td button {
+        font-size: inherit !important;
+      }
+      main table td button {
+        white-space: nowrap !important;
+      }
+      main table th.sticky.right-0 {
+        width: auto !important;
+        min-width: max-content !important;
+        white-space: nowrap !important;
+        z-index: 42 !important;
+        background-color: #f8fafc !important;
+      }
+      main table td.sticky.right-0 {
+        width: auto !important;
+        min-width: max-content !important;
+        white-space: nowrap !important;
+        z-index: 22 !important;
+        background-color: #ffffff !important;
+      }
+      html.dark main table th.sticky.right-0,
+      html.theme-mode-dark main table th.sticky.right-0 {
+        background-color: #1e293b !important;
+      }
+      html.dark main table td.sticky.right-0,
+      html.theme-mode-dark main table td.sticky.right-0 {
+        background-color: #111827 !important;
+      }
+      /* Prevent laptop toolbars from hiding/clipping action buttons when viewport narrows or font scales up */
+      @media (max-width: 1520px) {
+        main .z-50.flex-nowrap,
+        main .z-30.flex-nowrap {
+          flex-wrap: wrap !important;
+          row-gap: 0.5rem !important;
+        }
+        main .z-50 .flex-nowrap,
+        main .z-30 .flex-nowrap {
+          flex-wrap: wrap !important;
+        }
+      }
+      main table td p.sub-text, main table td span.sub-text, main table td .sub-text {
+        font-size: max(11.5px, calc(12.5px * var(--ui-font-scale, 1))) !important;
       }
 
       /* A4 Printable Sheet Exclusions - Preserve Compact Typography for Invoices & Receipts */
@@ -176,8 +219,12 @@
       /* Outside table minimum font size protection for Sidebar, Header, Search, Badges & Controls */
       aside h5, aside button, aside span,
       header h2, header p, header button, header span,
-      .search-container, input[type="text"], input[type="search"] {
-        font-size: max(12px, var(--app-font-size, 12px));
+      .search-container, input[type="text"], input[type="search"], select, textarea {
+        font-size: max(12.5px, calc(13.5px * var(--ui-font-scale, 1)));
+      }
+      /* Ensure controls inside flex headers grow nicely with larger fonts instead of clipping vertically */
+      button, input, select {
+        min-height: 2rem;
       }
 
 
@@ -419,7 +466,7 @@
       .invoices-table {
         width: 100% !important;
         border-collapse: collapse !important;
-        font-size: max(14px, var(--app-font-size, 14px)) !important;
+        font-size: max(12.5px, calc(14px * var(--ui-font-scale, 1))) !important;
       }
       .gst-portfolio-table th,
       .it-portfolio-table th,
@@ -435,12 +482,12 @@
       .msme-registration-table th,
       .misc-work-table th,
       .invoices-table th {
-        font-size: max(14px, var(--app-font-size, 14px)) !important;
+        font-size: max(12px, calc(13.5px * var(--ui-font-scale, 1))) !important;
         font-weight: 700 !important;
         padding-top: 8px !important;
         padding-bottom: 8px !important;
-        padding-left: 6px !important;
-        padding-right: 6px !important;
+        padding-left: 8px !important;
+        padding-right: 8px !important;
         line-height: 1.4 !important;
       }
       .gst-portfolio-table td,
@@ -456,12 +503,12 @@
       .msme-registration-table td,
       .misc-work-table td,
       .invoices-table td {
-        font-size: max(14px, var(--app-font-size, 14px)) !important;
+        font-size: max(12px, calc(14px * var(--ui-font-scale, 1))) !important;
         padding-top: 8px !important;
         padding-bottom: 8px !important;
-        padding-left: 6px !important;
-        padding-right: 6px !important;
-        line-height: 1.4 !important;
+        padding-left: 8px !important;
+        padding-right: 8px !important;
+        line-height: 1.45 !important;
       }
       /* Food License rows with increased height for spacious detail visibility */
       .food-licenses-table td {
@@ -546,17 +593,17 @@
       .invoices-table td button {
         font-size: inherit !important;
       }
-      /* Specifically, the Trade subtitle under IT Portfolio name should be slightly smaller for elegant hierarchy */
+      /* Specifically, the Trade subtitle under IT Portfolio name should stay legible at ~12.5px * scale */
       .it-portfolio-table td p.trade-subtitle,
       .itr-returns-table td p.trade-subtitle,
       .tax-audit-table td p.trade-subtitle {
-        font-size: 12px !important;
+        font-size: max(11.5px, calc(12.5px * var(--ui-font-scale, 1))) !important;
         color: #4f46e5 !important; /* Elegant indigo-600 with good contrast */
         font-weight: 500 !important;
       }
       /* Monthly & Quarterly returns legal name subtitle style and Father Name subtitle */
       .itr-returns-table td p.father-subtitle {
-        font-size: 12px !important;
+        font-size: max(11.5px, calc(12.5px * var(--ui-font-scale, 1))) !important;
         color: #64748b !important; /* text-slate-500 */
         font-weight: 500 !important;
       }
@@ -572,12 +619,13 @@
       .msme-registration-table td p.sub-text,
       .misc-work-table td p.sub-text,
       .invoices-table td p.sub-text {
-        font-size: calc(var(--app-font-size, 13px) - 1.5px) !important;
+        font-size: max(11.5px, calc(12.5px * var(--ui-font-scale, 1))) !important;
         color: #64748b !important; /* text-slate-500 */
         font-weight: 500 !important;
       }
     </style>
-    <script type="module" crossorigin src="/assets/main-Dla_xLPh.js"></script>
+    <script type="module" crossorigin src="/assets/main-BCVeWMrv.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/vendor-query-CK1mgRXS.js">
   </head>
   <body class="app-font-sans">
     <div id="root"></div>

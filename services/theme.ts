@@ -71,17 +71,25 @@ export function applyUiSettings(settings: Partial<UISettings>): UISettings {
   }
 
   if (typeof document !== 'undefined') {
-    // 1. Apply font size
-    const fontSize = finalSettings.fontSize || 16;
-    const tableFontSize = Math.max(14, fontSize);
+    // 1. Apply font size without double-scaling rem spacing/widths
+    const rawSize = Number(finalSettings.fontSize) || 16;
+    const fontSize = Math.min(24, Math.max(12, rawSize));
+    const fontScale = Number((fontSize / 16).toFixed(3));
+    const tableFontSize = Math.max(12, Math.round(fontSize * 0.92));
     document.documentElement.style.setProperty('--ui-font-size', `${fontSize}px`);
     document.documentElement.style.setProperty('--app-font-size', `${fontSize}px`);
     document.documentElement.style.setProperty('--table-font-size', `${tableFontSize}px`);
     document.documentElement.style.setProperty('--table-header-font-size', `${tableFontSize}px`);
     document.documentElement.style.setProperty('--ui-font-size-num', `${fontSize}`);
-    document.documentElement.style.setProperty('--ui-font-scale', `${fontSize / 16}`);
-    document.documentElement.style.fontSize = `${fontSize}px`;
+    document.documentElement.style.setProperty('--ui-font-scale', `${fontScale}`);
+    // Keep root rem at 16px so Tailwind padding/heights/toolbars stay proportionate while typography scales via --ui-font-scale
+    document.documentElement.style.fontSize = '16px';
     document.body.style.fontSize = `${fontSize}px`;
+    if (finalSettings.compactMode) {
+      document.documentElement.classList.add('compact-mode');
+    } else {
+      document.documentElement.classList.remove('compact-mode');
+    }
 
     // 2. Apply font style
     FONT_STYLES.forEach(s => {

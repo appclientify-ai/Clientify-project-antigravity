@@ -55,6 +55,7 @@ const CourtPending = lazy(() => import('../LitigationSuite/HighCourt/CourtPendin
 const CourtFiled = lazy(() => import('../LitigationSuite/HighCourt/CourtFiled.tsx'));
 const CourtDrop = lazy(() => import('../LitigationSuite/HighCourt/CourtDrop.tsx'));
 const CourtDemand = lazy(() => import('../LitigationSuite/HighCourt/CourtDemand.tsx'));
+const NoticeMailInbox = lazy(() => import('../LitigationSuite/NoticeMailInbox.tsx'));
 const GSTRegistration = lazy(() => import('../Miscellaneous/GSTRegistration.tsx'));
 const FoodLicenses = lazy(() => import('../Miscellaneous/FoodLicenses.tsx'));
 const MSMERegistration = lazy(() => import('../Miscellaneous/MSMERegistration.tsx'));
@@ -1129,6 +1130,7 @@ const Dashboard: React.FC = () => {
       case 'lit-hc-filed': return <CourtFiled />;
       case 'lit-hc-drop': return <CourtDrop />;
       case 'lit-hc-demand': return <CourtDemand />;
+      case 'lit-notice-mail': return <NoticeMailInbox onViewChange={handleViewChange} />;
       case 'misc-gst-reg': return <GSTRegistration />;
       case 'misc-food-lic': return <FoodLicenses />;
       case 'misc-msme': return <MSMERegistration />;
@@ -1179,6 +1181,7 @@ const Dashboard: React.FC = () => {
       'lit-hc-filed': { label: 'Filed High Court', desc: 'HC Matters Awaiting Adjudication' },
       'lit-hc-drop': { label: 'Relief High Court', desc: 'Favorable HC Judgments Archived' },
       'lit-hc-demand': { label: 'Sustained High Court', desc: 'Confirmed High Court Tax Liabilities' },
+      'lit-notice-mail': { label: 'Notice & Mail Inbox', desc: 'Gmail GST Notice, Order & Return Auto-Sync' },
       'misc-gst-reg': { label: 'GST Registration', desc: 'New Enrollment and Amendment Tracking' },
       'misc-food-lic': { label: 'Food License', desc: 'FSSAI Registration and Renewal Hub' },
       'misc-msme': { label: 'MSME Registration', desc: 'Udyam Registration and Certificate Tracking' },

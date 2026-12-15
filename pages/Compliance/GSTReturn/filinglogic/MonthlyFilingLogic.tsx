@@ -2,18 +2,68 @@ import { useState, useCallback, useEffect } from 'react';
 import { Client, GstRegType, GstFilingFreq } from '../../../../types';
 import { socketService } from '../../../../services/socket.ts';
 
+export type ReturnChallanStatus = 'Pending' | 'Challan' | 'Challan Paid' | 'Filed';
+
 export interface FilingStatus {
   remark?: string;
   r1: boolean;
-  r3b: boolean | 'Pending' | 'Challan' | 'Filed';
-  cmp08?: boolean | 'Pending' | 'Challan' | 'Filed';
+  r3b: boolean | ReturnChallanStatus;
+  cmp08?: boolean | ReturnChallanStatus;
 }
 
-export const getStatusLabel = (val: boolean | string | undefined): 'Filed' | 'Challan' | 'Pending' => {
+export const getStatusLabel = (val: boolean | string | undefined): ReturnChallanStatus => {
   if (val === true || val === 'Filed') return 'Filed';
+  if (val === 'Challan Paid') return 'Challan Paid';
   if (val === 'Challan') return 'Challan';
   return 'Pending';
 };
+
+export const nextReturnChallanStatus = (current: ReturnChallanStatus): ReturnChallanStatus => {
+  if (current === 'Pending') return 'Challan';
+  if (current === 'Challan') return 'Challan Paid';
+  if (current === 'Challan Paid') return 'Filed';
+  return 'Pending';
+};
+
+export const RETURN_CHALLAN_STATUS_META: Record<ReturnChallanStatus, {
+  label: string;
+  shortLabel: string;
+  pillClass: string;
+  dotClass: string;
+}> = {
+  Pending: {
+    label: 'Pending',
+    shortLabel: 'Pend',
+    pillClass: 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/80 hover:bg-amber-100/80',
+    dotClass: 'bg-amber-500',
+  },
+  Challan: {
+    label: 'Pending Challan',
+    shortLabel: 'P.Chal',
+    pillClass: 'bg-purple-50 text-purple-700 border-purple-200/80 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800/80 hover:bg-purple-100/80',
+    dotClass: 'bg-purple-500',
+  },
+  'Challan Paid': {
+    label: 'Challan Paid',
+    shortLabel: 'Paid',
+    pillClass: 'bg-cyan-50 text-cyan-700 border-cyan-200/80 dark:bg-cyan-950/40 dark:text-cyan-300 dark:border-cyan-800/80 hover:bg-cyan-100/80',
+    dotClass: 'bg-cyan-500',
+  },
+  Filed: {
+    label: 'Filed',
+    shortLabel: 'Filed',
+    pillClass: 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/80 hover:bg-emerald-100/80',
+    dotClass: 'bg-emerald-500',
+  },
+};
+
+export const RETURN_CHALLAN_FILTER_OPTIONS: Array<{ value: 'All' | ReturnChallanStatus; label: string }> = [
+  { value: 'All', label: 'All' },
+  { value: 'Filed', label: 'Filed' },
+  { value: 'Challan Paid', label: 'Challan Paid' },
+  { value: 'Challan', label: 'Pending Challan' },
+  { value: 'Pending', label: 'Pending' },
+];
 
 const STORAGE_KEY_DEFAULT = 'clientify_monthly_filing_v3';
 const STORAGE_KEY_DATES_DEFAULT = 'clientify_monthly_due_dates_v1';
@@ -414,9 +464,7 @@ export const useMonthlyFilingLogic = (
     let newVal: boolean | string;
     if (type === 'r3b' || type === 'cmp08') {
       const currentLabel = getStatusLabel((clientData as any)[type]);
-      if (currentLabel === 'Pending') newVal = 'Challan';
-      else if (currentLabel === 'Challan') newVal = 'Filed';
-      else newVal = 'Pending';
+      newVal = nextReturnChallanStatus(currentLabel);
     } else {
       newVal = !(clientData as any)[type];
     }

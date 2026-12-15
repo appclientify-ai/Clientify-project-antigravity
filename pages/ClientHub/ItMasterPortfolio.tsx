@@ -8,6 +8,7 @@ import ITClientFormModal from '../Clientform/ITClientFormModal.tsx';
 import CredentialShareModal from '../../components/CredentialShareModal.tsx';
 import ITPortalLoginModal from '../../components/ITPortalLoginModal.tsx';
 import ITDetailModal from '../../components/ITDetailModal.tsx';
+import ITPortalSyncModal from '../../components/ITPortalSyncModal.tsx';
 import Loader from '../../components/Loader.tsx';
 import { toast } from 'sonner';
 
@@ -34,6 +35,9 @@ const ItMasterPortfolio: React.FC<ItMasterPortfolioProps> = ({
   const [shareModalClient, setShareModalClient] = useState<Client | null>(null);
   const [selectedNote, setSelectedNote] = useState('');
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
+  const [isPortalSyncOpen, setIsPortalSyncOpen] = useState(false);
+  const [portalSyncMode, setPortalSyncMode] = useState<'profile' | 'itr' | 'all'>('profile');
+  const [portalSyncClient, setPortalSyncClient] = useState<Client | null>(null);
 
   // Multi-Select & Bulk State
   const [selectedClientIds, setSelectedClientIds] = useState<Set<string>>(new Set());
@@ -437,6 +441,17 @@ const ItMasterPortfolio: React.FC<ItMasterPortfolioProps> = ({
                   </div>
 
                   <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPortalSyncClient(client);
+                        setIsPortalSyncOpen(true);
+                      }}
+                      className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 shrink-0"
+                      title="Step-by-Step Fetch Profile & Filed ITR from IT Portal"
+                    >
+                      <i className="fas fa-sync-alt text-xs" />
+                    </button>
                     <button 
                       type="button"
                       onClick={() => handleViewProfile(client)}
@@ -567,7 +582,7 @@ const ItMasterPortfolio: React.FC<ItMasterPortfolioProps> = ({
                   </div>
                 </th>
 
-                <th className="px-3 py-3 text-right whitespace-nowrap min-w-[120px] sticky right-0 bg-slate-50 dark:bg-slate-800 z-40 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">Actions</th>
+                <th className="px-3 py-3 text-right whitespace-nowrap w-auto min-w-max sticky right-0 bg-slate-50 dark:bg-slate-800 z-40 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 text-xs font-sans">
@@ -660,9 +675,20 @@ const ItMasterPortfolio: React.FC<ItMasterPortfolioProps> = ({
                         </span>
                       </td>
 
-                      {/* Actions - Clean split action with ghost View + 3-dot MoreHorizontal button */}
-                      <td className="px-3 py-2 text-right overflow-visible whitespace-nowrap min-w-[120px] sticky right-0 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-850 z-10 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.04)]">
+                      {/* Actions - Clean split action with Fetch + ghost View + 3-dot MoreHorizontal button */}
+                      <td className="px-3 py-2 text-right overflow-visible whitespace-nowrap w-auto min-w-max sticky right-0 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-850 z-10 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.04)]">
                         <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPortalSyncClient(client);
+                              setIsPortalSyncOpen(true);
+                            }}
+                            className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 shrink-0"
+                            title="Step-by-Step Fetch Profile & Filed ITR from IT Portal"
+                          >
+                            <i className="fas fa-sync-alt text-[11px]" />
+                          </button>
                           <button 
                             type="button"
                             onClick={() => handleViewProfile(client)}
@@ -891,6 +917,44 @@ const ItMasterPortfolio: React.FC<ItMasterPortfolioProps> = ({
                 </div>
               </button>
 
+              <button
+                type="button"
+                onClick={() => {
+                  setPortalSyncClient(selectedClient);
+                  setPortalSyncMode('profile');
+                  setIsPortalSyncOpen(true);
+                  setActiveActionsId(null);
+                }}
+                className="w-full flex items-center gap-3 px-3 py-2 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-xl transition-colors text-left group cursor-pointer"
+              >
+                <div className="h-7 w-7 rounded-lg bg-sky-50 dark:bg-sky-950/60 flex items-center justify-center text-sky-600 dark:text-sky-400 text-xs shrink-0">
+                  <i className="fas fa-user-check" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <span className="text-xs font-semibold text-sky-700 dark:text-sky-300 block truncate">Fetch IT Profile Details Only</span>
+                  <span className="text-[10px] text-slate-400 block truncate">Name, Father, DOB, Mobile, Email &amp; Bank</span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPortalSyncClient(selectedClient);
+                  setPortalSyncMode('itr');
+                  setIsPortalSyncOpen(true);
+                  setActiveActionsId(null);
+                }}
+                className="w-full flex items-center gap-3 px-3 py-2 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-xl transition-colors text-left group cursor-pointer"
+              >
+                <div className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 text-xs shrink-0">
+                  <i className="fas fa-sync-alt" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 block truncate">Fetch Filed ITRs (Auto-Mark Filed)</span>
+                  <span className="text-[10px] text-slate-400 block truncate">Sync View Filed Returns &amp; ITR-V PDF</span>
+                </div>
+              </button>
+
               <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
 
               {/* Share Login Credentials */}
@@ -1008,6 +1072,15 @@ const ItMasterPortfolio: React.FC<ItMasterPortfolioProps> = ({
         client={selectedClient}
         onEdit={handleEdit}
         onDataChange={handleDataChange}
+      />
+
+      <ITPortalSyncModal
+        isOpen={isPortalSyncOpen}
+        onClose={() => setIsPortalSyncOpen(false)}
+        clients={clients}
+        defaultClientId={portalSyncClient?.id}
+        mode={portalSyncMode}
+        onSynced={() => handleDataChange()}
       />
 
       {shareModalClient && (

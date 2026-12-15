@@ -305,8 +305,8 @@ export const CredentialShareModal: React.FC<CredentialShareModalProps> = ({
                   </div>
                   <div className="mt-2 pt-1 border-t border-slate-200/50 dark:border-slate-700/50 flex items-center justify-between text-[10px]">
                     <span className="text-slate-500 dark:text-slate-400 font-mono">Pass:</span>
-                    <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
-                      {gst?.password ? '••••••••' : 'None'}
+                    <span className="font-mono font-bold text-slate-700 dark:text-slate-200 select-all">
+                      {gst?.password || 'None'}
                     </span>
                   </div>
                 </label>
@@ -338,8 +338,8 @@ export const CredentialShareModal: React.FC<CredentialShareModalProps> = ({
                   </div>
                   <div className="mt-2 pt-1 border-t border-slate-200/50 dark:border-slate-700/50 flex items-center justify-between text-[10px]">
                     <span className="text-slate-500 dark:text-slate-400 font-mono">Pass:</span>
-                    <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
-                      {gst?.ewayBillPass ? '••••••••' : 'None'}
+                    <span className="font-mono font-bold text-slate-700 dark:text-slate-200 select-all">
+                      {gst?.ewayBillPass || 'None'}
                     </span>
                   </div>
                 </label>
@@ -371,8 +371,8 @@ export const CredentialShareModal: React.FC<CredentialShareModalProps> = ({
                   </div>
                   <div className="mt-2 pt-1 border-t border-slate-200/50 dark:border-slate-700/50 flex items-center justify-between text-[10px]">
                     <span className="text-slate-500 dark:text-slate-400 font-mono">Pass:</span>
-                    <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
-                      {gst?.gstatPass ? '••••••••' : 'None'}
+                    <span className="font-mono font-bold text-slate-700 dark:text-slate-200 select-all">
+                      {gst?.gstatPass || 'None'}
                     </span>
                   </div>
                 </label>

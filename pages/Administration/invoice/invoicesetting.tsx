@@ -4,6 +4,14 @@ import { InvoiceSettings } from '../../../types';
 import { api } from '../../../services/api.ts';
 import Loader from '../../../components/Loader';
 import { toast } from 'sonner';
+import {
+  getDefaultReturnBillingRules,
+  loadReturnBillingRules,
+  ReturnBillingRules,
+  ReturnBillingScope,
+  saveReturnBillingRules,
+  SCOPE_META,
+} from '../../../services/returnBillingService';
 
 
 const InvoiceSetting: React.FC<{ onBack: () => void }> = ({ onBack }) => {
@@ -14,17 +22,26 @@ const InvoiceSetting: React.FC<{ onBack: () => void }> = ({ onBack }) => {
   const queryClient = useQueryClient();
   const { data: initialSettings, isLoading } = useQuery({ queryKey: ['invoice_settings'], queryFn: () => api.getInvoiceSettings(), staleTime: 0 });
   const [settings, setSettings] = useState<InvoiceSettings>({} as any);
+  const [billingRules, setBillingRules] = useState<ReturnBillingRules>(getDefaultReturnBillingRules);
 
   useEffect(() => {
     if (initialSettings) setSettings(initialSettings);
   }, [initialSettings]);
 
+  useEffect(() => {
+    loadReturnBillingRules().then(setBillingRules).catch(() => {});
+  }, []);
+
 
   const handleSave = async () => {
     setIsSaving(true);
     try {
-      await api.saveInvoiceSettings(settings);
+      await Promise.all([
+        api.saveInvoiceSettings(settings),
+        saveReturnBillingRules(billingRules),
+      ]);
       queryClient.invalidateQueries({ queryKey: ['invoice_settings'] });
+      toast.success('Invoice & Return Auto-Billing settings saved!');
       onBack();
     } catch (err) {
       toast.error("Settings update failed.");
@@ -399,6 +416,91 @@ const InvoiceSetting: React.FC<{ onBack: () => void }> = ({ onBack }) => {
                 onChange={e => setSettings({...settings, terms: e.target.value})} 
               />
             </div>
+          </div>
+        </section>
+
+        {/* Section 3: Return Filing Auto-Billing Defaults */}
+        <section>
+          <div className="flex items-center justify-between mb-4">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-2">
+              <span className="h-2 w-2 rounded-full bg-emerald-500"></span>
+              Return Filing Auto-Billing Defaults (ITR &amp; GST)
+            </h4>
+            <div className="h-px flex-1 bg-slate-200/80 dark:bg-slate-800 ml-4" />
+          </div>
+
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-3">
+            When enabled for a return module, marking a return as Filed automatically creates an invoice once per period (protecting yearly retainer clients and preventing duplicate bills).
+          </p>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {(['itr', 'tax_audit', 'gst_monthly', 'gst_quarterly', 'gst_composition', 'gst_gstr4', 'gst_gstr9'] as ReturnBillingScope[]).map(sc => {
+              const rule = billingRules.scopes[sc];
+              const meta = SCOPE_META[sc];
+              return (
+                <div
+                  key={sc}
+                  className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 flex flex-col gap-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-900 dark:text-white">{meta.title}</span>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-bold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={rule.enabled}
+                        onChange={e =>
+                          setBillingRules(prev => ({
+                            ...prev,
+                            scopes: { ...prev.scopes, [sc]: { ...rule, enabled: e.target.checked } },
+                          }))
+                        }
+                        className="rounded border-slate-300 text-indigo-600"
+                      />
+                      <span className={rule.enabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}>
+                        {rule.enabled ? 'Auto ON' : 'Manual'}
+                      </span>
+                    </label>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1">
+                      <label className="text-[9.5px] font-bold uppercase text-slate-400 block mb-0.5">Default Fee (₹)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={rule.defaultFee}
+                        onChange={e =>
+                          setBillingRules(prev => ({
+                            ...prev,
+                            scopes: { ...prev.scopes, [sc]: { ...rule, defaultFee: Number(e.target.value) || 0 } },
+                          }))
+                        }
+                        className="w-full h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold"
+                      />
+                    </div>
+                    <div className="w-32">
+                      <label className="text-[9.5px] font-bold uppercase text-slate-400 block mb-0.5">Status</label>
+                      <select
+                        value={rule.invoiceStatus}
+                        onChange={e =>
+                          setBillingRules(prev => ({
+                            ...prev,
+                            scopes: {
+                              ...prev.scopes,
+                              [sc]: { ...rule, invoiceStatus: e.target.value as 'Sent' | 'Draft' },
+                            },
+                          }))
+                        }
+                        className="w-full h-8 px-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+                      >
+                        <option value="Sent">Sent</option>
+                        <option value="Draft">Draft</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </section>
       </div>

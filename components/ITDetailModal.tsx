@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { api } from '../services/api';
 import { useQueryClient } from '@tanstack/react-query';
 import CredentialShareModal from './CredentialShareModal';
+import ITPortalSyncModal from './ITPortalSyncModal';
 
 interface ITDetailModalProps {
   isOpen: boolean;
@@ -19,6 +20,7 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
   const [activeTab, setActiveTab] = useState<'overview' | 'personal_employment' | 'bank_notes'>('overview');
   const [showPassword, setShowPassword] = useState(true);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [isPortalSyncOpen, setIsPortalSyncOpen] = useState(false);
 
   const [localClient, setLocalClient] = useState<Client | null>(client);
   const [isEditingPassword, setIsEditingPassword] = useState(false);
@@ -35,13 +37,13 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isShareModalOpen) {
+      if (e.key === 'Escape' && !isShareModalOpen && !isPortalSyncOpen) {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, isShareModalOpen, onClose]);
+  }, [isOpen, isShareModalOpen, isPortalSyncOpen, onClose]);
 
   if (!isOpen || !localClient) return null;
 
@@ -98,19 +100,19 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
   };
 
   const modalContent = (
-    <div 
+    <div
       className="fixed inset-0 z-[999999] flex items-center justify-center bg-slate-950/80 backdrop-blur-md p-3 sm:p-5 animate-in fade-in duration-200"
       onClick={onClose}
     >
-      <div 
+      <div
         onClick={e => e.stopPropagation()}
         className="w-full max-w-4xl max-h-[90vh] bg-white dark:bg-slate-900 rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden border border-slate-200 dark:border-slate-800"
       >
-        
+
         {/* Header Hero Section */}
         <div className="p-4 sm:p-6 bg-slate-900 text-white flex flex-col gap-3 shrink-0 relative overflow-hidden">
           <div className="absolute top-0 right-0 w-80 h-80 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
-          
+
           <div className="flex items-start justify-between relative z-10 gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <div className="h-11 w-11 sm:h-12 sm:w-12 rounded-2xl bg-indigo-600 flex items-center justify-center text-white shadow-lg shadow-indigo-600/30 shrink-0 font-bold text-lg">
@@ -119,9 +121,8 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <h2 className="text-base sm:text-xl font-bold tracking-tight text-white truncate">{client.legalName || client.tradeName}</h2>
-                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                    client.status === 'Active' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                  }`}>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${client.status === 'Active' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                    }`}>
                     {client.status}
                   </span>
                 </div>
@@ -131,9 +132,9 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
               </div>
             </div>
 
-            <button 
+            <button
               type="button"
-              onClick={onClose} 
+              onClick={onClose}
               className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white flex items-center justify-center transition-all shrink-0 cursor-pointer active:scale-95 shadow-2xs"
               title="Close (Esc)"
             >
@@ -175,13 +176,20 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setIsShareModalOpen(true)}
                 className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 hover:text-white font-semibold text-xs flex items-center gap-1.5 border border-slate-700 transition-all cursor-pointer shadow-xs"
               >
                 <span>📤 Share Credentials</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsPortalSyncOpen(true)}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center gap-1.5 shadow-md transition-all cursor-pointer"
+              >
+                <span>⚡ Step-by-Step Fetch</span>
               </button>
               <button
                 type="button"
@@ -205,11 +213,10 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id as any)}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                activeTab === tab.id
-                  ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-xs border border-slate-200/80 dark:border-slate-700'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${activeTab === tab.id
+                ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-xs border border-slate-200/80 dark:border-slate-700'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
             >
               <span>{tab.icon}</span>
               <span>{tab.label}</span>
@@ -223,7 +230,7 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
           {/* TAB 1: OVERVIEW & CREDENTIALS */}
           {activeTab === 'overview' && (
             <div className="space-y-4 sm:space-y-5 animate-in fade-in duration-200">
-              
+
               {/* Credentials Highlight Card */}
               <div className="bg-slate-50 dark:bg-slate-850 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center justify-between">
@@ -232,7 +239,7 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
                 </h3>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  
+
                   {/* PAN / User ID */}
                   <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
                     <p className="text-[10px] font-bold uppercase text-slate-400 tracking-wider">PAN / Portal Username</p>
@@ -375,7 +382,7 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
           {/* TAB 2: PERSONAL & PROFESSIONAL */}
           {activeTab === 'personal_employment' && (
             <div className="space-y-4 sm:space-y-5 animate-in fade-in duration-200">
-              
+
               <div className="bg-white dark:bg-slate-850 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Individual / Entity Particulars</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5">
@@ -426,7 +433,7 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
           {/* TAB 3: BANK & NOTES */}
           {activeTab === 'bank_notes' && (
             <div className="space-y-4 sm:space-y-5 animate-in fade-in duration-200">
-              
+
               <div className="bg-white dark:bg-slate-850 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-2">
                   <span>🏦</span> Income Tax Bank Account for Refund
@@ -464,17 +471,17 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
           <p className="text-[10px] font-bold text-slate-400 hidden sm:block">Clientify IT Vault Dossier • Confidential</p>
           <div className="flex items-center gap-2.5 ml-auto">
             {onEdit && (
-              <button 
+              <button
                 type="button"
-                onClick={() => { onClose(); onEdit(client); }} 
+                onClick={() => { onClose(); onEdit(client); }}
                 className="px-4 py-2 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 rounded-xl font-semibold text-xs uppercase tracking-wider transition-all border border-indigo-200 dark:border-indigo-800 cursor-pointer active:scale-95"
               >
                 ✏️ Edit Profile
               </button>
             )}
-            <button 
+            <button
               type="button"
-              onClick={onClose} 
+              onClick={onClose}
               className="px-5 py-2 bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white rounded-xl font-semibold text-xs uppercase tracking-wider shadow-xs transition-all cursor-pointer active:scale-95"
             >
               Close
@@ -490,6 +497,25 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
           onClose={() => setIsShareModalOpen(false)}
           client={currentClient}
           mode="it"
+        />
+      )}
+      {isPortalSyncOpen && (
+        <ITPortalSyncModal
+          isOpen={isPortalSyncOpen}
+          onClose={() => setIsPortalSyncOpen(false)}
+          clients={[currentClient]}
+          defaultClientId={currentClient.id}
+          mode="all"
+          onSynced={async () => {
+            try {
+              const all = await api.getClients();
+              const latest = all.find((c) => c.id === currentClient.id);
+              if (latest) setLocalClient(latest);
+            } catch {
+              // Query invalidation refreshes parent list cleanly
+            }
+            onDataChange?.();
+          }}
         />
       )}
     </div>

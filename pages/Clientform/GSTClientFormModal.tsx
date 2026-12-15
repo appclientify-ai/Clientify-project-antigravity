@@ -14,6 +14,9 @@ import {
   GstLookupMappedData
 } from '../../types.ts';
 import { api } from '../../services/api.ts';
+import { GSTPortalDeepSyncPanel, DeepSyncApplyPayload } from '../../components/GSTPortalDeepSyncPanel';
+import { GSTInteractiveLoginSyncBox } from '../../components/GSTInteractiveLoginSyncBox';
+import { archiveCertificateToGoogleVault, getGoogleAccessToken } from '../../services/googleWorkspace';
 import { toast } from 'sonner';
 
 interface GSTClientFormModalProps {
@@ -53,14 +56,15 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
   const queryClient = useQueryClient();
   const [activeTabStep, setActiveTabStep] = useState<number>(1);
   const [error, setError] = useState<string | null>(null);
-  const [showPassword, setShowPassword] = useState(false);
-  const [showEwayPass, setShowEwayPass] = useState(false);
-  const [showGstatPass, setShowGstatPass] = useState(false);
+  const [showPassword, setShowPassword] = useState(true);
+  const [showEwayPass, setShowEwayPass] = useState(true);
+  const [showGstatPass, setShowGstatPass] = useState(true);
   const [isDataLinked, setIsDataLinked] = useState(false);
   const [linkedClientName, setLinkedClientName] = useState<string>('');
 
   // Official GST Portal CAPTCHA Lookup state (Option B)
   const [showGstFetchBox, setShowGstFetchBox] = useState(false);
+  const [showDeepSyncBox, setShowDeepSyncBox] = useState(false);
   const [captchaSessionId, setCaptchaSessionId] = useState('');
   const [captchaImage, setCaptchaImage] = useState('');
   const [captchaInput, setCaptchaInput] = useState('');
@@ -70,6 +74,7 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
   const [gstLookupSuccess, setGstLookupSuccess] = useState<GstLookupMappedData | null>(null);
   const captchaInputRef = useRef<HTMLInputElement>(null);
   const autoOpenedGstinRef = useRef<string>('');
+  const credsAutoExpandedRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -173,12 +178,14 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
       setActiveTabStep(1);
       setError(null);
       setShowGstFetchBox(false);
+      setShowDeepSyncBox(false);
       setCaptchaSessionId('');
       setCaptchaImage('');
       setCaptchaInput('');
       setGstLookupError(null);
       setGstLookupSuccess(null);
       autoOpenedGstinRef.current = initialData?.gstProfile?.gstin?.trim().toUpperCase() || '';
+      credsAutoExpandedRef.current = false;
       if (initialData) {
         const existingStakeholders = initialData.gstProfile?.stakeholders;
         const validStakeholders = (Array.isArray(existingStakeholders) && existingStakeholders.length > 0)
@@ -286,12 +293,14 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
     setIsDataLinked(false);
     setLinkedClientName('');
     setShowGstFetchBox(false);
+    setShowDeepSyncBox(false);
     setCaptchaSessionId('');
     setCaptchaImage('');
     setCaptchaInput('');
     setGstLookupError(null);
     setGstLookupSuccess(null);
     autoOpenedGstinRef.current = '';
+    credsAutoExpandedRef.current = false;
   };
 
   const resetGstFetchState = () => {
@@ -302,6 +311,7 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
   };
 
   const loadGstCaptcha = async (focusInput = true, preserveError = false) => {
+    setShowDeepSyncBox(false);
     setShowGstFetchBox(true);
     setIsLoadingCaptcha(true);
     if (!preserveError) setGstLookupError(null);
@@ -420,6 +430,200 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
       setIsFetchingGstin(false);
     }
   };
+
+  const applyDeepSyncData = (sync: DeepSyncApplyPayload) => {
+    setFormData(prev => {
+      const prevProfile = prev.gstProfile!;
+      const resolvedGstin = (sync.gstin || prevProfile.gstin || '').trim().toUpperCase();
+      const nextConstitution: ConstitutionType = sync.constitution || prevProfile.constitution || 'Proprietorship';
+      const nextLegalName = sync.legalName || prev.legalName || sync.tradeName || '';
+      const nextTradeName = sync.tradeName || prev.tradeName || nextLegalName;
+      const nextPan = sync.pan || (resolvedGstin.length >= 12 ? resolvedGstin.substring(2, 12) : '') || prevProfile.pan || '';
+      const nextAddress = sync.address || prev.address || '';
+      const nextMobile = sync.mobile || prev.mobile || '';
+      const nextEmail = sync.email || prev.email || '';
+      const nextDob = sync.dob || prev.dob || prevProfile.dob || '';
+      const nextDoi = sync.doi || prev.doi || prevProfile.doi || '';
+      const nextRegType: GstRegType = sync.regType || prevProfile.regType || 'Regular';
+      const nextFilingFreq: GstFilingFreq =
+        nextRegType === 'Composition'
+          ? 'Quarterly'
+          : (sync.filingFreq || prevProfile.filingFreq || 'Monthly');
+
+      const isCleanPersonName = (raw?: string) => {
+        const s = (raw || '').replace(/\s+/g, ' ').trim();
+        if (!s || s.length < 2) return false;
+        if (/\d{4,}|@/.test(s)) return false;
+        return /[A-Za-z]{2,}/.test(s);
+      };
+
+      const normPersonKey = (raw?: string) =>
+        (raw || '')
+          .toLowerCase()
+          .replace(/^(?:mr|mrs|ms|shri|smt|sri|late|dr)\.?\s+/i, '')
+          .replace(/[^a-z\s]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+
+      let mergedStakeholders: Stakeholder[] = (prevProfile.stakeholders || [])
+        .map(s => ({
+          ...s,
+          name: isCleanPersonName(s.name) ? s.name.trim() : '',
+        }))
+        .filter(s => s.name || s.mobile?.trim() || s.email?.trim() || s.dob?.trim() || s.pan?.trim());
+
+      if (sync.stakeholders && sync.stakeholders.length > 0) {
+        const validIncoming = sync.stakeholders.filter(inc => isCleanPersonName(inc.name));
+        for (const inc of validIncoming) {
+          const key = normPersonKey(inc.name);
+          const incMob = (inc.mobile || '').replace(/\D/g, '').slice(-10);
+          const existingIdx = mergedStakeholders.findIndex(s => {
+            if (!s.name) return true;
+            if (normPersonKey(s.name) === key) return true;
+            const curPan = (s.pan || '').trim().toUpperCase();
+            const incPan = (inc.pan || '').trim().toUpperCase();
+            if (incPan && curPan && curPan === incPan) return true;
+            const curMob = (s.mobile || '').replace(/\D/g, '').slice(-10);
+            return Boolean(incMob && curMob && curMob === incMob);
+          });
+          if (existingIdx >= 0) {
+            const cur = mergedStakeholders[existingIdx];
+            mergedStakeholders[existingIdx] = {
+              ...cur,
+              name: cur.name || inc.name,
+              mobile: inc.mobile || cur.mobile,
+              email: inc.email || cur.email,
+              dob: inc.dob || cur.dob,
+              pan: inc.pan || cur.pan,
+              designation: inc.designation || cur.designation,
+              address: inc.address || cur.address,
+            };
+          } else {
+            mergedStakeholders.push({ ...inc });
+          }
+        }
+      }
+
+      if (mergedStakeholders.length === 0) {
+        mergedStakeholders.push(createStakeholder());
+      }
+
+      if (nextConstitution === 'Proprietorship') {
+        const mergedOwner = mergedStakeholders.reduce(
+          (acc, cur) => ({
+            ...acc,
+            mobile: acc.mobile || cur.mobile,
+            email: acc.email || cur.email,
+            dob: acc.dob || cur.dob,
+            pan: acc.pan || cur.pan,
+            address: acc.address || cur.address,
+          }),
+          { ...mergedStakeholders[0] }
+        );
+        mergedStakeholders = [
+          {
+            ...mergedOwner,
+            name: nextLegalName || mergedOwner.name,
+            designation: 'Proprietor',
+            pan: mergedOwner.pan || nextPan,
+            mobile: mergedOwner.mobile || nextMobile,
+            email: mergedOwner.email || nextEmail,
+            dob: mergedOwner.dob || nextDob,
+          },
+        ];
+      } else {
+        mergedStakeholders[0] = {
+          ...mergedStakeholders[0],
+          pan: mergedStakeholders[0].pan || nextPan,
+          mobile: mergedStakeholders[0].mobile || nextMobile,
+          email: mergedStakeholders[0].email || nextEmail,
+          dob: mergedStakeholders[0].dob || nextDob,
+        };
+      }
+
+      const nextHistory = (sync.filingHistory && sync.filingHistory.length > 0)
+        ? sync.filingHistory
+        : prevProfile.filingHistory || prev.filingHistory || [];
+
+      const nextBank = sync.bankDetails
+        ? {
+            bankName: sync.bankDetails.bankName || prev.bankDetails?.bankName || '',
+            accountNo: sync.bankDetails.accountNo || prev.bankDetails?.accountNo || '',
+            ifsc: sync.bankDetails.ifsc || prev.bankDetails?.ifsc || '',
+            accountName: prev.bankDetails?.accountName || '',
+          }
+        : prev.bankDetails;
+
+      return {
+        ...prev,
+        legalName: nextLegalName,
+        tradeName: nextTradeName,
+        mobile: nextMobile,
+        email: nextEmail,
+        address: nextAddress,
+        dob: nextDob,
+        doi: nextDoi,
+        filingHistory: nextHistory,
+        bankDetails: nextBank,
+        gstProfile: {
+          ...prevProfile,
+          gstin: resolvedGstin || prevProfile.gstin,
+          pan: nextPan,
+          constitution: nextConstitution,
+          regDate: sync.regDate || prevProfile.regDate || '',
+          cancelDate: sync.cancelDate || prevProfile.cancelDate || '',
+          regType: nextRegType,
+          filingFreq: nextFilingFreq,
+          address: nextAddress || prevProfile.address || '',
+          jurisdictionType: sync.jurisdictionType || prevProfile.jurisdictionType || 'State',
+          sector: sync.sector || prevProfile.sector || '',
+          range: sync.range || prevProfile.range || '',
+          rawStateJurisdiction: sync.rawStateJurisdiction || prevProfile.rawStateJurisdiction || '',
+          rawCentreJurisdiction: sync.rawCentreJurisdiction || prevProfile.rawCentreJurisdiction || '',
+          dob: nextDob || prevProfile.dob,
+          doi: nextDoi || prevProfile.doi,
+          filingHistory: nextHistory,
+          filingRangeSummary: sync.filingRangeSummary || prevProfile.filingRangeSummary,
+          stakeholders: mergedStakeholders,
+          gstCertificate: sync.gstCertificate ?? prevProfile.gstCertificate,
+          gstCertificateName: sync.gstCertificateName ?? prevProfile.gstCertificateName,
+          gstCertificateDriveId: sync.gstCertificateDriveId ?? prevProfile.gstCertificateDriveId,
+          gstCertificateDriveUrl: sync.gstCertificateDriveUrl ?? prevProfile.gstCertificateDriveUrl,
+          gstCertificateGmailId: sync.gstCertificateGmailId ?? prevProfile.gstCertificateGmailId,
+          gstCertificateGmailUrl: sync.gstCertificateGmailUrl ?? prevProfile.gstCertificateGmailUrl,
+          gstCertificateGmailAccount: sync.gstCertificateGmailAccount ?? prevProfile.gstCertificateGmailAccount,
+          gstCertificateSavedAt: sync.gstCertificateSavedAt ?? prevProfile.gstCertificateSavedAt,
+        },
+      };
+    });
+    toast.success('GST Profile, Partners/Proprietor, Bank, Timeline & REG-06 synced to form!');
+  };
+
+  // Auto-open Login & Full Sync when User ID + Password are entered without GSTIN
+  useEffect(() => {
+    const cleanGstin = (formData.gstProfile?.gstin || '').trim();
+    const cleanUser = (formData.gstProfile?.username || '').trim();
+    const cleanPass = (formData.gstProfile?.password || '').trim();
+    if (
+      isOpen &&
+      !showDeepSyncBox &&
+      !showGstFetchBox &&
+      !credsAutoExpandedRef.current &&
+      cleanGstin.length < 15 &&
+      cleanUser.length >= 3 &&
+      cleanPass.length >= 4
+    ) {
+      credsAutoExpandedRef.current = true;
+      setShowDeepSyncBox(true);
+    }
+  }, [
+    isOpen,
+    showDeepSyncBox,
+    showGstFetchBox,
+    formData.gstProfile?.gstin,
+    formData.gstProfile?.username,
+    formData.gstProfile?.password,
+  ]);
 
   // State detection helper
   const detectedState = useMemo(() => {
@@ -1432,6 +1636,31 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
                       <span>🔍</span>
                       <span>{showGstFetchBox ? 'Hide GST Fetch' : gstLookupSuccess ? 'Re-fetch Govt Data' : 'Fetch Govt Data'}</span>
                     </button>
+                    <button
+                      type="button"
+                      disabled={
+                        (formData.gstProfile?.gstin || '').trim().length !== 15 &&
+                        !(Boolean((formData.gstProfile?.username || '').trim()) && Boolean((formData.gstProfile?.password || '').trim())) &&
+                        !showDeepSyncBox
+                      }
+                      onClick={() => {
+                        setShowGstFetchBox(false);
+                        setShowDeepSyncBox(prev => !prev);
+                      }}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-700 dark:disabled:text-slate-500 text-white transition-all flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:cursor-not-allowed"
+                      title="Login Sync: Fetches GSTIN, Profile, Partners, DOB, Mobile, Email, Bank, Scheme Timeline & REG-06 PDF"
+                    >
+                      <span>🔐</span>
+                      <span>
+                        {showDeepSyncBox
+                          ? 'Hide Login Sync'
+                          : (formData.gstProfile?.gstin || '').trim().length !== 15 &&
+                              (formData.gstProfile?.username || '').trim() &&
+                              (formData.gstProfile?.password || '').trim()
+                            ? 'Login & Fetch (incl. GSTIN)'
+                            : 'Login & Full Sync'}
+                      </span>
+                    </button>
                   </div>
                 </div>
 
@@ -1497,7 +1726,7 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
                         className="w-full h-10 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3.5 py-2 rounded-xl font-medium text-slate-900 dark:text-slate-100 text-xs outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 pr-9" 
                         value={formData.gstProfile?.password || ''} 
                         onChange={e => setFormData({...formData, gstProfile: {...formData.gstProfile!, password: e.target.value}})} 
-                        placeholder="••••••••" 
+                        placeholder="GST Portal Password" 
                       />
                       <button 
                         type="button" 
@@ -1634,6 +1863,43 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
                     >
                       Re-sync
                     </button>
+                  </div>
+                )}
+
+                {/* Deep Login & Document Sync Panel */}
+                {showDeepSyncBox && (
+                  <div className="space-y-4">
+                    <GSTInteractiveLoginSyncBox
+                      gstin={formData.gstProfile?.gstin || ''}
+                      username={formData.gstProfile?.username}
+                      password={formData.gstProfile?.password}
+                      regDate={formData.gstProfile?.regDate}
+                      cancelDate={formData.gstProfile?.cancelDate}
+                      legalName={formData.legalName}
+                      tradeName={formData.tradeName}
+                      onCredentialsChange={(nextUser, nextPass) =>
+                        setFormData(prev => ({
+                          ...prev,
+                          gstProfile: {
+                            ...prev.gstProfile!,
+                            username: nextUser,
+                            password: nextPass,
+                          },
+                        }))
+                      }
+                      onApply={applyDeepSyncData}
+                    />
+                    <GSTPortalDeepSyncPanel
+                      gstin={formData.gstProfile?.gstin || ''}
+                      username={formData.gstProfile?.username}
+                      password={formData.gstProfile?.password}
+                      regDate={formData.gstProfile?.regDate}
+                      cancelDate={formData.gstProfile?.cancelDate}
+                      legalName={formData.legalName}
+                      tradeName={formData.tradeName}
+                      onApply={applyDeepSyncData}
+                      onClose={() => setShowDeepSyncBox(false)}
+                    />
                   </div>
                 )}
               </div>
@@ -1839,8 +2105,13 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
                 <div className="flex items-center justify-between">
                   <div>
                     <h3 className="text-xs font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-2">
-                      <span>⏳</span> Scheme & Filing Frequency History (Timeline)
+                      <span>⏳</span> Scheme &amp; Filing Frequency History (Timeline)
                     </h3>
+                    {formData.gstProfile?.filingRangeSummary && (
+                      <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5">
+                        📅 Portal Return Filing Range: {formData.gstProfile.filingRangeSummary}
+                      </p>
+                    )}
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                       Controls which return pages (Monthly, Quarterly, or Composition) this client appears in for each time period.
                     </p>
@@ -1962,11 +2233,11 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
                       type="file" 
                       accept=".pdf,image/*" 
                       className="hidden" 
-                      onChange={(e) => {
+                      onChange={async (e) => {
                         const file = e.target.files?.[0];
                         if (!file) return;
                         const reader = new FileReader();
-                        reader.onload = (evt) => {
+                        reader.onload = async (evt) => {
                           const base64 = evt.target?.result as string;
                           setFormData(prev => ({
                             ...prev,
@@ -1977,6 +2248,34 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
                             }
                           }));
                           toast.success(`Attached ${file.name}`);
+
+                          if (getGoogleAccessToken()) {
+                            try {
+                              const cloud = await archiveCertificateToGoogleVault({
+                                dataUrl: base64,
+                                fileName: file.name,
+                                gstin: formData.gstProfile?.gstin || 'GST',
+                                clientName: formData.tradeName || formData.legalName || 'Client',
+                              });
+                              if (cloud.driveUrl || cloud.gmailUrl) {
+                                setFormData(prev => ({
+                                  ...prev,
+                                  gstProfile: {
+                                    ...prev.gstProfile!,
+                                    gstCertificateDriveId: cloud.driveId ?? prev.gstProfile?.gstCertificateDriveId,
+                                    gstCertificateDriveUrl: cloud.driveUrl ?? prev.gstProfile?.gstCertificateDriveUrl,
+                                    gstCertificateGmailId: cloud.gmailId ?? prev.gstProfile?.gstCertificateGmailId,
+                                    gstCertificateGmailUrl: cloud.gmailUrl ?? prev.gstProfile?.gstCertificateGmailUrl,
+                                    gstCertificateGmailAccount: cloud.gmailAccount ?? prev.gstProfile?.gstCertificateGmailAccount,
+                                    gstCertificateSavedAt: cloud.savedAt ?? prev.gstProfile?.gstCertificateSavedAt,
+                                  }
+                                }));
+                                toast.success('Certificate also saved & linked to Gmail / Google Drive!');
+                              }
+                            } catch {
+                              // Keep local attachment
+                            }
+                          }
                         };
                         reader.readAsDataURL(file);
                       }}
@@ -1984,10 +2283,30 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
                   </label>
 
                   {formData.gstProfile?.gstCertificate && (
-                    <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-start">
+                    <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-between sm:justify-start">
                       <span className="text-xs font-mono font-medium text-slate-700 dark:text-slate-300 truncate max-w-[220px]" title={formData.gstProfile.gstCertificateName}>
                         📎 {formData.gstProfile.gstCertificateName || 'GST_Certificate.pdf'}
                       </span>
+                      {formData.gstProfile?.gstCertificateDriveUrl && (
+                        <a
+                          href={formData.gstProfile.gstCertificateDriveUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold hover:underline"
+                        >
+                          📂 Drive Link ↗
+                        </a>
+                      )}
+                      {formData.gstProfile?.gstCertificateGmailUrl && (
+                        <a
+                          href={formData.gstProfile.gstCertificateGmailUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold hover:underline"
+                        >
+                          ✉️ Gmail Copy ↗
+                        </a>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -1996,7 +2315,13 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
                             gstProfile: {
                               ...prev.gstProfile!,
                               gstCertificate: undefined,
-                              gstCertificateName: undefined
+                              gstCertificateName: undefined,
+                              gstCertificateDriveId: undefined,
+                              gstCertificateDriveUrl: undefined,
+                              gstCertificateGmailId: undefined,
+                              gstCertificateGmailUrl: undefined,
+                              gstCertificateGmailAccount: undefined,
+                              gstCertificateSavedAt: undefined
                             }
                           }));
                           toast.info('Removed Certificate attachment');
@@ -2142,7 +2467,7 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
                               </span>
                             )}
                           </div>
-                          {formData.gstProfile?.constitution !== 'Proprietorship' && formData.gstProfile!.stakeholders.length > 1 && (
+                          {formData.gstProfile!.stakeholders.length > 1 && (
                             <button 
                               type="button" 
                               onClick={() => removeStakeholder(s.id)} 

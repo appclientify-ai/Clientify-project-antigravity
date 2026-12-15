@@ -58,6 +58,43 @@ export const createItem = async (req, res) => {
       }
     }
 
+    // Idempotent duplicate protection for GST Notice / Appeal records sharing the exact same Reference No on same client + category
+    if (name === 'litigation' && data && (data.category === 'Notice' || data.category === 'Appeal')) {
+      const refRaw = String(data.referenceNo || '').trim();
+      const clientIdStr = String(data.clientId || '').trim();
+      if (
+        refRaw.length >= 5 &&
+        clientIdStr &&
+        !/^(?:NA|NIL|NONE|PENDING)$/i.test(refRaw)
+      ) {
+        const escRef = refRaw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const existingLit = await items.findOne({
+          name: 'litigation',
+          'data.clientId': clientIdStr,
+          'data.category': data.category,
+          'data.referenceNo': { $regex: new RegExp(`^${escRef}$`, 'i') },
+          createdBy: { $in: userMatches }
+        });
+        if (existingLit) {
+          const mergedData = {
+            ...(existingLit.data || {}),
+            ...data,
+          };
+          const updatedDoc = await items.findOneAndUpdate(
+            { _id: existingLit._id },
+            { $set: { data: mergedData, updatedAt: new Date() } },
+            { returnDocument: 'after', returnOriginal: false }
+          );
+          const resultDoc = updatedDoc?.value || updatedDoc || { ...existingLit, data: mergedData, updatedAt: new Date() };
+          const io = req.app.get('io');
+          if (io) {
+            io.emit('db_item_change', { type: 'update', data: resultDoc, id: existingLit._id, timestamp: new Date() });
+          }
+          return res.status(200).json(resultDoc);
+        }
+      }
+    }
+
     const newItem = {
       name, // e.g., 'client', 'litigation', 'invoice'
       data: data || {},

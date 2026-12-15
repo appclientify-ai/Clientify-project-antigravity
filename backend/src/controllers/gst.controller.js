@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import https from 'https';
 import zlib from 'zlib';
+import { parseGstJurisdiction, parseReg06Text, parseLitigationDocumentText } from '../../../shared/gstPortalParser.js';
 
 const GST_PORTAL_BASE = 'https://services.gst.gov.in';
 const GST_SEARCH_PAGE_URL = `${GST_PORTAL_BASE}/services/searchtp`;
@@ -222,19 +223,13 @@ export function mapTaxpayerDetails(raw, requestedGstin) {
   const regDate = convertGstDateToISO(info.rgdt);
   const cancelDate = convertGstDateToISO(info.cxdt);
   const address = formatGstAddress(info.pradr);
-  const rawStateJurisdiction = cleanStr(info.stj);
-  const rawCentreJurisdiction = cleanStr(info.ctj);
-  const sector = extractShortJurisdiction(rawStateJurisdiction, ['Sector', 'Ward', 'Circle', 'Jurisdiction']);
-  const range = extractShortJurisdiction(rawCentreJurisdiction, ['Range', 'Division']);
-
-  // GST Portal marks the taxpayer's Administrative Office by placing "(Jurisdictional Office)" in ctj or stj
-  const isCenterAdmin = /jurisdictional\s+office/i.test(rawCentreJurisdiction);
-  const isStateAdmin = /jurisdictional\s+office/i.test(rawStateJurisdiction);
-  const jurisdictionType = isCenterAdmin
-    ? 'Center'
-    : isStateAdmin
-      ? 'State'
-      : (!sector && range ? 'Center' : 'State');
+  const {
+    rawStateJurisdiction,
+    rawCentreJurisdiction,
+    sector,
+    range,
+    jurisdictionType,
+  } = parseGstJurisdiction(cleanStr(info.stj), cleanStr(info.ctj));
 
   return {
     gstin,
@@ -279,16 +274,16 @@ const MONTH_CANONICAL_MAP = {
 function normalizeQuarterLabel(taxp) {
   const s = cleanStr(taxp).toLowerCase().replace(/\s+/g, '');
   if (!s) return null;
-  if (s.includes('apr-jun') || s.includes('april-june') || s === 'q1' || s.includes('(q1)')) {
+  if (s.includes('apr-jun') || s.includes('april-jun') || s === 'q1' || s.includes('(q1)') || s.includes('quarter1')) {
     return 'April-June (Q1)';
   }
-  if (s.includes('jul-sep') || s.includes('july-sept') || s === 'q2' || s.includes('(q2)')) {
+  if (s.includes('jul-sep') || s.includes('july-sep') || s === 'q2' || s.includes('(q2)') || s.includes('quarter2')) {
     return 'July-September (Q2)';
   }
-  if (s.includes('oct-dec') || s.includes('october-dec') || s === 'q3' || s.includes('(q3)')) {
+  if (s.includes('oct-dec') || s.includes('october-dec') || s === 'q3' || s.includes('(q3)') || s.includes('quarter3')) {
     return 'October-December (Q3)';
   }
-  if (s.includes('jan-mar') || s.includes('january-mar') || s === 'q4' || s.includes('(q4)')) {
+  if (s.includes('jan-mar') || s.includes('january-mar') || s === 'q4' || s.includes('(q4)') || s.includes('quarter4')) {
     return 'January-March (Q4)';
   }
   return null;
@@ -298,19 +293,41 @@ function normalizeMonthName(taxp) {
   const s = cleanStr(taxp).toLowerCase();
   if (!s) return null;
   if (MONTH_CANONICAL_MAP[s]) return MONTH_CANONICAL_MAP[s];
-  // Handle MMYYYY such as "042024" or "04-2024"
-  const mmyyyy = s.match(/^(0?[1-9]|1[0-2])[-/]?\d{4}$/);
+  // Handle MMYYYY / MM-YYYY / MM/YYYY such as "042024" or "04-2024"
+  const mmyyyy = s.match(/^(0?[1-9]|1[0-2])[/.-]?\d{4}$/);
   if (mmyyyy) {
     const mm = mmyyyy[1].padStart(2, '0');
     return MONTH_CANONICAL_MAP[mm] || null;
   }
+  // Handle "June 2020", "Jun-2020", "April, 2024"
+  const monYr = s.match(/^([a-z]{3,9})[\s,./-]+(?:\d{2}|\d{4})$/);
+  if (monYr && MONTH_CANONICAL_MAP[monYr[1]]) {
+    return MONTH_CANONICAL_MAP[monYr[1]];
+  }
+  return null;
+}
+
+function monthNameToQuarterLabel(monthName) {
+  if (!monthName) return null;
+  if (['April', 'May', 'June'].includes(monthName)) return 'April-June (Q1)';
+  if (['July', 'August', 'September'].includes(monthName)) return 'July-September (Q2)';
+  if (['October', 'November', 'December'].includes(monthName)) return 'October-December (Q3)';
+  if (['January', 'February', 'March'].includes(monthName)) return 'January-March (Q4)';
   return null;
 }
 
 function normalizeReturnType(rtntype) {
   const raw = cleanStr(rtntype).toUpperCase().replace(/[\s_-]/g, '');
   if (!raw) return '';
-  if (raw === 'GSTR1' || raw === 'GSTR1IFF') return 'GSTR1';
+  if (raw === 'GSTR1' || raw === 'GSTR1IFF' || raw.includes('GSTR1/IFF') || raw === 'GSTR1A' || raw === 'IFF') {
+    return 'GSTR1';
+  }
+  if (raw.includes('GSTR3B')) return 'GSTR3B';
+  if (raw.includes('CMP08')) return 'CMP08';
+  if (raw === 'GSTR4(ANNUAL)' || raw === 'GSTR4ANNUAL' || raw === 'GSTR4X') return 'GSTR4X';
+  if (raw.includes('GSTR4')) return 'GSTR4';
+  if (raw.includes('GSTR9C')) return 'GSTR9C';
+  if (raw.includes('GSTR9')) return 'GSTR9';
   return raw;
 }
 
@@ -321,14 +338,15 @@ export function mapReturnFilingDetails(rawFiling, requestedFy = '') {
 
   const reqStartYear = cleanStr(requestedFy).split('-')[0];
   const monthly = { GSTR1: {}, GSTR3B: {} };
-  const quarterly = { GSTR1: {}, GSTR3B: {}, CMP08: {} };
+  const quarterly = { GSTR1: {}, GSTR3B: {}, CMP08: {}, GSTR4: {} };
   const annual = {};
   const records = [];
 
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
 
-    const rowFy = cleanStr(row.fy) || cleanStr(requestedFy);
+    const rawFyNorm = cleanStr(row.fy).replace(/^(20\d{2})(\d{2})$/, '$1-$2');
+    const rowFy = rawFyNorm || cleanStr(requestedFy);
     if (reqStartYear && rowFy && !rowFy.startsWith(reqStartYear)) {
       continue;
     }
@@ -337,7 +355,9 @@ export function mapReturnFilingDetails(rawFiling, requestedFy = '') {
     if (!rtntype) continue;
 
     const rawStatus = cleanStr(row.status) || 'Not Filed';
-    const isFiled = rawStatus.toLowerCase() === 'filed';
+    const isFiled =
+      !/(?:not\s*filed|unfiled|pending|due|failed|rejected)/i.test(rawStatus) &&
+      /(?:filed|submitted|valid|accepted|processed)/i.test(rawStatus);
     const dof = isFiled ? convertGstDateToISO(row.dof || row.dateOfFiling) : '';
     const arn = cleanStr(row.arn);
     const mof = cleanStr(row.mof || row.modeOfFiling);
@@ -345,8 +365,9 @@ export function mapReturnFilingDetails(rawFiling, requestedFy = '') {
 
     const quarterLabel = normalizeQuarterLabel(rawPeriod);
     const monthName = quarterLabel ? null : normalizeMonthName(rawPeriod);
-    const periodType = quarterLabel ? 'quarter' : monthName ? 'month' : 'annual';
-    const period = quarterLabel || monthName || (rawPeriod || rowFy || 'Annual');
+    const inferredQuarter = quarterLabel || ((rtntype === 'CMP08' || (rtntype === 'GSTR4' && reqStartYear && Number(reqStartYear) < 2019)) ? monthNameToQuarterLabel(monthName) : null);
+    const periodType = inferredQuarter ? 'quarter' : monthName ? 'month' : 'annual';
+    const period = inferredQuarter || monthName || (rawPeriod || rowFy || 'Annual');
 
     const statusObj = {
       filed: isFiled,
@@ -374,11 +395,16 @@ export function mapReturnFilingDetails(rawFiling, requestedFy = '') {
       if (monthName) monthly.GSTR3B[monthName] = statusObj;
       else if (quarterLabel) quarterly.GSTR3B[quarterLabel] = statusObj;
     } else if (rtntype === 'CMP08') {
-      if (quarterLabel) quarterly.CMP08[quarterLabel] = statusObj;
+      const targetQ = inferredQuarter || quarterLabel || monthNameToQuarterLabel(monthName);
+      if (targetQ) quarterly.CMP08[targetQ] = statusObj;
     } else if (rtntype === 'GSTR4X') {
       annual.GSTR4 = statusObj;
     } else if (rtntype === 'GSTR4') {
-      if (!annual.GSTR4 && periodType !== 'quarter') {
+      const targetQ = inferredQuarter || quarterLabel;
+      if (targetQ) {
+        quarterly.GSTR4[targetQ] = statusObj;
+        if (!quarterly.CMP08[targetQ]) quarterly.CMP08[targetQ] = statusObj;
+      } else if (!annual.GSTR4) {
         annual.GSTR4 = statusObj;
       }
     } else if (rtntype === 'GSTR9') {
@@ -682,24 +708,28 @@ function parseAndCheckPortalResponse(portalRes, cleanGstin, res) {
   return parsed;
 }
 
+async function fetchPortalFinYearItems(cleanGstin) {
+  const tempJar = new Map();
+  const res = await portalHttpsRequest({
+    url: `${GST_DROPDOWN_FY_URL}?gstin=${encodeURIComponent(cleanGstin)}`,
+    method: 'GET',
+    headers: {
+      'Accept': 'application/json, text/plain, */*',
+      'Referer': GST_SEARCH_PAGE_URL,
+    },
+    jar: tempJar,
+  });
+  if (!res.ok) return [];
+  const parsed = JSON.parse(res.buffer.toString('utf-8') || '{}');
+  return Array.isArray(parsed?.data) ? parsed.data : [];
+}
+
 async function resolvePortalFinYear(cleanGstin, cleanFy) {
   const startYear = cleanStr(cleanFy).split('-')[0];
   if (!startYear) return cleanFy;
 
   try {
-    const tempJar = new Map();
-    const res = await portalHttpsRequest({
-      url: `${GST_DROPDOWN_FY_URL}?gstin=${encodeURIComponent(cleanGstin)}`,
-      method: 'GET',
-      headers: {
-        'Accept': 'application/json, text/plain, */*',
-        'Referer': GST_SEARCH_PAGE_URL,
-      },
-      jar: tempJar,
-    });
-    if (!res.ok) return cleanFy;
-    const parsed = JSON.parse(res.buffer.toString('utf-8') || '{}');
-    const items = Array.isArray(parsed?.data) ? parsed.data : [];
+    const items = await fetchPortalFinYearItems(cleanGstin);
     const match = items.find(
       item =>
         String(item?.year || '').startsWith(startYear) ||
@@ -710,6 +740,152 @@ async function resolvePortalFinYear(cleanGstin, cleanFy) {
     return cleanFy;
   }
 }
+
+export async function extractPdfTextWithLayout(buffer, password) {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const loadingTask = pdfjs.getDocument({
+    data: new Uint8Array(buffer),
+    ...(password ? { password } : {}),
+    useSystemFonts: true,
+    disableFontFace: true,
+    isEvalSupported: false,
+  });
+  const doc = await loadingTask.promise;
+  const pageTexts = [];
+
+  for (let p = 1; p <= doc.numPages; p++) {
+    const page = await doc.getPage(p);
+    const content = await page.getTextContent();
+    const rows = [];
+
+    for (const item of content.items || []) {
+      const str = cleanStr(item?.str);
+      if (!str || !Array.isArray(item?.transform)) continue;
+      const x = Number(item.transform[4] || 0);
+      const y = Number(item.transform[5] || 0);
+
+      let row = rows.find(r => Math.abs(r.y - y) <= 3.5);
+      if (!row) {
+        row = { y, items: [] };
+        rows.push(row);
+      }
+      row.items.push({ x, str });
+    }
+
+    rows.sort((a, b) => b.y - a.y);
+    const lines = rows.map(row => {
+      row.items.sort((a, b) => a.x - b.x);
+      let line = '';
+      let prevX = null;
+      for (const cell of row.items) {
+        if (prevX !== null) {
+          const gap = cell.x - prevX;
+          line += gap > 25 ? '  |  ' : ' ';
+        }
+        line += cell.str;
+        prevX = cell.x + cell.str.length * 4;
+      }
+      return line.trim();
+    }).filter(Boolean);
+
+    pageTexts.push(lines.join('\n'));
+  }
+
+  return pageTexts.join('\n\n');
+}
+
+/**
+ * GET /api/gst/finyears?gstin=15-char-GSTIN
+ * Fetches available Financial Years from GST Portal's public dropdownfinyear endpoint.
+ */
+export const getGstinFinYears = async (req, res) => {
+  const cleanGstin = cleanStr(req.query?.gstin).toUpperCase();
+  if (cleanGstin.length !== 15 || !/^[0-9]{2}[A-Z0-9]{13}$/.test(cleanGstin)) {
+    return res.status(400).json({
+      error: 'Valid 15-character GSTIN is required.',
+      code: 'INVALID_GSTIN',
+    });
+  }
+
+  try {
+    const rawItems = await fetchPortalFinYearItems(cleanGstin);
+    const finYears = rawItems
+      .map(item => ({
+        year: cleanStr(item?.year),
+        value: cleanStr(item?.value),
+      }))
+      .filter(item => item.year)
+      .sort((a, b) => a.year.localeCompare(b.year));
+
+    return res.status(200).json({
+      gstin: cleanGstin,
+      finYears,
+    });
+  } catch (err) {
+    return sendPortalConnectError(
+      res,
+      'finyears',
+      err,
+      'GST Portal timed out while fetching financial years.',
+      'Unable to fetch Financial Years from GST Portal right now'
+    );
+  }
+};
+
+/**
+ * POST /api/gst/parse-reg06
+ * Extracts official taxpayer & Annexure-B partner/proprietor fields from uploaded Form GST REG-06 PDF.
+ */
+async function parsePdfWithParser(req, res, parserFn, fallbackErrorMessage, logTag) {
+  const rawBase64 = cleanStr(req.body?.base64);
+  if (!rawBase64) {
+    return res.status(400).json({ error: 'PDF content is required.' });
+  }
+
+  try {
+    const cleanB64 = rawBase64.includes('base64,')
+      ? rawBase64.split('base64,')[1]
+      : rawBase64;
+    const buffer = Buffer.from(cleanB64, 'base64');
+    if (buffer.length === 0) {
+      return res.status(400).json({ error: 'Uploaded PDF is empty or corrupted.' });
+    }
+
+    const extractedText = await extractPdfTextWithLayout(buffer);
+    const parsed = parserFn(extractedText);
+
+    return res.status(200).json({
+      parsed,
+      textPreview: extractedText.slice(0, 1200),
+    });
+  } catch (err) {
+    console.error(logTag, err);
+    return res.status(422).json({
+      error: err?.message || fallbackErrorMessage,
+    });
+  }
+}
+
+export const parseReg06Pdf = async (req, res) =>
+  parsePdfWithParser(
+    req,
+    res,
+    (extractedText) => parseReg06Text(extractedText),
+    'Unable to parse REG-06 PDF text. You can still attach it directly.',
+    '[GST REG-06 Parse Error]:'
+  );
+
+export const parseLitigationPdf = async (req, res) => {
+  const rawCategory = cleanStr(req.body?.category);
+  const categoryHint = rawCategory === 'Appeal' ? 'Appeal' : 'Notice';
+  return parsePdfWithParser(
+    req,
+    res,
+    (extractedText) => parseLitigationDocumentText(extractedText, categoryHint),
+    'Unable to parse Notice/Order PDF text. You can still attach the PDF directly.',
+    '[GST Litigation Parse Error]:'
+  );
+};
 
 /**
  * POST /api/gst/lookup

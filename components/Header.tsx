@@ -38,6 +38,7 @@ const VIEW_COLORS: Record<string, string> = {
   'compliance-taxaudit': 'text-teal-600 dark:text-teal-400',
 
   // Litigation & Appeals
+  'lit-notice-mail': 'text-indigo-600 dark:text-indigo-400',
   'lit-notice-pending': 'text-rose-600 dark:text-rose-400',
   'lit-notice-filed': 'text-rose-600 dark:text-rose-400',
   'lit-notice-drop': 'text-rose-600 dark:text-rose-400',

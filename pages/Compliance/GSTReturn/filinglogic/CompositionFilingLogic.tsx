@@ -1,11 +1,11 @@
 import { useState, useCallback, useEffect } from 'react';
 import { api } from '../../../../services/api';
 import { socketService } from '../../../../services/socket.ts';
-import { getStatusLabel } from './MonthlyFilingLogic';
+import { getStatusLabel, nextReturnChallanStatus, ReturnChallanStatus } from './MonthlyFilingLogic';
 
 export interface FilingStatus {
   remark?: string;
-  cmp08: boolean | 'Pending' | 'Challan' | 'Filed';
+  cmp08: boolean | ReturnChallanStatus;
 }
 
 const STORAGE_KEY = 'clientify_composition_filing_v3';
@@ -60,10 +60,7 @@ export const useCompositionFilingLogic = (
     const clientData = periodData[clientId] || { cmp08: 'Pending' };
     
     const currentLabel = getStatusLabel(clientData.cmp08);
-    let newVal: 'Pending' | 'Filed' | 'Challan';
-    if (currentLabel === 'Pending') newVal = 'Challan';
-    else if (currentLabel === 'Challan') newVal = 'Filed';
-    else newVal = 'Pending';
+    const newVal = nextReturnChallanStatus(currentLabel);
 
     // Optimistically update local state
     setAllData(prev => {
@@ -109,7 +106,7 @@ export const useCompositionFilingLogic = (
   const getDueDate = () => dueDates[periodKey] || '';
 
   const applyBulkQuarterStatuses = useCallback(async (
-    updates: Array<{ periodKey: string; clientId: string; cmp08: 'Pending' | 'Challan' | 'Filed' }>
+    updates: Array<{ periodKey: string; clientId: string; cmp08: ReturnChallanStatus }>
   ) => {
     if (!updates || updates.length === 0) return;
 

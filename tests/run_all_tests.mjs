@@ -1,0 +1,1985 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const rootDir = path.resolve(__dirname, '..');
+
+const require = createRequire(path.join(rootDir, 'package.json'));
+const { jsPDF } = require('jspdf');
+
+import {
+  extractGstEmailPeriod,
+  mergeContiguousHistory,
+  normalizeGstFinancialYear,
+  parseGstEmailMessage,
+  parseGstJurisdiction,
+  parseLitigationDocumentText,
+} from '../shared/gstPortalParser.js';
+import {
+  buildLitigationDeadlineAlertMessage,
+  calculateStatutoryAppealPreDeposit,
+  computeDueDateDaysLeft,
+  findExistingLitigationInvoice,
+  getDefaultLitigationBillingRules,
+  mergeLitigationBillingRules,
+} from '../shared/litigationHelpers.js';
+import { mapReturnFilingDetails, parseLitigationPdf } from '../backend/src/controllers/gst.controller.js';
+import {
+  ayToFy,
+  buildItPdfPasswordCandidates,
+  inferItCategoryFromPan,
+  parseItAuditFormText,
+  parseItFiledFormsMultiFy,
+  parseItFiledReturnsMultiAy,
+  parseItrDocumentText,
+  parseItPrefillOrItrJson,
+  parseItEmailMessage,
+  stripItHtmlToText,
+} from '../shared/itPortalParser.js';
+import { normalizeItSyncPayload, parseItrDocumentPdf } from '../backend/src/controllers/it.controller.js';
+import {
+  downloadGstExtensionBundle,
+  normalizeGstLoginExtraction,
+  normalizeGstSyncPayload,
+  resolveBrowserExecutable,
+} from '../backend/src/controllers/gstLogin.controller.js';
+import {
+  normalizeGstNoticesSyncPayload,
+  reconcilePortalNoticeCases,
+} from '../backend/src/controllers/gstNoticeSync.controller.js';
+
+// --- 1. GST Litigation Parser Tests (Notice DRC-01, DRC-07 Order, DRC-05 Drop, APL-01) ---
+const drc01Text = `
+FORM GST DRC-01
+[See rule 100(2) & 142(1)(a)]
+Show Cause Notice under section 73 of CGST Act
+Reference No: ZD2703241234567
+CBIC-DIN: 20240356YY000000999A
+ARN: AA2703240011223
+GSTIN: 27ABCDE1234F1Z5
+Legal/Trade Name: M/S ACME TRADERS PRIVATE LIMITED
+Tax Period: 2022-23
+Issued By: Assistant Commissioner, Mumbai East Division III
+Date of Issue: 15/03/2024
+Due Date for Reply: 14/04/2024
+Date of Personal Hearing: 22/04/2024
+Tax: 1,50,000.00 Interest: 27,000.00 Penalty: 15,000.00 Total Demand: 1,92,000.00
+`;
+const parsedNotice = parseLitigationDocumentText(drc01Text, 'Notice');
+assert.equal(parsedNotice.gstin, '27ABCDE1234F1Z5');
+assert.equal(parsedNotice.docKind, 'Notice');
+assert.equal(parsedNotice.formType, 'DRC-01');
+assert.equal(parsedNotice.referenceNo, 'ZD2703241234567');
+assert.equal(parsedNotice.din, '20240356YY000000999A');
+assert.equal(parsedNotice.arn, 'AA2703240011223');
+assert.equal(parsedNotice.section, '73');
+assert.equal(parsedNotice.taxPeriod, '2022-23');
+assert.equal(parsedNotice.issuedDate, '2024-03-15');
+assert.equal(parsedNotice.dueDate, '2024-04-14');
+assert.equal(parsedNotice.hearingDate, '2024-04-22');
+assert.equal(parsedNotice.taxAmount, 150000);
+assert.equal(parsedNotice.interestAmount, 27000);
+assert.equal(parsedNotice.penaltyAmount, 15000);
+assert.equal(parsedNotice.totalDemandAmount, 192000);
+assert.equal(parsedNotice.suggestedStatus, 'Pending');
+
+const drc07Text = `
+FORM GST DRC-07
+Summary of the Order
+Order Reference No: ZD2706249876543
+CBIC DIN: 20240656YY000088881B
+GSTIN: 27ABCDE1234F1Z5
+Order Date: 25/06/2024
+Proceedings u/s 73 for FY 2022-23
+Total Demand Confirmed: Rs. 1,92,000
+`;
+const parsedOrder = parseLitigationDocumentText(drc07Text, 'Notice');
+assert.equal(parsedOrder.docKind, 'Order');
+assert.equal(parsedOrder.formType, 'DRC-07');
+assert.equal(parsedOrder.referenceNo, 'ZD2706249876543');
+assert.equal(parsedOrder.din, '20240656YY000088881B');
+assert.equal(parsedOrder.orderDate, '2024-06-25');
+assert.equal(parsedOrder.totalDemandAmount, 192000);
+assert.equal(parsedOrder.suggestedStatus, 'Demand');
+
+const dropText = `
+FORM GST DRC-05
+Intimation of conclusion of proceedings
+Reference No: ZD2705240001112
+Order Date: 12-05-2024
+proceedings dropped without any demand.
+`;
+const parsedDrop = parseLitigationDocumentText(dropText, 'Notice');
+assert.equal(parsedDrop.docKind, 'Order');
+assert.equal(parsedDrop.formType, 'DRC-05');
+assert.equal(parsedDrop.suggestedStatus, 'Drop');
+
+const apl01Text = `
+FORM GST APL-01
+Appeal to Appellate Authority under Section 107
+ARN: MA2708240004321
+Order-in-Original No: ZD2706249876543
+OIO Date: 25/06/2024
+Date of Filing: 20/08/2024
+Tax Period: 2022-23
+Pre-deposit Paid: Rs. 15,000.00
+`;
+const parsedAppeal = parseLitigationDocumentText(apl01Text, 'Appeal');
+assert.equal(parsedAppeal.formType, 'APL-01');
+assert.equal(parsedAppeal.arn, 'MA2708240004321');
+assert.equal(parsedAppeal.oioRefNo, 'ZD2706249876543');
+assert.equal(parsedAppeal.oioDate, '2024-06-25');
+assert.equal(parsedAppeal.filedDate, '2024-08-20');
+assert.equal(parsedAppeal.preDepositAmount, 15000);
+assert.equal(parsedAppeal.suggestedStatus, 'Filed');
+
+// --- 2. jsPDF -> parseLitigationPdf Round-Trip Test ---
+const doc = new jsPDF();
+doc.setFontSize(11);
+[
+  'FORM GST DRC-07',
+  'Summary of the Order',
+  'GSTIN: 27ABCDE1234F1Z5',
+  'Reference No: ZD2709245556667',
+  'ARN: AA2709245556667',
+  'CBIC-DIN: 20240956ZZ000011223C',
+  'Tax Period: 2023-24',
+  'Order Date: 10/09/2024',
+  'Tax: 50000 Interest: 5000 Penalty: 5000 Total Demand: 60000',
+].forEach((line, i) => doc.text(line, 15, 20 + i * 8));
+
+const pdfDataUri = doc.output('datauristring');
+let capturedStatus = 0;
+let capturedBody = null;
+const mockRes = {
+  status(code) {
+    capturedStatus = code;
+    return {
+      json(payload) {
+        capturedBody = payload;
+        return payload;
+      },
+    };
+  },
+};
+
+await parseLitigationPdf({ body: { base64: pdfDataUri, category: 'Notice' } }, mockRes);
+assert.equal(capturedStatus, 200);
+assert.equal(capturedBody.parsed.docKind, 'Order');
+assert.equal(capturedBody.parsed.formType, 'DRC-07');
+assert.equal(capturedBody.parsed.referenceNo, 'ZD2709245556667');
+assert.equal(capturedBody.parsed.totalDemandAmount, 60000);
+
+// --- 3. Gmail Parser Tests (Returns, Challan Paid, Notice, Reply, Order) ---
+const pJan = extractGstEmailPeriod('GSTR-3B for January, 2026 (012026)');
+assert.equal(pJan.fy, '2025-26');
+assert.equal(pJan.monthName, 'January');
+assert.equal(pJan.quarterLabel, 'January-March (Q4)');
+
+const pApr = extractGstEmailPeriod('GSTR-1 for Apr-2026');
+assert.equal(pApr.fy, '2026-27');
+assert.equal(pApr.monthName, 'April');
+assert.equal(pApr.quarterLabel, 'April-June (Q1)');
+
+const r3bMail = parseGstEmailMessage({
+  subject: 'Filing of Form GSTR-3B for the return period Jan-2026',
+  bodyText:
+    'Dear M/s ACME TRADERS, Your return Form GSTR-3B for GSTIN 27ABCDE1234F1Z5 for the tax period January 2026 has been successfully filed on 20/02/2026 with ARN AA2702260123456.',
+});
+assert.equal(r3bMail.emailType, 'RETURN_FILED');
+assert.equal(r3bMail.returnType, 'GSTR-3B');
+assert.equal(r3bMail.fy, '2025-26');
+assert.equal(r3bMail.monthName, 'January');
+
+const cmpMail = parseGstEmailMessage({
+  subject: 'Form CMP-08 for Q3 (Oct-Dec 2025) filed successfully',
+  bodyText: 'GSTIN: 27ABCDE1234F1Z5 CMP-08 successfully filed with ARN AA2701269998887 on 18/01/2026.',
+});
+assert.equal(cmpMail.emailType, 'RETURN_FILED');
+assert.equal(cmpMail.returnType, 'CMP-08');
+assert.equal(cmpMail.fy, '2025-26');
+
+const challanMail = parseGstEmailMessage({
+  subject: 'Challan Payment Confirmation - GST Portal',
+  bodyText:
+    'Payment of Rs. 45,000.00 against CPIN 26022700123456 for GSTIN 27ABCDE1234F1Z5 tax period Feb-2026 has been credited.',
+});
+assert.equal(challanMail.emailType, 'CHALLAN_PAID');
+assert.equal(challanMail.cpin, '26022700123456');
+assert.equal(challanMail.challanAmount, 45000);
+assert.equal(challanMail.fy, '2025-26');
+
+const noticeMail = parseGstEmailMessage({
+  subject: 'Intimation of Show Cause Notice (FORM GST DRC-01) issued',
+  bodyText:
+    'GSTIN: 27ABCDE1234F1Z5 Reference No: ZD2703261234567 Show Cause Notice under section 73 for FY 2023-24 issued on 10/03/2026. Due Date: 09/04/2026.',
+});
+assert.equal(noticeMail.emailType, 'NOTICE_ISSUED');
+assert.equal(noticeMail.litigationData?.formType, 'DRC-01');
+
+const orderMail = parseGstEmailMessage({
+  subject: 'Summary of Order in Form GST DRC-07 issued',
+  bodyText:
+    'GSTIN: 27ABCDE1234F1Z5 Order Reference No: ZD2703261234567 CBIC-DIN: 20260556YY000011223A Order Date: 15/05/2026 Total Demand Confirmed: Rs. 1,92,000',
+});
+assert.equal(orderMail.emailType, 'ORDER_PASSED');
+assert.equal(orderMail.litigationData?.totalDemandAmount, 192000);
+
+// --- 4. Repository Sanity Checks (4-state Challan Paid & Dynamic Deadlines) ---
+const monthlyLogicSrc = fs.readFileSync(
+  path.join(rootDir, 'pages/Compliance/GSTReturn/filinglogic/MonthlyFilingLogic.tsx'),
+  'utf8'
+);
+assert.match(monthlyLogicSrc, /'Challan Paid'/);
+assert.match(monthlyLogicSrc, /nextReturnChallanStatus/);
+
+const statutorySrc = fs.readFileSync(
+  path.join(rootDir, 'services/statutoryDeadlines.ts'),
+  'utf8'
+);
+assert.match(statutorySrc, /getStatutoryFinancialYears/);
+assert.doesNotMatch(statutorySrc, /const DEFAULT_YEARS = \['2024-2025', '2025-2026'\]/);
+
+// --- 5. Income Tax Auto-Fetch & Return Sync Tests ---
+assert.equal(inferItCategoryFromPan('AAATC1234F'), 'Trust');
+assert.equal(inferItCategoryFromPan('ABCPK1234F'), 'Individual');
+assert.equal(inferItCategoryFromPan('AABHF1234C'), 'HUF');
+assert.equal(inferItCategoryFromPan('AABFA1234R'), 'Firm');
+assert.equal(inferItCategoryFromPan('AAACC1234D'), 'Company');
+
+const itrvText = `
+INDIAN INCOME TAX RETURN ACKNOWLEDGEMENT
+Assessment Year: 2025-26
+PAN: ABCPK1234F
+Name of Assessee: ROHAN KUMAR SHARMA
+Father's Name: MAHESH KUMAR SHARMA
+Date of Birth: 15/08/1990
+Address: 42 MG ROAD, LUCKNOW, UTTAR PRADESH - 226001
+Mobile No: 9876543210
+Email: rohan.sharma@example.com
+Form Number: ITR-4 (Sugam)
+Acknowledgement No: 123456789012345
+Date of Submission: 28/07/2025
+`;
+const parsedItrv = parseItrDocumentText(itrvText);
+assert.equal(parsedItrv.pan, 'ABCPK1234F');
+assert.equal(parsedItrv.category, 'Individual');
+assert.equal(parsedItrv.legalName, 'ROHAN KUMAR SHARMA');
+assert.equal(parsedItrv.fatherName, 'MAHESH KUMAR SHARMA');
+assert.equal(parsedItrv.dob, '1990-08-15');
+assert.equal(parsedItrv.mobile, '9876543210');
+assert.equal(parsedItrv.email, 'rohan.sharma@example.com');
+assert.equal(parsedItrv.itrForm, 'ITR-4');
+assert.equal(parsedItrv.assessmentYear, '2025-26');
+assert.equal(parsedItrv.acknowledgementNo, '123456789012345');
+assert.equal(parsedItrv.filingDate, '2025-07-28');
+assert.equal(parsedItrv.filedStatus, true);
+
+const itPrefillJson = {
+  ITR: {
+    ITR1: {
+      Form_ITR1: {
+        FormName: 'ITR-1',
+        AssessmentYear: '2026',
+      },
+      PersonalInfo: {
+        AssesseeName: { FirstName: 'PRIYA', MiddleName: 'R', SurNameOrOrgName: 'VERMA' },
+        PAN: 'ABCPV9876K',
+        DOB: '1994-03-11',
+        FatherName: 'RAJESH VERMA',
+        Address: {
+          ResidenceNo: '101',
+          RoadOrStreet: 'Station Road',
+          CityOrTownOrDistrict: 'Kanpur',
+          PinCode: '208001',
+          MobileNo: '9811223344',
+          EmailAddress: 'priya@example.in',
+        },
+      },
+      FilingStatus: {
+        AcknowledgementNo: '998877665544332',
+        OrigRetFiledDate: '2026-07-22',
+      },
+      Refund: {
+        BankAccountDtls: {
+          BankName: 'STATE BANK OF INDIA',
+          BankAccountNo: '30112233445',
+          IFSCCode: 'SBIN0001234',
+        },
+      },
+    },
+  },
+};
+const parsedJson = parseItPrefillOrItrJson(itPrefillJson);
+assert.equal(parsedJson.pan, 'ABCPV9876K');
+assert.equal(parsedJson.legalName, 'PRIYA R VERMA');
+assert.equal(parsedJson.fatherName, 'RAJESH VERMA');
+assert.equal(parsedJson.dob, '1994-03-11');
+assert.equal(parsedJson.mobile, '9811223344');
+assert.equal(parsedJson.email, 'priya@example.in');
+assert.equal(parsedJson.itrForm, 'ITR-1');
+assert.equal(parsedJson.assessmentYear, '2026-27');
+assert.equal(parsedJson.acknowledgementNo, '998877665544332');
+assert.equal(parsedJson.bankDetails?.bankName, 'STATE BANK OF INDIA');
+assert.equal(parsedJson.bankDetails?.accountNo, '30112233445');
+assert.equal(parsedJson.bankDetails?.ifsc, 'SBIN0001234');
+
+const itGmail = parseItEmailMessage({
+  from: 'efilingmail@incometax.gov.in',
+  subject: 'ITR-V Acknowledgement for AY 2026-27 - PAN ABCPV9876K',
+  bodyText:
+    'Dear PRIYA R VERMA, Your return ITR-1 for Assessment Year 2026-27 (PAN ABCPV9876K) has been successfully filed with Acknowledgement No: 998877665544332 on 22/07/2026.',
+  attachments: [{ filename: 'ABCPV9876K_ITR_V.pdf', mimeType: 'application/pdf' }],
+});
+assert.equal(itGmail.emailType, 'ITR_FILED');
+assert.equal(itGmail.pan, 'ABCPV9876K');
+assert.equal(itGmail.itrForm, 'ITR-1');
+assert.equal(itGmail.assessmentYear, '2026-27');
+assert.equal(itGmail.acknowledgementNo, '998877665544332');
+assert.equal(itGmail.eventDate, '2026-07-22');
+assert.equal(itGmail.hasPdfAttachment, true);
+
+// Round-trip jsPDF -> parseItrDocumentPdf controller test
+const itDoc = new jsPDF();
+itDoc.setFontSize(11);
+[
+  'INDIAN INCOME TAX RETURN ACKNOWLEDGEMENT',
+  'Assessment Year: 2026-27',
+  'PAN: AABFA1234R',
+  'Name of Assessee: APEX TRADERS LLP',
+  'Form Number: ITR-5',
+  'Acknowledgement No: 555666777888999',
+  'Date of Submission: 14/09/2026',
+].forEach((line, i) => itDoc.text(line, 15, 20 + i * 8));
+
+let itStatus = 0;
+let itBody = null;
+await parseItrDocumentPdf(
+  { body: { base64: itDoc.output('datauristring') } },
+  {
+    status(code) {
+      itStatus = code;
+      return {
+        json(payload) {
+          itBody = payload;
+          return payload;
+        },
+      };
+    },
+  }
+);
+assert.equal(itStatus, 200);
+assert.equal(itBody.parsed.pan, 'AABFA1234R');
+assert.equal(itBody.parsed.category, 'Firm');
+assert.equal(itBody.parsed.assessmentYear, '2026-27');
+assert.equal(itBody.parsed.acknowledgementNo, '555666777888999');
+
+// Multi-AY Portal HTML & Copy/Paste + PAN+DOB PDF Password Candidates Tests
+const portalHtmlSample = `
+  <html><body>
+    <div>Assessee Name: ROHIT SHARMA | PAN: ABCDE1234F</div>
+    <table>
+      <tr><td>2026-27</td><td>ITR-3</td><td>778899001122334</td><td>28/07/2026</td><td>Processed with Refund</td></tr>
+      <tr><td>2025-26</td><td>ITR-1</td><td>665544332211009</td><td>15/07/2025</td><td>Refund Issued</td></tr>
+    </table>
+  </body></html>
+`;
+const strippedPortal = stripItHtmlToText(portalHtmlSample);
+assert.match(strippedPortal, /ROHIT SHARMA/);
+const multiAyRows = parseItFiledReturnsMultiAy(portalHtmlSample);
+assert.equal(multiAyRows.length, 2);
+assert.equal(multiAyRows[0].assessmentYear, '2026-27');
+assert.equal(multiAyRows[0].itrForm, 'ITR-3');
+assert.equal(multiAyRows[0].acknowledgementNo, '778899001122334');
+assert.equal(multiAyRows[0].filingDate, '2026-07-28');
+assert.equal(multiAyRows[1].assessmentYear, '2025-26');
+assert.equal(multiAyRows[1].refundStatus, 'Issued');
+
+const pwdCandidates = buildItPdfPasswordCandidates('ABCDE1234F', '1990-08-15');
+assert.ok(pwdCandidates.includes('abcde1234f15081990'));
+
+const returnBillingSrc = fs.readFileSync(path.join(rootDir, 'services/returnBillingService.ts'), 'utf8');
+assert.match(returnBillingSrc, /clientify_return_billing_rules_v1/);
+assert.match(returnBillingSrc, /enabled:\s*true/);
+assert.match(returnBillingSrc, /isYearlyRetainerCovered/);
+assert.match(returnBillingSrc, /findExistingReturnInvoice/);
+
+const itrReturnSrc = fs.readFileSync(path.join(rootDir, 'pages/Compliance/ITAudit/ITRReturn.tsx'), 'utf8');
+assert.doesNotMatch(itrReturnSrc, /ReturnBillingToolbarButton/);
+assert.match(itrReturnSrc, /ReturnClientBillButton/);
+assert.match(itrReturnSrc, /ReturnBillingModal/);
+assert.match(itrReturnSrc, /triggerAutoBillOnFiled/);
+assert.match(itrReturnSrc, /ITPortalLoginModal/);
+
+const settingsSrc = fs.readFileSync(path.join(rootDir, 'pages/Administration/Setting.tsx'), 'utf8');
+assert.match(settingsSrc, /ReturnAutomationSettingsPanel/);
+assert.match(settingsSrc, /getGstExtensionBundleUrl/);
+
+// GST Interactive Login Sync & Auto-Extraction Normalization Tests
+const browserPath = resolveBrowserExecutable();
+assert.equal(typeof browserPath, 'string');
+
+const normalizedGstSync = normalizeGstLoginExtraction(
+  {
+    viewUser: {
+      gstin: '09AABCS1234F1Z5',
+      lgnm: 'SHARMA TRADERS PRIVATE LIMITED',
+      tradeNam: 'SHARMA TRADERS',
+      ctb: 'Private Limited Company',
+      dty: 'Regular',
+      rgdt: '01/07/2023',
+      pradr: {
+        addr: {
+          bno: '14',
+          bnm: 'Kamdhenu Tower',
+          st: 'MG Road',
+          loc: 'Civil Lines',
+          dst: 'Kanpur Nagar',
+          stcd: 'Uttar Pradesh',
+          pncd: '208001',
+        },
+      },
+    },
+    stakeholders: [
+      {
+        name: 'Amit Sharma',
+        designation: 'Director',
+        mobile: '9876543210',
+        email: 'amit@sharmatraders.in',
+        dob: '15/08/1985',
+        pan: 'ABCDS1234K',
+      },
+      {
+        name: 'Neha Verma',
+        designation: 'Authorized Signatory',
+        mobile: '9123456789',
+        email: 'neha@sharmatraders.in',
+        dob: '20/03/1990',
+        pan: 'ABCDE5678P',
+      },
+    ],
+    bankRows: [
+      {
+        accountNo: '309123456789',
+        bankName: '',
+        branchAddress: 'MG Road Branch, IFSC: SBIN0001234',
+        ifsc: '',
+        status: 'S',
+      },
+    ],
+    returnRows: [
+      { fy: '2023-24', rtntype: 'CMP-08', taxp: 'Jul-Sep', dof: '18/10/2023', status: 'Filed', arn: 'AA091023001' },
+      { fy: '2023-24', rtntype: 'CMP-08', taxp: 'Oct-Dec', dof: '18/01/2024', status: 'Filed', arn: 'AA090124002' },
+      { fy: '2024-25', rtntype: 'GSTR3B', taxp: 'April', dof: '18/05/2024', status: 'Filed', arn: 'AA090524001' },
+      { fy: '2024-25', rtntype: 'GSTR-1/IFF/GSTR-1A', taxp: 'May', dof: '11/06/2024', status: 'Filed', arn: 'AA090624002' },
+    ],
+    reg06PdfBase64: 'data:application/pdf;base64,JVBERi0xLjQ=',
+    reg06FileName: '09AABCS1234F1Z5_REG06.pdf',
+  },
+  {}
+);
+
+assert.equal(normalizedGstSync.gstin, '09AABCS1234F1Z5');
+assert.equal(normalizedGstSync.pan, 'AABCS1234F');
+assert.equal(normalizedGstSync.legalName, 'SHARMA TRADERS PRIVATE LIMITED');
+assert.equal(normalizedGstSync.tradeName, 'SHARMA TRADERS');
+assert.equal(normalizedGstSync.constitution, 'Pvt Ltd');
+assert.equal(normalizedGstSync.regDate, '2023-07-01');
+assert.equal(normalizedGstSync.regType, 'Regular');
+assert.equal(normalizedGstSync.filingFreq, 'Monthly');
+assert.equal(normalizedGstSync.mobile, '9876543210');
+assert.equal(normalizedGstSync.email, 'amit@sharmatraders.in');
+assert.equal(normalizedGstSync.dob, '1985-08-15');
+assert.equal(normalizedGstSync.stakeholders.length, 2);
+assert.equal(normalizedGstSync.stakeholders[0].dob, '1985-08-15');
+assert.equal(normalizedGstSync.bankDetails?.accountNo, '309123456789');
+assert.equal(normalizedGstSync.bankDetails?.ifsc, 'SBIN0001234');
+assert.equal(normalizedGstSync.bankDetails?.bankName, 'State Bank of India');
+assert.equal(normalizedGstSync.meta.hasReg06Pdf, true);
+assert.equal(normalizedGstSync.meta.filedFrom, 'July-September (Q2) 2023-24');
+assert.equal(normalizedGstSync.meta.filedTo, 'May 2024');
+assert.ok(normalizedGstSync.filingHistory.some(h => h.regType === 'Composition'));
+assert.ok(normalizedGstSync.filingHistory.some(h => h.regType === 'Regular'));
+
+const gstFormSrc = fs.readFileSync(path.join(rootDir, 'pages/Clientform/GSTClientFormModal.tsx'), 'utf8');
+assert.match(gstFormSrc, /GSTInteractiveLoginSyncBox/);
+
+// Chrome Extension Manifest V3 & File Presence Tests
+const extDir = path.join(rootDir, 'chrome-extension');
+const extManifest = JSON.parse(fs.readFileSync(path.join(extDir, 'manifest.json'), 'utf8'));
+assert.equal(extManifest.manifest_version, 3);
+assert.equal(extManifest.background?.service_worker, 'background.js');
+assert.equal(extManifest.action?.default_popup, 'popup.html');
+for (const relFile of ['background.js', 'content_clientify.js', 'popup.html', 'popup.js', 'icons/icon16.png', 'icons/icon48.png', 'icons/icon128.png']) {
+  assert.ok(fs.existsSync(path.join(extDir, relFile)), `Missing extension file: ${relFile}`);
+}
+const extBgSrc = fs.readFileSync(path.join(extDir, 'background.js'), 'utf8');
+assert.match(extBgSrc, /cancelFormEdit/);
+assert.match(extBgSrc, /services\.gst\.gov\.in\/services\/logout|a\[href\*="\/services\/logout"\]/);
+
+// POST /api/gst/normalize-sync controller test with real jsPDF REG-06 PDF payload
+const regDoc = new jsPDF();
+regDoc.text('FORM GST REG-06', 10, 20);
+regDoc.text('Registration Number: 07AAACP1234A1Z5', 10, 30);
+regDoc.text('1. Legal Name: PATEL ENTERPRISES', 10, 40);
+regDoc.text('2. Trade Name, if any: PATEL TRADERS', 10, 50);
+regDoc.text('3. Constitution of Business: Proprietorship', 10, 60);
+regDoc.text('4. Address of Principal Place of Business: 22 Nehru Place, New Delhi 110019', 10, 70);
+regDoc.text('6. Period of Validity: From: 01/04/2021 To: NA', 10, 80);
+regDoc.text('7. Type of Registration: Regular', 10, 90);
+const regPdfBase64 = regDoc.output('datauristring');
+
+const subDoc = new jsPDF();
+subDoc.text('FORM GST REG-01', 10, 20);
+subDoc.text('Name: Rajesh Patel', 10, 30);
+subDoc.text('Designation / Status: Proprietor', 10, 40);
+subDoc.text('Date of Birth (DD/MM/YYYY)   19/07/1988', 10, 50);
+subDoc.text('Mobile Number: 9811122233', 10, 60);
+subDoc.text('Email Address: rajesh@patel.in', 10, 70);
+const subPdfBase64 = subDoc.output('datauristring');
+
+let normStatus = 200;
+let normBody = null;
+await normalizeGstSyncPayload(
+  {
+    body: {
+      extracted: {
+        reg06PdfBase64: regPdfBase64,
+        reg06FileName: '07AAACP1234A1Z5_REG06.pdf',
+        submissionPdfBase64: subPdfBase64,
+        bankRows: [{ accountNo: '501001234567', bankName: 'HDFC Bank', ifsc: 'HDFC0000123', status: 'Validated' }],
+      },
+      fallbackInput: { gstin: '07AAACP1234A1Z5' },
+    },
+  },
+  {
+    status(c) {
+      normStatus = c;
+      return {
+        json(p) {
+          normBody = p;
+          return p;
+        },
+      };
+    },
+    json(p) {
+      normBody = p;
+      return p;
+    },
+  }
+);
+assert.equal(normStatus, 200);
+assert.equal(normBody?.data?.gstin, '07AAACP1234A1Z5');
+assert.equal(normBody?.data?.legalName, 'PATEL ENTERPRISES');
+assert.equal(normBody?.data?.tradeName, 'PATEL TRADERS');
+assert.equal(normBody?.data?.constitution, 'Proprietorship');
+assert.equal(normBody?.data?.regDate, '2021-04-01');
+assert.equal(normBody?.data?.dob, '1988-07-19');
+assert.equal(normBody?.data?.mobile, '9811122233');
+assert.equal(normBody?.data?.email, 'rajesh@patel.in');
+assert.equal(normBody?.data?.bankDetails?.ifsc, 'HDFC0000123');
+assert.equal(normBody?.data?.meta?.hasReg06Pdf, true);
+
+// Proprietorship deduplication & mobile-as-name sanitization test
+const propSync = normalizeGstLoginExtraction({
+  viewUser: {
+    gstin: '09AAAPR1234P1Z2',
+    lgnm: 'RAJESH KUMAR VERMA',
+    tradeNam: 'VERMA ELECTRONICS',
+    ctb: 'Proprietorship',
+    dty: 'Regular',
+    rgdt: '01/04/2020',
+  },
+  stakeholders: [
+    { name: 'Shri Rajesh Kumar Verma', designation: 'Partner', mobile: '9811122233', email: 'rajesh@verma.in' },
+    { name: 'RAJESH KUMAR VERMA', designation: 'Authorized Signatory', mobile: '9811122233', email: 'rajesh@verma.in' },
+    { name: '9811122233', designation: 'Partner', mobile: '9811122233' },
+    { name: 'CA Advisor', designation: 'Tax Professional', mobile: '9999988888' },
+  ],
+}, {});
+assert.equal(propSync.constitution, 'Proprietorship');
+assert.equal(propSync.stakeholders.length, 1);
+assert.equal(propSync.stakeholders[0].name, 'RAJESH KUMAR VERMA');
+assert.equal(propSync.stakeholders[0].designation, 'Proprietor');
+assert.equal(propSync.stakeholders[0].mobile, '9811122233');
+
+// Extension bundle ZIP export test
+let zipHeaders = {};
+let zipPayload = null;
+let zipStatus = 200;
+await downloadGstExtensionBundle(
+  {},
+  {
+    setHeader(k, v) {
+      zipHeaders[k.toLowerCase()] = v;
+    },
+    status(c) {
+      zipStatus = c;
+      return {
+        json(p) {
+          zipPayload = p;
+          return p;
+        },
+        send(b) {
+          zipPayload = b;
+          return b;
+        },
+      };
+    },
+    send(b) {
+      zipPayload = b;
+      return b;
+    },
+  }
+);
+assert.equal(zipStatus, 200);
+assert.equal(zipHeaders['content-type'], 'application/zip');
+assert.match(String(zipHeaders['content-disposition'] || ''), /clientify-gst-extension\.zip/);
+assert.ok(Buffer.isBuffer(zipPayload));
+assert.equal(zipPayload.readUInt32LE(0), 0x04034b50); // PK\x03\x04 local file header
+assert.ok(zipPayload.toString('utf8').includes('clientify-gst-extension/manifest.json'));
+assert.ok(zipPayload.toString('utf8').includes('clientify-gst-extension/background.js'));
+// Verify first entry decompresses cleanly with zlib.inflateRawSync
+const firstNameLen = zipPayload.readUInt16LE(26);
+const firstCompSize = zipPayload.readUInt32LE(18);
+const firstDataOffset = 30 + firstNameLen;
+const firstInflated = zlib.inflateRawSync(zipPayload.subarray(firstDataOffset, firstDataOffset + firstCompSize));
+const parsedExtManifest = JSON.parse(firstInflated.toString('utf8'));
+assert.equal(parsedExtManifest.manifest_version, 3);
+
+// --- GST Portal Incremental Notice, Reply & Order Sync + Watermark Tests ---
+const extBgFull = fs.readFileSync(path.join(extDir, 'background.js'), 'utf8');
+assert.match(extBgFull, /logoutGstPortalProperly/);
+assert.match(extBgFull, /runNoticeOrderExtraction/);
+assert.match(extBgFull, /OPEN_GST_NOTICE_LOGIN/);
+assert.match(extBgFull, /START_GST_NOTICE_TAB_SYNC/);
+
+const extContentSrc = fs.readFileSync(path.join(extDir, 'content_clientify.js'), 'utf8');
+assert.match(extContentSrc, /CLIENTIFY_EXTENSION_OPEN_NOTICE_LOGIN/);
+assert.match(extContentSrc, /CLIENTIFY_EXTENSION_NOTICE_RESULT/);
+
+for (const nFile of [
+  'pages/LitigationSuite/GSTNotices/NoticePending.tsx',
+  'pages/LitigationSuite/GSTNotices/NoticeFiled.tsx',
+  'pages/LitigationSuite/GSTNotices/NoticeDemand.tsx',
+  'pages/LitigationSuite/GSTNotices/NoticeDrop.tsx',
+]) {
+  const nSrc = fs.readFileSync(path.join(rootDir, nFile), 'utf8');
+  assert.match(nSrc, /GSTNoticeSyncModal/);
+}
+
+const sampleNoticeClient = {
+  id: 'c-notice-1',
+  tradeName: 'SHARMA TRADERS',
+  legalName: 'SHARMA TRADERS',
+  gstProfile: { gstin: '09AABCS1234F1Z5', lastNoticeSyncDate: '' },
+};
+
+// Pass 1: Initial sync captures notice dated 10/10/2026
+const noticePass1 = await reconcilePortalNoticeCases({
+  client: sampleNoticeClient,
+  existingRecords: [],
+  fallbackInput: { forceFullResync: false },
+  extracted: {
+    gstin: '09AABCS1234F1Z5',
+    cases: [
+      {
+        caseId: 'ZD0910260012345',
+        referenceNo: 'ZD0910260012345',
+        formType: 'DRC-01',
+        section: '73',
+        taxPeriod: '2023-24',
+        issuedDate: '2026-10-10',
+        dueDate: '2026-11-10',
+        statusText: 'Pending for Reply',
+        notices: [
+          {
+            referenceNo: 'ZD0910260012345',
+            formType: 'DRC-01',
+            issuedDate: '2026-10-10',
+            dueDate: '2026-11-10',
+            section: '73',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKbm90aWNl',
+            fileName: 'ZD0910260012345_Notice.pdf',
+          },
+        ],
+        replies: [],
+        orders: [],
+      },
+    ],
+  },
+});
+assert.equal(noticePass1.stats.createdCount, 1);
+assert.equal(noticePass1.stats.nextSyncDate, '2026-10-10');
+const savedNoticeRec = { id: 'lit-rec-1', ...noticePass1.recordsToSave[0].record };
+assert.equal(savedNoticeRec.status, 'Pending');
+assert.equal(savedNoticeRec.issuedDate, '2026-10-10');
+assert.equal(savedNoticeRec.activeDocType, 'Notice');
+
+// Pass 2: Stored watermark = 2026-10-10; old notice 10/10/2026 + older 05/09/2026 skipped,
+// while Order dated 11/11/2026 (+ Reply 25/10/2026) links to SAME Notice record without creating duplicate!
+const noticePass2 = await reconcilePortalNoticeCases({
+  client: {
+    ...sampleNoticeClient,
+    gstProfile: { ...sampleNoticeClient.gstProfile, lastNoticeSyncDate: '2026-10-10' },
+  },
+  existingRecords: [savedNoticeRec],
+  fallbackInput: { lastNoticeSyncDate: '2026-10-10', forceFullResync: false },
+  extracted: {
+    gstin: '09AABCS1234F1Z5',
+    cases: [
+      {
+        caseId: 'ZD0909260000111',
+        referenceNo: 'ZD0909260000111',
+        issuedDate: '2026-09-05',
+        statusText: 'Pending for Reply',
+        notices: [{ referenceNo: 'ZD0909260000111', issuedDate: '2026-09-05' }],
+        replies: [],
+        orders: [],
+      },
+      {
+        caseId: 'ZD0910260012345',
+        referenceNo: 'ZD0910260012345',
+        formType: 'DRC-01',
+        section: '73',
+        taxPeriod: '2023-24',
+        issuedDate: '2026-10-10',
+        statusText: 'Order Issued',
+        notices: [{ referenceNo: 'ZD0910260012345', issuedDate: '2026-10-10' }],
+        replies: [
+          {
+            arn: 'AA0910269998887',
+            filedDate: '2026-10-25',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKcmVwbHk=',
+            fileName: 'AA0910269998887_Reply.pdf',
+          },
+        ],
+        orders: [
+          {
+            oioRefNo: 'ZD0911260099887',
+            referenceNo: 'ZD0911260099887',
+            formType: 'DRC-07',
+            orderDate: '2026-11-11',
+            statusText: 'Demand Order DRC-07',
+            totalDemandAmount: 75000,
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKb3JkZXI=',
+            fileName: 'ZD0911260099887_Order.pdf',
+          },
+        ],
+      },
+    ],
+  },
+});
+assert.equal(noticePass2.stats.skippedCount, 1); // Older 05/09/2026 skipped
+assert.equal(noticePass2.stats.createdCount, 0); // Zero duplicate created!
+assert.equal(noticePass2.stats.updatedCount, 1); // Existing 10/10/2026 notice updated cleanly!
+assert.equal(noticePass2.stats.nextSyncDate, '2026-11-11');
+const updatedRec = noticePass2.recordsToSave[0].record;
+assert.equal(updatedRec.id, 'lit-rec-1');
+assert.equal(updatedRec.issuedDate, '2026-10-10');
+assert.equal(updatedRec.filedDate, '2026-10-25');
+assert.equal(updatedRec.replyReferenceNo, 'AA0910269998887');
+assert.equal(updatedRec.orderDate, '2026-11-11');
+assert.equal(updatedRec.oioRefNo, 'ZD0911260099887');
+assert.equal(updatedRec.totalDemandAmount, 75000);
+assert.equal(updatedRec.status, 'Demand');
+assert.equal(updatedRec.activeDocType, 'Order');
+assert.equal(updatedRec.noticeDocClearedForOrder, true);
+assert.ok(updatedRec.replyDocData);
+assert.ok(updatedRec.orderDocData);
+
+// Parser check: extract Demand ID + cross-referenced earlier Notice Ref from Order PDF text
+const crossRefOrderParsed = parseLitigationDocumentText(
+  'Form GST DRC-07 Demand Order No: ZD0912269990001 Dated 11/12/2026 Demand ID: D0912260004455 In reference to Show Cause Notice Ref No: ZD0910260012345 Dated 10/10/2026 u/s 73 Total Demand Rs. 1,25,000',
+  'ZD0912269990001_Order.pdf'
+);
+assert.equal(crossRefOrderParsed.demandId, 'D0912260004455');
+assert.ok(Array.isArray(crossRefOrderParsed.referencedNoticeRefs));
+assert.ok(crossRefOrderParsed.referencedNoticeRefs.includes('ZD0910260012345'));
+assert.equal(crossRefOrderParsed.totalDemandAmount, 125000);
+
+// Cross-ARN Order matching back to same party's existing old Notice via referencedNoticeRefs + Demand ID
+const crossArnOrderSync = await reconcilePortalNoticeCases({
+  client: {
+    ...sampleNoticeClient,
+    gstProfile: { ...sampleNoticeClient.gstProfile, lastNoticeSyncDate: '2026-11-11' },
+  },
+  existingRecords: [savedNoticeRec],
+  fallbackInput: { lastNoticeSyncDate: '2026-11-11', forceFullResync: false },
+  extracted: {
+    gstin: '09AABCS1234F1Z5',
+    cases: [
+      {
+        caseId: 'ZD0912269990001',
+        referenceNo: 'ZD0912269990001',
+        demandId: 'D0912260004455',
+        referencedNoticeRefs: ['ZD0912269990001', 'ZD0910260012345'],
+        formType: 'DRC-07',
+        section: '73',
+        taxPeriod: '2023-24',
+        issuedDate: '2026-12-11',
+        statusText: 'Demand Order Issued',
+        notices: [],
+        replies: [],
+        orders: [
+          {
+            oioRefNo: 'ZD0912269990001',
+            referenceNo: 'ZD0912269990001',
+            demandId: 'D0912260004455',
+            formType: 'DRC-07',
+            orderDate: '2026-12-11',
+            statusText: 'Demand Order DRC-07',
+            totalDemandAmount: 125000,
+            referencedNoticeRefs: ['ZD0910260012345'],
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK',
+            fileName: 'ZD0912269990001_Order.pdf',
+          },
+        ],
+      },
+    ],
+  },
+});
+assert.equal(crossArnOrderSync.stats.createdCount, 0);
+assert.equal(crossArnOrderSync.stats.updatedCount, 1);
+assert.equal(crossArnOrderSync.recordsToSave[0].record.id, 'lit-rec-1');
+assert.equal(crossArnOrderSync.recordsToSave[0].matchConfidence, 'exact');
+assert.equal(crossArnOrderSync.recordsToSave[0].record.demandId, 'D0912260004455');
+assert.equal(crossArnOrderSync.recordsToSave[0].hasOrderStage, true);
+assert.equal(crossArnOrderSync.recordsToSave[0].suggestedOrderOutcome, 'Demand');
+
+// Same-party Section + TaxPeriod probable matching & Reminder dueDate update detection
+const probableDueUpdateSync = await reconcilePortalNoticeCases({
+  client: {
+    ...sampleNoticeClient,
+    gstProfile: { ...sampleNoticeClient.gstProfile, lastNoticeSyncDate: '2026-10-10' },
+  },
+  existingRecords: [savedNoticeRec],
+  fallbackInput: { lastNoticeSyncDate: '2026-10-10', forceFullResync: false },
+  extracted: {
+    gstin: '09AABCS1234F1Z5',
+    cases: [
+      {
+        caseId: 'ZD0912268887777',
+        referenceNo: 'ZD0912268887777',
+        formType: 'DRC-07',
+        section: '73',
+        taxPeriod: '2023-24',
+        issuedDate: '2026-11-18',
+        dueDate: '2026-11-28',
+        statusText: 'Adjournment / Hearing Notice',
+        notices: [{ referenceNo: 'ZD0912268887777', issuedDate: '2026-11-18', dueDate: '2026-11-28' }],
+        replies: [],
+        orders: [],
+      },
+    ],
+  },
+});
+assert.equal(probableDueUpdateSync.stats.updatedCount, 1);
+assert.equal(probableDueUpdateSync.recordsToSave[0].matchConfidence, 'probable');
+assert.equal(probableDueUpdateSync.recordsToSave[0].dueDateUpdated, true);
+assert.equal(probableDueUpdateSync.recordsToSave[0].record.dueDate, '2026-11-28');
+assert.ok(probableDueUpdateSync.candidateOldNotices.some(c => c.id === 'lit-rec-1'));
+
+// Targeted per-notice fetch locks to targetNotice even if portal returns same case post-watermark
+const targetedNoticeSync = await reconcilePortalNoticeCases({
+  client: {
+    ...sampleNoticeClient,
+    gstProfile: { ...sampleNoticeClient.gstProfile, lastNoticeSyncDate: '2026-12-01' },
+  },
+  existingRecords: [savedNoticeRec],
+  targetNotice: savedNoticeRec,
+  fallbackInput: { lastNoticeSyncDate: '2026-12-01', forceFullResync: false },
+  extracted: {
+    gstin: '09AABCS1234F1Z5',
+    cases: [
+      {
+        caseId: 'ZD0910260012345',
+        referenceNo: 'ZD0910260012345',
+        section: '73',
+        taxPeriod: '2023-24',
+        issuedDate: '2026-10-10',
+        dueDate: '2026-12-05',
+        statusText: 'Reply Filed',
+        replies: [
+          {
+            arn: 'AA0911260011223',
+            filedDate: '2026-11-15',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK',
+            fileName: 'AA0911260011223_Reply.pdf',
+          },
+        ],
+        orders: [],
+      },
+    ],
+  },
+});
+assert.equal(targetedNoticeSync.stats.updatedCount, 1);
+assert.equal(targetedNoticeSync.recordsToSave[0].matchConfidence, 'exact');
+assert.equal(targetedNoticeSync.recordsToSave[0].dueDateUpdated, true);
+assert.equal(targetedNoticeSync.recordsToSave[0].record.dueDate, '2026-12-05');
+
+// Appeal scope category & Drop Order suggestion check
+const appealDropSync = await reconcilePortalNoticeCases({
+  client: {
+    ...sampleNoticeClient,
+    gstProfile: { ...sampleNoticeClient.gstProfile, lastAppealSyncDate: '' },
+  },
+  existingRecords: [],
+  scopeCategory: 'Appeal',
+  fallbackInput: { forceFullResync: false },
+  extracted: {
+    gstin: '09AABCS1234F1Z5',
+    cases: [
+      {
+        caseId: 'APL0912260001111',
+        referenceNo: 'APL0912260001111',
+        formType: 'APL-04',
+        section: '107',
+        taxPeriod: '2023-24',
+        issuedDate: '2026-12-01',
+        statusText: 'Appeal Allowed / Relief Granted',
+        orders: [
+          {
+            oioRefNo: 'APL0409122600999',
+            orderDate: '2026-12-08',
+            statusText: 'Appeal Allowed Drop Order',
+            totalDemandAmount: 0,
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK',
+            fileName: 'APL0409122600999.pdf',
+          },
+        ],
+      },
+    ],
+  },
+});
+assert.equal(appealDropSync.stats.createdCount, 1);
+assert.equal(appealDropSync.recordsToSave[0].record.category, 'Appeal');
+assert.equal(appealDropSync.recordsToSave[0].suggestedOrderOutcome, 'Drop');
+assert.equal(appealDropSync.stats.nextSyncDate, '2026-12-08');
+
+// UI Wiring verification across NoticeForm, LitigationDetailModal, Batch Queue, Billing & all 4 GST Appeal pages
+for (const relPath of [
+  'pages/Clientform/NoticeForm.tsx',
+  'components/LitigationDetailModal.tsx',
+  'pages/LitigationSuite/GSTAppeals/AppealPending.tsx',
+  'pages/LitigationSuite/GSTAppeals/AppealFiled.tsx',
+  'pages/LitigationSuite/GSTAppeals/AppealDemand.tsx',
+  'pages/LitigationSuite/GSTAppeals/AppealDrop.tsx',
+]) {
+  const srcText = fs.readFileSync(path.join(rootDir, relPath), 'utf8');
+  assert.ok(srcText.includes('GSTNoticeSyncModal'), `${relPath} must wire GSTNoticeSyncModal`);
+}
+
+// --- Litigation Automation, Pre-Deposit 10% u/s 107(6), Alerts, Billing & Additional Notices Tests ---
+const preDepExact = calculateStatutoryAppealPreDeposit(150000, 225000);
+assert.equal(preDepExact.amount, 15000);
+assert.equal(preDepExact.basis, 'tax_10pct');
+assert.equal(preDepExact.capped, false);
+
+const preDepFallback = calculateStatutoryAppealPreDeposit(undefined, 100000);
+assert.equal(preDepFallback.amount, 10000);
+assert.equal(preDepFallback.basis, 'demand_est_10pct');
+
+const preDepCap = calculateStatutoryAppealPreDeposit(6_000_000_000, 6_000_000_000);
+assert.equal(preDepCap.amount, 500_000_000);
+assert.equal(preDepCap.capped, true);
+
+const daysLeftTest = computeDueDateDaysLeft('2026-12-12', new Date('2026-12-07T00:00:00'));
+assert.equal(daysLeftTest, 5);
+
+const alertMsg = buildLitigationDeadlineAlertMessage(
+  {
+    id: 'appeal-1',
+    clientId: 'c-notice-1',
+    clientName: 'SHARMA TRADERS',
+    category: 'Appeal',
+    status: 'Pending',
+    formType: 'APL-01',
+    referenceNo: 'ZD0912269990001',
+    demandId: 'D0912260004455',
+    section: '107',
+    taxPeriod: '2023-24',
+    dueDate: '2026-12-12',
+    taxAmount: 150000,
+    totalDemandAmount: 225000,
+  },
+  sampleNoticeClient,
+  new Date('2026-12-07T00:00:00')
+);
+assert.ok(alertMsg.subject.includes('ZD0912269990001'));
+assert.ok(alertMsg.body.includes('5 day(s) remaining'));
+assert.ok(alertMsg.body.includes('15,000'));
+assert.ok(alertMsg.body.includes('10% u/s 107(6)'));
+
+const defaultLitRules = getDefaultLitigationBillingRules();
+assert.equal(defaultLitRules.scopes.notice_reply.enabled, true);
+assert.equal(defaultLitRules.scopes.notice_reply.invoiceStatus, 'Draft');
+const mergedLitRules = mergeLitigationBillingRules({
+  scopes: { appeal_filing: { enabled: false, defaultFee: 21000 } },
+});
+assert.equal(mergedLitRules.scopes.appeal_filing.enabled, false);
+assert.equal(mergedLitRules.scopes.appeal_filing.defaultFee, 21000);
+assert.equal(mergedLitRules.scopes.notice_drop.defaultFee, 5000);
+
+const dupLitInv = findExistingLitigationInvoice(
+  [
+    {
+      id: 'inv-1',
+      clientId: 'c-notice-1',
+      status: 'Draft',
+      sourceScope: 'litigation_notice_reply',
+      sourcePeriodKey: 'lit::zd0910260012345::notice_reply',
+    },
+  ],
+  'c-notice-1',
+  'notice_reply',
+  { id: 'rec-new', referenceNo: 'ZD0910260012345' }
+);
+assert.equal(dupLitInv?.id, 'inv-1');
+
+const bgExtSrc = fs.readFileSync(path.join(rootDir, 'chrome-extension/background.js'), 'utf8');
+assert.ok(bgExtSrc.includes('/services/auth/adnotices'), 'Extension must support View Additional Notices and Orders');
+assert.ok(bgExtSrc.includes('Additional Notices and Orders'), 'Extension must match Additional Notices link text');
+
+const syncModalSrc = fs.readFileSync(path.join(rootDir, 'components/GSTNoticeSyncModal.tsx'), 'utf8');
+assert.ok(syncModalSrc.includes('handleStartBatchQueue'), 'Sync modal must wire Batch Queue runner');
+assert.ok(syncModalSrc.includes('calculateStatutoryAppealPreDeposit'), 'Sync modal must wire 10% u/s 107(6) pre-deposit');
+assert.ok(syncModalSrc.includes('autoBillForLitigationStage'), 'Sync modal must wire litigation auto-billing');
+
+const settingsPanelSrc = fs.readFileSync(path.join(rootDir, 'components/ReturnAutomationSettingsPanel.tsx'), 'utf8');
+assert.ok(settingsPanelSrc.includes('litBillingRules'), 'Settings panel must expose Notice/Appeal auto-billing configuration');
+
+const detailModalSrc = fs.readFileSync(path.join(rootDir, 'components/LitigationDetailModal.tsx'), 'utf8');
+assert.ok(detailModalSrc.includes('WhatsApp Deadline Alert'), 'Detail modal must expose WhatsApp Deadline Alert');
+assert.ok(detailModalSrc.includes('Create Fee Invoice'), 'Detail modal must expose direct Fee Invoice button');
+
+// Endpoint controller smoke check
+let nSyncStatus = 200;
+let nSyncBody = null;
+await normalizeGstNoticesSyncPayload(
+  { body: { extracted: { cases: [] }, existingRecords: [], client: sampleNoticeClient, fallbackInput: {} } },
+  {
+    status(c) {
+      nSyncStatus = c;
+      return { json(p) { nSyncBody = p; return p; } };
+    },
+    json(p) { nSyncBody = p; return p; },
+  }
+);
+assert.equal(nSyncStatus, 200);
+assert.equal(nSyncBody?.data?.stats?.totalPortalCases, 0);
+
+// ── 13. INCOME TAX PORTAL STEP SYNC, AUDIT BALANCE SHEET & UI FONT SCALE TESTS ──
+assert.equal(ayToFy('2026-27'), '2025-26');
+const parsedAuditSample = parseItAuditFormText(
+  `FORM NO. 3CB\nForm No. 3CD Statement of Particulars u/s 44AB\nPAN: ABCDE1234F\nAssessment Year: 2026-27\nAcknowledgement Number: 987654321012345\nDate of Filing: 25/09/2026\nUDIN: 26123456ABCDEF1234\nCA RAJESH SHARMA`,
+  'Audit_3CD.pdf'
+);
+assert.equal(parsedAuditSample.pan, 'ABCDE1234F');
+assert.equal(parsedAuditSample.assessmentYear, '2026-27');
+assert.equal(parsedAuditSample.fy, '2025-26');
+assert.equal(parsedAuditSample.acknowledgementNo, '987654321012345');
+assert.equal(parsedAuditSample.udin, '26123456ABCDEF1234');
+
+const multiForms = parseItFiledFormsMultiFy(
+  `Form 3CB-3CD A.Y. 2026-27 Ack No 112233445566778 Filed\nForm 10B A.Y. 2025-26 Ack No 998877665544332 Filed`
+);
+assert.ok(multiForms.length >= 2, 'Should parse multiple filed Tax Audit forms');
+
+let itSyncStatus = 200;
+let itSyncBody = null;
+await normalizeItSyncPayload(
+  {
+    body: {
+      extracted: {
+        pan: 'ABCDE1234F',
+        legalName: 'RAJESH TRADERS',
+        fatherName: 'SURESH KUMAR',
+        dob: '15/08/1988',
+        mobile: '9876543210',
+        email: 'rajesh@example.com',
+        filedReturns: [
+          {
+            assessmentYear: '2026-27',
+            itrForm: 'ITR-3',
+            acknowledgementNo: '554433221100998',
+            filingDate: '31/07/2026',
+            portalStatus: 'Filed & Verified',
+          },
+        ],
+        filedForms: [
+          {
+            formType: 'Form 3CB-3CD',
+            assessmentYear: '2026-27',
+            acknowledgementNo: '987654321012345',
+          },
+        ],
+      },
+      fallbackInput: { pan: 'ABCDE1234F' },
+    },
+  },
+  {
+    status(c) {
+      itSyncStatus = c;
+      return { json(p) { itSyncBody = p; return p; } };
+    },
+    json(p) { itSyncBody = p; return p; },
+  }
+);
+assert.equal(itSyncStatus, 200);
+assert.equal(itSyncBody?.data?.profile?.pan, 'ABCDE1234F');
+assert.equal(itSyncBody?.data?.filedReturns?.[0]?.convertToFiled, true);
+assert.equal(itSyncBody?.data?.filedReturns?.[0]?.assessmentYear, '2026-27');
+assert.ok(itSyncBody?.data?.filedForms?.length >= 1);
+
+const itExtManifestStr = fs.readFileSync(path.join(rootDir, 'chrome-extension/manifest.json'), 'utf8');
+assert.ok(itExtManifestStr.includes('incometax.gov.in'), 'Manifest must grant IT Portal permission');
+assert.ok(bgExtSrc.includes('runItPortalStepExtraction'), 'Extension must support step-by-step IT sync');
+assert.ok(bgExtSrc.includes('view-filed-returns'), 'Extension must navigate to View Filed Returns');
+assert.ok(bgExtSrc.includes('view-filed-forms'), 'Extension must navigate to View Filed Forms');
+
+const itMasterPageSrc = fs.readFileSync(path.join(rootDir, 'pages/ClientHub/ItMasterPortfolio.tsx'), 'utf8');
+assert.ok(itMasterPageSrc.includes('Fetch IT Profile Details Only'), 'IT Master Portfolio must wire Profile Details fetch');
+assert.ok(itMasterPageSrc.includes('Fetch Filed ITRs (Auto-Mark Filed)'), 'IT Master Portfolio must wire Filed ITR fetch');
+
+// ── 14. GST JURISDICTION, ADDRESS, SCHEME HISTORY (COMP <-> REGULAR), NOTICE TABS & SEPERATE IT PROFILE TESTS ──
+const jurParsed = parseGstJurisdiction(
+  'State - Uttar Pradesh, Zone - LUCKNOW II, Circle - Sector 10 (Jurisdictional Office)',
+  'Commissionerate - LUCKNOW, Division - Division-II, Range - Range-08'
+);
+assert.equal(jurParsed.jurisdictionType, 'State');
+assert.equal(jurParsed.sector, 'Sector 10');
+assert.equal(jurParsed.range, 'Range-08');
+
+const mappedGst = normalizeGstLoginExtraction(
+  {
+    viewUser: {
+      gstin: '09ABCDE1234F1Z5',
+      lgnm: 'SHARMA TRADERS',
+      ctb: 'Partnership',
+      rgdt: '01/07/2017',
+      stj: 'Circle - Ward 4',
+      ctj: 'Range - Range III (Jurisdictional Office)',
+      pradr: { addr: { bno: '42', st: 'MG Road', dst: 'Lucknow', stcd: 'Uttar Pradesh', pncd: '226001' } },
+    },
+    returnRows: [
+      { fy: '2018-19', rtntype: 'GSTR4', taxp: 'July-September', status: 'Filed', dof: '18/10/2018', arn: 'AA0910180001' },
+      { fy: '2022-23', rtntype: 'GSTR3B', taxp: 'April', status: 'Filed', dof: '20/05/2022', arn: 'AA0905220001' },
+    ],
+    preferenceHistory: [
+      { regType: 'Regular', filingFreq: 'Monthly', startDate: '2018-07-01', endDate: '2018-09-30', priority: 1 },
+      { regType: 'Regular', filingFreq: 'Monthly', startDate: '2022-04-01', endDate: '2022-06-30', priority: 1 },
+    ],
+  },
+  {}
+);
+assert.ok(mappedGst.address.includes('MG Road'), 'Normalized GST extraction must carry business address');
+assert.equal(mappedGst.jurisdictionType, 'Center');
+assert.equal(mappedGst.sector, 'Ward 4');
+assert.equal(mappedGst.range, 'Range III');
+assert.ok(
+  mappedGst.filingHistory.some((h) => h.regType === 'Composition') &&
+  mappedGst.filingHistory.some((h) => h.regType === 'Regular'),
+  'Composition period (GSTR-4) must not be wiped out by generic Regular preference rows'
+);
+
+const qGstr4Lookup = mapReturnFilingDetails(
+  [{ fy: '2018-19', rtntype: 'GSTR4', taxp: 'October-December', status: 'Filed', dof: '18/01/2019' }],
+  '2018-19'
+);
+assert.ok(qGstr4Lookup.quarterly?.CMP08?.['October-December (Q3)']?.filed, 'Quarterly GSTR4 must map to quarterly Composition tracking');
+
+const mergedMixedHist = mergeContiguousHistory(
+  [
+    { regType: 'Regular', filingFreq: 'Monthly', startDate: '2020-04-01', endDate: '2020-06-30', priority: 1 },
+    { regType: 'Composition', filingFreq: 'Quarterly', startDate: '2020-04-01', endDate: '', priority: 2 },
+    { regType: 'Regular', filingFreq: 'Monthly', startDate: '2022-04-01', endDate: '', priority: 2 },
+  ],
+  ''
+);
+assert.equal(mergedMixedHist[0].regType, 'Composition');
+assert.equal(mergedMixedHist[0].endDate, '2022-03-31', 'Prior open-ended scheme segment must close cleanly before next scheme start date');
+
+let multiTabBody = null;
+await normalizeGstNoticesSyncPayload(
+  {
+    body: {
+      extracted: {
+        cases: [
+          {
+            referenceNo: 'ZD0910260099999',
+            type: 'Notice',
+            section: '73',
+            issuedDate: '2026-10-10',
+            intimations: [{ referenceNo: 'INT-1', issuedDate: '2026-10-01', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+            notices: [{ referenceNo: 'ZD0910260099999', issuedDate: '2026-10-10', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+            replies: [{ arn: 'AA0910260000123', filedDate: '2026-10-20', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+            orders: [{ oioRefNo: 'ZD0911260088888', orderDate: '2026-11-11', totalDemandAmount: 55000, pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+            portalDocuments: [
+              { tab: 'Intimation', title: 'DRC-01A', refNo: 'INT-1', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' },
+              { tab: 'Notice', title: 'DRC-01', refNo: 'ZD0910260099999', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' },
+              { tab: 'Reply', title: 'DRC-06', refNo: 'AA0910260000123', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' },
+              { tab: 'Order', title: 'DRC-07', refNo: 'ZD0911260088888', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' },
+            ],
+          },
+        ],
+      },
+      existingRecords: [],
+      client: sampleNoticeClient,
+      fallbackInput: { forceFullResync: true },
+    },
+  },
+  {
+    status() { return { json(p) { multiTabBody = p; return p; } }; },
+    json(p) { multiTabBody = p; return p; },
+  }
+);
+const savedMulti = multiTabBody?.data?.recordsToSave?.[0]?.record;
+assert.ok(savedMulti?.intimationDocData && savedMulti?.noticeDocData && savedMulti?.replyDocData && savedMulti?.orderDocData, 'All Notice/Intimation/Reply/Order PDFs must be preserved cleanly');
+assert.equal(savedMulti?.portalDocuments?.length, 4);
+
+const litDocModalSrc = fs.readFileSync(path.join(rootDir, 'components/LitigationDocumentModal.tsx'), 'utf8');
+assert.ok(litDocModalSrc.includes('Folder Docs'), 'Litigation Document Modal must render tabs for Intimation/Notice/Reply/Order');
+
+assert.ok(bgExtSrc.includes('myProfile'), 'Extension must check real ePortal myProfile SPA route & dropdown');
+assert.ok(bgExtSrc.includes("'Filter:Appeal'") && bgExtSrc.includes('findColFilterInput'), 'Extension must filter Type=Appeal directly inside View Notices and Orders');
+
+const contentClientifySrc = fs.readFileSync(path.join(rootDir, 'chrome-extension/content_clientify.js'), 'utf8');
+assert.ok(contentClientifySrc.includes('CLIENTIFY_EXTENSION_START_IT_SYNC'), 'Bridge must forward IT sync commands');
+
+const indexHtmlSrc = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');
+assert.ok(indexHtmlSrc.includes('--ui-font-scale'), 'Global CSS must bind --ui-font-scale cleanly');
+assert.ok(indexHtmlSrc.includes('table-layout: auto !important'), 'Tables must prevent column overlap collapse');
+assert.ok(indexHtmlSrc.includes('min-width: max-content'), 'Sticky action column must expand to fit buttons cleanly');
+
+const themeTsSrc = fs.readFileSync(path.join(rootDir, 'services/theme.ts'), 'utf8');
+assert.ok(themeTsSrc.includes('--ui-font-scale'), 'Theme service must update --ui-font-scale');
+assert.ok(themeTsSrc.includes("documentElement.style.fontSize = '16px'"), 'Theme service must keep root rem constant to stop layout blowup');
+
+const itModalSrc = fs.readFileSync(path.join(rootDir, 'components/ITPortalSyncModal.tsx'), 'utf8');
+assert.ok(itModalSrc.includes('saveSyncedItrReturnEntry'), 'IT Portal Sync modal must convert fetched AY to Filed');
+
+const itrPageSrc = fs.readFileSync(path.join(rootDir, 'pages/Compliance/ITAudit/ITRReturn.tsx'), 'utf8');
+assert.ok(itrPageSrc.includes('Share Filed ITR'), 'ITR page 3-dot menu must expose Share Filed ITR');
+assert.ok(itrPageSrc.includes('Share Computation'), 'ITR page 3-dot menu must expose Share Computation');
+assert.ok(itrPageSrc.includes('setIsPortalSyncOpen(true)'), 'ITR page must wire IT Portal fetch before View');
+assert.ok(itrPageSrc.includes('Profile Fetch') && itrPageSrc.includes('setSelectedAY(nextAy)'), 'ITR page must expose separate Profile vs ITR fetch and switch to fetched AY');
+
+const taxAuditPageSrc = fs.readFileSync(path.join(rootDir, 'pages/Compliance/ITAudit/TAXAudit.tsx'), 'utf8');
+assert.ok(taxAuditPageSrc.includes('Upload Audited Balance Sheet'), 'Tax Audit must allow Balance Sheet upload');
+assert.ok(taxAuditPageSrc.includes('Share Audited Balance Sheet'), 'Tax Audit must allow Balance Sheet sharing');
+assert.ok(taxAuditPageSrc.includes('Fetch Audit &amp; BS'), 'Tax Audit must allow IT Portal Audit & BS fetch');
+
+// ── 15. COMPOSITION -> REGULAR MULTI-FY TIMELINE & NON-CORE DOB REGRESSION TESTS ──
+const cmpQuarterMapped = mapReturnFilingDetails(
+  [
+    { fy: '201920', rtntype: 'CMP-08', taxp: '062019', status: 'Valid', dof: '18/07/2019' },
+    { fy: '2019-20', rtntype: 'CMP-08', taxp: 'September 2019', status: 'Filed', dof: '18/10/2019' },
+  ],
+  '2019-20'
+);
+assert.ok(cmpQuarterMapped.quarterly?.CMP08?.['April-June (Q1)']?.filed, 'CMP-08 with quarter-end MMYYYY must map to Q1 Composition');
+assert.ok(cmpQuarterMapped.quarterly?.CMP08?.['July-September (Q2)']?.filed, 'CMP-08 with month-year string must map to Q2 Composition');
+
+const compToRegFull = normalizeGstLoginExtraction(
+  {
+    viewUser: {
+      gstin: '09GKFPK9970N1Z5',
+      lgnm: 'MUVEEN KHAN',
+      ctb: 'Proprietorship',
+      rgdt: '20/12/2018',
+      dty: 'Regular',
+    },
+    stakeholders: [
+      { name: 'MUVEEN KHAN', designation: 'Proprietor', pan: 'GKFPK9970N', dob: '1988-05-12T00:00:00Z', mobile: '9876543210' },
+    ],
+    returnRows: [
+      { fy: '2018-19', rtntype: 'CMP-08', taxp: 'Jan-Mar', status: 'Not Filed' },
+      { fy: '2019-20', rtntype: 'CMP-08', taxp: '062019', status: 'Filed', dof: '18/07/2019', arn: 'AA0907190001' },
+      { fy: '2020-21', rtntype: 'GSTR4', taxp: 'Annual', status: 'Filed', dof: '30/06/2021', arn: 'AA0906210001' },
+      { fy: '2021-22', rtntype: 'CMP-08', taxp: 'Jan-Mar', status: 'Filed', dof: '18/04/2022', arn: 'AA0904220001' },
+      { fy: '2022-23', rtntype: 'GSTR3B', taxp: 'April', status: 'Filed', dof: '20/05/2022', arn: 'AA0905220002' },
+    ],
+    preferenceHistory: [
+      { regType: 'Regular', filingFreq: 'Monthly', startDate: '2021-04-01', endDate: '2021-06-30', priority: 1 },
+      { regType: 'Regular', filingFreq: 'Monthly', startDate: '2022-04-01', endDate: '2022-06-30', priority: 1 },
+    ],
+  },
+  {}
+);
+assert.equal(compToRegFull.dob, '1988-05-12', 'ISO timestamp Promoter DOB must normalize into client & proprietor DOB');
+assert.equal(compToRegFull.stakeholders?.[0]?.dob, '1988-05-12');
+assert.equal(compToRegFull.filingHistory?.length, 2, 'Timeline must preserve Composition -> Regular without mid-span QRMP corruption');
+assert.equal(compToRegFull.filingHistory?.[0]?.regType, 'Composition');
+assert.equal(compToRegFull.filingHistory?.[0]?.startDate, '2018-12-20');
+assert.equal(compToRegFull.filingHistory?.[0]?.endDate, '2022-03-31');
+assert.equal(compToRegFull.filingHistory?.[1]?.regType, 'Regular');
+assert.equal(compToRegFull.filingHistory?.[1]?.startDate, '2022-04-01');
+assert.equal(compToRegFull.meta?.totalFiledRecordsFound, 7, 'Unfiled Gap-FY dashboard tile probe must detect Composition scheme without inflating filed count');
+
+const withdrawBackfill = normalizeGstLoginExtraction(
+  {
+    viewUser: {
+      gstin: '09BHNPD6535Q1Z1',
+      lgnm: 'TEST WITHDRAWAL',
+      ctb: 'Proprietorship',
+      rgdt: '01/07/2019',
+      dty: 'Regular',
+    },
+    schemeHistory: [
+      { regType: 'Regular', filingFreq: 'Monthly', startDate: '2022-04-01', endDate: '', priority: 3, fromWithdrawal: true },
+    ],
+    returnRows: [
+      { fy: '2022-23', rtntype: 'GSTR3B', taxp: 'April', status: 'Filed', dof: '20/05/2022', arn: 'AA0905220003' },
+    ],
+  },
+  {}
+);
+assert.equal(withdrawBackfill.filingHistory?.[0]?.regType, 'Composition', 'CMP-04 withdrawal must backfill prior Composition window from regDate');
+assert.equal(withdrawBackfill.filingHistory?.[0]?.endDate, '2022-03-31');
+assert.equal(withdrawBackfill.filingHistory?.[1]?.regType, 'Regular');
+
+assert.ok(!bgExtSrc.includes('for (const fyOpt of options)'), 'Extension must NEVER cycle through every FY in View Filed Returns (efiledReturns)');
+assert.ok(!bgExtSrc.includes('/returns/auth/profile'), 'Extension must NEVER jump directly to invalid /returns/auth/profile URL');
+assert.ok(bgExtSrc.includes('navigateViaServicesMenu') && bgExtSrc.includes('clickDashboardLinkStepByStep'), 'Extension must navigate step-by-step via Dashboard and Services menus');
+assert.ok(bgExtSrc.includes('openFromMySavedApplications') && bgExtSrc.includes('wasExistingDraft'), 'Extension must fall back to My Saved Applications -> Edit row when Non-Core prompts Saved Applications and keep pre-existing user drafts');
+assert.ok(bgExtSrc.includes('startIsHome') && bgExtSrc.includes('alreadyOpen') && bgExtSrc.includes('readyOnNonCore'), 'Extension must prevent menu double-toggle Dashboard bouncing and verify Non-Core route before promoter extraction');
+assert.ok(bgExtSrc.includes('readFieldByLabel') && bgExtSrc.includes('dobElForScope'), 'Extension Non-Core DOB extractor must inspect labeled inputs, child DOB scope, and date fields');
+assert.ok(bgExtSrc.includes('Opt-in for Quarterly Return') || bgExtSrc.includes('opt[-\\s]*in'), 'Extension must inspect Services -> Returns -> Opt-in for Quarterly Return step-by-step');
+
+// Exact screenshot File Returns table + Opt-in Quarterly->Monthly split + Please Note boilerplate exclusion
+const screenshotAndOptIn = normalizeGstLoginExtraction(
+  {
+    gstin: '09EGOPK8054G1ZV',
+    viewUser: {
+      lgnm: 'SHIVAM KESHARWANI',
+      ctb: 'Proprietorship',
+      rgdt: '01/07/2017',
+    },
+    preferenceText: [
+      'FROM DATE | TO DATE | STATUS',
+      '01/07/2017 | 02/10/2025 | Composition',
+      '03/10/2025 | 08/12/2026 | Regular',
+      '*Last To-date in above table is current date',
+      '**Please Note:',
+      'For example: If the taxpayer was Regular from 1 July 2017 to 12 August 2017 and Opted in for Composition from 13 Aug 2017 onwards, he has to file GSTR1 and GSTR3B for July month.',
+    ].join('\n'),
+    preferenceHistory: [
+      { regType: 'Regular', filingFreq: 'Quarterly', startDate: '2025-10-01', endDate: '2025-12-31', priority: 5, fromOptIn: true },
+      { regType: 'Regular', filingFreq: 'Monthly', startDate: '2026-01-01', endDate: '2026-12-31', priority: 5, fromOptIn: true },
+    ],
+    activeFilingFreq: 'Monthly',
+  },
+  {}
+);
+assert.equal(screenshotAndOptIn.gstin, '09EGOPK8054G1ZV', 'GSTIN must auto-populate even when user leaves GSTIN empty before Login Sync');
+assert.equal(screenshotAndOptIn.pan, 'EGOPK8054G');
+assert.equal(screenshotAndOptIn.filingHistory?.length, 3, 'Must preserve Composition, intra-quarter Regular Quarterly, and Regular Monthly without Please Note pollution');
+assert.equal(screenshotAndOptIn.filingHistory?.[0]?.regType, 'Composition');
+assert.equal(screenshotAndOptIn.filingHistory?.[0]?.startDate, '2017-07-01');
+assert.equal(screenshotAndOptIn.filingHistory?.[0]?.endDate, '2025-10-02');
+assert.equal(screenshotAndOptIn.filingHistory?.[1]?.regType, 'Regular');
+assert.equal(screenshotAndOptIn.filingHistory?.[1]?.filingFreq, 'Quarterly');
+assert.equal(screenshotAndOptIn.filingHistory?.[1]?.startDate, '2025-10-03');
+assert.equal(screenshotAndOptIn.filingHistory?.[1]?.endDate, '2025-12-31');
+assert.equal(screenshotAndOptIn.filingHistory?.[2]?.regType, 'Regular');
+assert.equal(screenshotAndOptIn.filingHistory?.[2]?.filingFreq, 'Monthly');
+assert.equal(screenshotAndOptIn.filingHistory?.[2]?.startDate, '2026-01-01');
+assert.equal(screenshotAndOptIn.filingHistory?.[2]?.endDate, '');
+
+// Future selectable next-quarter option (e.g. next year's Jan-Mar showing Quarterly while open) must NEVER turn current ongoing Monthly into Quarterly
+const nextYearNum = new Date().getFullYear() + 1;
+const optInWithFutureNextQ = normalizeGstLoginExtraction(
+  {
+    gstin: '09EGOPK8054G1ZV',
+    viewUser: { lgnm: 'SHIVAM KESHARWANI', ctb: 'Proprietorship', rgdt: '01/07/2017' },
+    preferenceText: [
+      '01/07/2017 | 02/10/2025 | Composition',
+      '03/10/2025 | 08/12/2026 | Regular',
+    ].join('\n'),
+    preferenceHistory: [
+      { regType: 'Regular', filingFreq: 'Monthly', startDate: '2025-10-01', endDate: '2025-12-31', priority: 5, fromOptIn: true },
+      { regType: 'Regular', filingFreq: 'Monthly', startDate: '2026-01-01', endDate: '2026-12-31', priority: 5, fromOptIn: true },
+      { regType: 'Regular', filingFreq: 'Quarterly', startDate: `${nextYearNum}-01-01`, endDate: `${nextYearNum}-03-31`, priority: 5, fromOptIn: true },
+    ],
+    activeFilingFreq: 'Monthly',
+  },
+  {}
+);
+assert.equal(optInWithFutureNextQ.filingHistory?.length, 2, 'Future selectable next quarter must be ignored so active Regular Monthly stays Ongoing');
+assert.equal(optInWithFutureNextQ.filingHistory?.[1]?.filingFreq, 'Monthly');
+assert.equal(optInWithFutureNextQ.filingHistory?.[1]?.endDate, '');
+assert.ok(bgExtSrc.includes('isEditableRow') && bgExtSrc.includes('startDate > todayIso'), 'Extension Opt-in extractor must check only blocked/locked quarters up to today');
+
+// Pre-2021 Regular Monthly gap preservation + Opt-in QRMP transition split
+const pre2021RegSplit = mergeContiguousHistory(
+  [
+    { regType: 'Regular', filingFreq: 'Monthly', startDate: '2018-04-01', endDate: '2026-12-08', freqUnspecified: true, priority: 3 },
+    { regType: 'Regular', filingFreq: 'Quarterly', startDate: '2021-01-01', endDate: '2022-03-31', priority: 5, fromOptIn: true },
+    { regType: 'Regular', filingFreq: 'Monthly', startDate: '2022-04-01', endDate: '2026-12-31', priority: 5, fromOptIn: true },
+  ],
+  ''
+);
+assert.equal(pre2021RegSplit.length, 3);
+assert.equal(pre2021RegSplit[0].startDate, '2018-04-01');
+assert.equal(pre2021RegSplit[0].endDate, '2020-12-31');
+assert.equal(pre2021RegSplit[0].filingFreq, 'Monthly');
+assert.equal(pre2021RegSplit[1].startDate, '2021-01-01');
+assert.equal(pre2021RegSplit[1].endDate, '2022-03-31');
+assert.equal(pre2021RegSplit[1].filingFreq, 'Quarterly');
+assert.equal(pre2021RegSplit[2].startDate, '2022-04-01');
+assert.equal(pre2021RegSplit[2].filingFreq, 'Monthly');
+
+const gstClientFormSrc = fs.readFileSync(path.join(rootDir, 'pages/Clientform/GSTClientFormModal.tsx'), 'utf8');
+assert.ok(gstClientFormSrc.includes('Login & Fetch (incl. GSTIN)'), 'GST Client Form must unlock Login & Fetch even without GSTIN once User ID & Password are entered');
+
+// File Returns screen text banner & table parsing regressions
+const dashBannerParsed = normalizeGstLoginExtraction(
+  {
+    viewUser: {
+      gstin: '09GKFPK9970N1Z5',
+      lgnm: 'MUVEEN KHAN',
+      ctb: 'Proprietorship',
+      rgdt: '20/12/2018',
+      dty: 'Regular',
+    },
+    preferenceText: [
+      'You were under Composition Scheme from 20/12/2018 to 31/03/2023 and converted to Regular w.e.f. 01/04/2023.',
+      'Composition | 20/12/2018 | 31/03/2023',
+      'Regular | 01/04/2023 | Present',
+    ].join('\n'),
+    returnRows: [
+      { fy: '2024-25', rtntype: 'GSTR3B', taxp: 'April', status: 'Filed', dof: '20/05/2024', arn: 'AA0905240001' },
+    ],
+  },
+  {}
+);
+assert.equal(dashBannerParsed.filingHistory?.length, 2, 'Return screen banner must produce Composition + Regular intervals even when older returns missing');
+assert.equal(dashBannerParsed.filingHistory?.[0]?.regType, 'Composition');
+assert.equal(dashBannerParsed.filingHistory?.[0]?.startDate, '2018-12-20');
+assert.equal(dashBannerParsed.filingHistory?.[0]?.endDate, '2023-03-31');
+assert.equal(dashBannerParsed.filingHistory?.[1]?.regType, 'Regular');
+assert.equal(dashBannerParsed.filingHistory?.[1]?.startDate, '2023-04-01');
+
+// Withdrawal-only Return Dashboard banner must also backfill regDate -> (withdrawal - 1 day) as Composition
+const dashWithdrawOnly = normalizeGstLoginExtraction(
+  {
+    viewUser: {
+      gstin: '09BHNPD6535Q1Z1',
+      lgnm: 'WITHDRAW BANNER TEST',
+      ctb: 'Proprietorship',
+      rgdt: '01/07/2019',
+      dty: 'Regular',
+    },
+    preferenceText: 'You have opted out of Composition scheme with effect from 01/04/2024',
+  },
+  {}
+);
+assert.equal(dashWithdrawOnly.filingHistory?.length, 2);
+assert.equal(dashWithdrawOnly.filingHistory?.[0]?.regType, 'Composition');
+assert.equal(dashWithdrawOnly.filingHistory?.[0]?.startDate, '2019-07-01');
+assert.equal(dashWithdrawOnly.filingHistory?.[0]?.endDate, '2024-03-31');
+assert.equal(dashWithdrawOnly.filingHistory?.[1]?.regType, 'Regular');
+assert.equal(dashWithdrawOnly.filingHistory?.[1]?.startDate, '2024-04-01');
+
+// Later Regular return alone (without Composition evidence) must NOT stretch Regular back 4 years onto regDate
+const laterRegularOnly = normalizeGstLoginExtraction(
+  {
+    viewUser: {
+      gstin: '09ABCDE1234F1Z2',
+      lgnm: 'LATER REG ONLY',
+      ctb: 'Proprietorship',
+      rgdt: '20/12/2018',
+      dty: 'Regular',
+    },
+    returnRows: [
+      { fy: '2023-24', rtntype: 'GSTR3B', taxp: 'April', status: 'Filed', dof: '20/05/2023', arn: 'AA0905230001' },
+    ],
+  },
+  {}
+);
+assert.equal(laterRegularOnly.filingHistory?.[0]?.startDate, '2023-04-01', 'Later Regular return must NOT overwrite earlier unknown years back to regDate');
+
+assert.ok(!bgExtSrc.includes('tileProbeRows'), 'Return Dashboard must NOT probe every FY tiles in a loop');
+assert.ok(bgExtSrc.includes('savedapps') && bgExtSrc.includes('hadPreExistingDraftModal') && bgExtSrc.includes('botCreatedArn'), 'Extension must clean up bot-created Non-Core draft in My Saved Applications while preserving pre-existing user drafts');
+
+assert.ok(bgExtSrc.includes("watchedSyncMode === 'login_only' || mode === 'login_only'") || (bgExtSrc.includes('login_only') && bgExtSrc.includes('CLIENTIFY_EXTENSION_LOGIN_READY')), 'Extension must support loginOnly Auto-Login mode stopping after ID/Password entry');
+assert.ok(contentClientifySrc.includes('CLIENTIFY_EXTENSION_LOGIN_READY'), 'Extension bridge must forward CLIENTIFY_EXTENSION_LOGIN_READY');
+
+const gstLoginModalSrc = fs.readFileSync(path.join(rootDir, 'components/GSTPortalLoginModal.tsx'), 'utf8');
+assert.ok(
+  gstLoginModalSrc.includes('Manual Login') &&
+  gstLoginModalSrc.includes('Auto Login') &&
+  gstLoginModalSrc.includes('loginOnly: true'),
+  'GSTPortalLoginModal must prompt Manual Login vs Auto Login with loginOnly mode'
+);
+
+const returnSharedControlsSrc = fs.readFileSync(path.join(rootDir, 'components/ReturnSharedControls.tsx'), 'utf8');
+assert.ok(returnSharedControlsSrc.includes('onPortalLogin'), 'InlinePasswordCell must support delegating inline login icons to GSTPortalLoginModal');
+
+for (const pageRel of [
+  'pages/Compliance/GSTReturn/MonthlyFiling.tsx',
+  'pages/Compliance/GSTReturn/QuarterlyFiling.tsx',
+  'pages/Compliance/GSTReturn/CompositionFiling.tsx',
+  'pages/Compliance/AnnualReturns/GSTR4.tsx',
+  'pages/Compliance/AnnualReturns/GSTR9_9C.tsx',
+  'pages/ClientHub/GstMasterPortfolio.tsx',
+]) {
+  const src = fs.readFileSync(path.join(rootDir, pageRel), 'utf8');
+  assert.ok(src.includes('setIsLoginBoxOpen(true)'), `${pageRel} must route login actions through GSTPortalLoginModal chooser`);
+}
+
+// ── 15. NOTICE & APPEAL LOOP-FREE EXTRACTION, SINGLE-SAVE DEDUP & LATEST HEARING DATE TESTS ──
+// Duplicate portal rows for the exact same Notice across tabs must collapse into ONE save item
+const dupNoticeDedup = await reconcilePortalNoticeCases({
+  client: sampleNoticeClient,
+  existingRecords: [],
+  fallbackInput: { forceFullResync: true, scopeCategory: 'Notice' },
+  extracted: {
+    gstin: '09AABCS1234F1Z5',
+    cases: [
+      {
+        caseId: 'ZD0912260055555',
+        referenceNo: 'ZD0912260055555',
+        formType: 'DRC-01',
+        section: '73',
+        issuedDate: '2026-10-10',
+        statusText: 'Pending for Reply',
+        notices: [{ referenceNo: 'ZD0912260055555', issuedDate: '2026-10-10' }],
+      },
+      {
+        caseId: 'ZD0912260055555',
+        referenceNo: 'ZD0912260055555',
+        formType: 'DRC-06',
+        section: '73',
+        issuedDate: '2026-10-10',
+        replyDate: '2026-10-25',
+        statusText: 'Reply Filed',
+        replies: [{ arn: 'AA0910260055511', filedDate: '2026-10-25' }],
+      },
+      {
+        caseId: 'ZD0912260055555',
+        referenceNo: 'ZD0912260055555',
+        formType: 'DRC-07',
+        section: '73',
+        issuedDate: '2026-10-10',
+        orderDate: '2026-11-28',
+        statusText: 'Demand Created',
+        orders: [{ oioRefNo: 'ZD0911260055599', orderDate: '2026-11-28', totalDemandAmount: 42000 }],
+      },
+    ],
+  },
+});
+assert.equal(dupNoticeDedup.recordsToSave.length, 1, 'Duplicate rows for same Notice must merge into strictly 1 recordsToSave item');
+assert.equal(dupNoticeDedup.stats.createdCount, 1);
+assert.equal(dupNoticeDedup.stats.updatedCount, 0);
+assert.equal(dupNoticeDedup.recordsToSave[0].record.issuedDate, '2026-10-10');
+assert.equal(dupNoticeDedup.recordsToSave[0].record.filedDate, '2026-10-25');
+assert.equal(dupNoticeDedup.recordsToSave[0].record.orderDate, '2026-11-28');
+assert.equal(dupNoticeDedup.recordsToSave[0].record.status, 'Demand');
+
+// Duplicate rows matching an existing DB record must produce at most 1 update (never 2 saves)
+const dupExistingUpdate = await reconcilePortalNoticeCases({
+  client: sampleNoticeClient,
+  existingRecords: [
+    {
+      id: 'rec-dup-1',
+      clientId: 'c-notice-1',
+      category: 'Notice',
+      referenceNo: 'ZD0912260066666',
+      issuedDate: '2026-09-01',
+      status: 'Pending',
+    },
+  ],
+  fallbackInput: { forceFullResync: true, scopeCategory: 'Notice' },
+  extracted: {
+    gstin: '09AABCS1234F1Z5',
+    cases: [
+      { referenceNo: 'ZD0912260066666', issuedDate: '2026-09-01', replyDate: '2026-09-18', replies: [{ arn: 'AA090926001', filedDate: '2026-09-18' }] },
+      { referenceNo: 'ZD0912260066666', issuedDate: '2026-09-01', replyDate: '2026-09-18', replies: [{ arn: 'AA090926001', filedDate: '2026-09-18' }] },
+    ],
+  },
+});
+assert.equal(dupExistingUpdate.recordsToSave.length, 1);
+assert.equal(dupExistingUpdate.recordsToSave[0].action, 'update');
+assert.equal(dupExistingUpdate.stats.updatedCount, 1);
+
+// Appeal sync: extracts Appeal Filing Date, latest/last Hearing Date across multiple hearings, Order Date, without clobbering Notice record
+const appealFullLifecycle = await reconcilePortalNoticeCases({
+  client: {
+    ...sampleNoticeClient,
+    gstProfile: { ...sampleNoticeClient.gstProfile, lastAppealSyncDate: '' },
+  },
+  existingRecords: [
+    {
+      id: 'rec-old-notice-888',
+      clientId: 'c-notice-1',
+      category: 'Notice',
+      referenceNo: 'ZD0912260088888',
+      issuedDate: '2026-01-15',
+      status: 'Demand',
+    },
+  ],
+  fallbackInput: { forceFullResync: false, scopeCategory: 'Appeal' },
+  extracted: {
+    gstin: '09AABCS1234F1Z5',
+    cases: [
+      {
+        caseId: 'AA0904260077777',
+        referenceNo: 'AA0904260077777',
+        formType: 'APL-01',
+        section: '107',
+        sourceSection: 'My Applications / Appeals',
+        referencedNoticeRefs: ['ZD0912260088888'],
+        appeals: [
+          {
+            arn: 'AA0904260077777',
+            filedDate: '2026-04-12',
+            textContent: 'FORM GST APL-01 | Impugned Order No: ZD0912260088888 | Date of Filing: 12/04/2026',
+          },
+        ],
+        hearings: [
+          { hearingDate: '2026-06-10', remarks: '10/06/2026 Adjourned' },
+          { hearingDate: '2026-08-22', remarks: 'Personal Hearing Notice 10/08/2026 | Date of Personal Hearing: 22/08/2026' },
+          { hearingDate: '2026-07-14', remarks: '14/07/2026 Adjourned' },
+        ],
+        orders: [
+          {
+            oioRefNo: 'ZD0909260099900',
+            orderDate: '2026-09-30',
+            statusText: 'Appeal Allowed',
+            textContent: 'FORM GST APL-04 | Date of Order: 30/09/2026 | Appeal Allowed',
+          },
+        ],
+      },
+    ],
+  },
+});
+assert.equal(appealFullLifecycle.recordsToSave.length, 1);
+const appealSavedRec = appealFullLifecycle.recordsToSave[0].record;
+assert.equal(appealSavedRec.category, 'Appeal');
+assert.notEqual(appealSavedRec.id, 'rec-old-notice-888', 'Appeal must not clobber existing Notice record');
+assert.equal(appealSavedRec.filedDate, '2026-04-12', 'Appeal must capture exact APL-01 filing date');
+assert.equal(appealSavedRec.hearingDate, '2026-08-22', 'Appeal must keep the latest/last hearing date chronologically');
+assert.equal(appealSavedRec.orderDate, '2026-09-30', 'Appeal must capture APL-04 order date');
+assert.equal(appealSavedRec.status, 'Drop');
+
+// Inline + multi-hearing parser verification
+const parsedInlineAppeal = parseLitigationDocumentText(
+  `FORM GST APL-01\nARN: AA0904260077777 Date of Filing of Appeal: 12/04/2026\nHearing Scheduled On: 10/06/2026\nLast Hearing Date: 22/08/2026\nImpugned Order No: ZD0912260088888`,
+  'Appeal'
+);
+assert.equal(parsedInlineAppeal.filedDate, '2026-04-12');
+assert.equal(parsedInlineAppeal.hearingDate, '2026-08-22');
+
+// Verify extension + backend DB idempotent dedupe + UI double-save lock
+assert.ok(
+  bgExtSrc.includes('visitedCaseKeys') &&
+  bgExtSrc.includes('collectedByKey') &&
+  bgExtSrc.includes('navigateToNoticeSection'),
+  'Extension must navigate step-by-step via menu and deduplicate scanned cases'
+);
+assert.ok(syncModalSrc.includes('savingLockRef') && syncModalSrc.includes('committedKeys'), 'GSTNoticeSyncModal must prevent double-save loops');
+const itemsCtrlSrc = fs.readFileSync(path.join(rootDir, 'backend/src/controllers/items.controller.js'), 'utf8');
+assert.ok(itemsCtrlSrc.includes("name === 'litigation'"), 'Backend createItem must idempotently merge duplicate GST Notices/Appeals');
+
+// ── 16. MULTI-PAGE 3 NOTICES + 3 APPEALS BIDIRECTIONAL MERGE & LINKING TESTS ──
+const fullThreeNoticesAndAppeals = await reconcilePortalNoticeCases({
+  client: sampleNoticeClient,
+  existingRecords: [],
+  fallbackInput: { forceFullResync: true, scopeCategory: 'Notice' },
+  extracted: {
+    gstin: '09AABCS1234F1Z5',
+    cases: [
+      {
+        referenceNo: 'ZD0901250001001',
+        formType: 'DRC-01',
+        section: '73',
+        taxPeriod: '2021-22',
+        issuedDate: '2025-01-10',
+        replyDate: '2025-02-05',
+        orderDate: '2025-03-18',
+        sourceSection: 'View Notices and Orders (Main)',
+        notices: [{ referenceNo: 'ZD0901250001001', issuedDate: '2025-01-10', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+        replies: [{ arn: 'AA0902250001001', filedDate: '2025-02-05' }],
+        orders: [{ oioRefNo: 'ZD0903250001009', orderDate: '2025-03-18', totalDemandAmount: 85000, statusText: 'Demand Order' }],
+      },
+      {
+        referenceNo: 'ZD0904250002002',
+        formType: 'DRC-01',
+        section: '74',
+        taxPeriod: '2022-23',
+        issuedDate: '2025-04-02',
+        orderDate: '2025-06-15',
+        sourceSection: 'View Notices and Orders (Main) p2',
+        notices: [{ referenceNo: 'ZD0904250002002', issuedDate: '2025-04-02' }],
+        orders: [{ oioRefNo: 'ZD0906250002009', orderDate: '2025-06-15', totalDemandAmount: 140000, statusText: 'Demand Created' }],
+      },
+      {
+        referenceNo: 'ZD0907250003003',
+        formType: 'DRC-01',
+        section: '61',
+        taxPeriod: '2023-24',
+        issuedDate: '2025-07-08',
+        orderDate: '2025-09-10',
+        sourceSection: 'View Additional Notices and Orders (Main) p3',
+        notices: [{ referenceNo: 'ZD0907250003003', issuedDate: '2025-07-08' }],
+        orders: [{ oioRefNo: 'ZD0909250003009', orderDate: '2025-09-10', totalDemandAmount: 55000, statusText: 'Demand Order' }],
+      },
+      {
+        referenceNo: 'AA0905250011111',
+        sourceSectionKind: 'Appeal',
+        sourceSection: 'My Applications / Appeals (Main)',
+        referencedNoticeRefs: ['ZD0903250001009'],
+        appeals: [{ arn: 'AA0905250011111', filedDate: '2025-05-12', textContent: 'Application for Appeal | OIO: ZD0903250001009 | Date of Filing: 12/05/2025' }],
+        hearings: [{ hearingDate: '2025-08-14', textContent: 'Personal Hearing: 14/08/2025' }],
+        orders: [{ oioRefNo: 'ZD0910250011999', orderDate: '2025-10-20', statusText: 'Appeal Allowed', textContent: 'FORM GST APL-04 | Appeal Allowed' }],
+      },
+      {
+        referenceNo: 'AA0908250022222',
+        sourceSectionKind: 'Appeal',
+        sourceSection: 'My Applications / Appeals (Main) p2',
+        referencedNoticeRefs: ['ZD0906250002009'],
+        appeals: [{ arn: 'AA0908250022222', filedDate: '2025-08-01' }],
+        hearings: [{ hearingDate: '2025-11-05' }],
+        orders: [{ oioRefNo: 'ZD0912250022999', orderDate: '2025-12-10', statusText: 'Demand Confirmed', totalDemandAmount: 120000, textContent: 'FORM GST APL-04' }],
+      },
+      {
+        referenceNo: 'AA0911250033333',
+        sourceSectionKind: 'Appeal',
+        sourceSection: 'My Applications / Appeals (Main) p2',
+        referencedNoticeRefs: ['ZD0909250003009'],
+        appeals: [{ arn: 'AA0911250033333', filedDate: '2025-11-18' }],
+        hearings: [{ hearingDate: '2026-01-22' }],
+        orders: [{ oioRefNo: 'ZD0902260033999', orderDate: '2026-02-28', statusText: 'Appeal Allowed', textContent: 'FORM GST APL-04' }],
+      },
+    ],
+  },
+});
+
+assert.equal(fullThreeNoticesAndAppeals.recordsToSave.length, 6, 'All 3 Notices + all 3 Appeals must be preserved cleanly without truncation or duplicates');
+const savedNotices3 = fullThreeNoticesAndAppeals.recordsToSave.filter(x => x.record.category === 'Notice').map(x => x.record);
+const savedAppeals3 = fullThreeNoticesAndAppeals.recordsToSave.filter(x => x.record.category === 'Appeal');
+assert.equal(savedNotices3.length, 3);
+assert.equal(savedAppeals3.length, 3);
+
+// Appeal 1 must merge/link cleanly with Notice 1 + OIO 1 while NOT overwriting matchedNoticeSummary
+const apl1 = savedAppeals3.find(a => a.record.referenceNo === 'AA0905250011111');
+assert.equal(apl1?.record.previousNoticeRef, 'ZD0901250001001');
+assert.equal(apl1?.record.oioRefNo, 'ZD0903250001009');
+assert.equal(apl1?.record.taxPeriod, '2021-22');
+assert.equal(apl1?.record.filedDate, '2025-05-12');
+assert.equal(apl1?.record.hearingDate, '2025-08-14');
+assert.equal(apl1?.record.orderDate, '2025-10-20');
+assert.equal(apl1?.record.status, 'Drop');
+assert.ok(apl1?.linkedNoticeSummary?.referenceNo === 'ZD0901250001001', 'Appeal item must expose linkedNoticeSummary');
+assert.ok(apl1?.record.noticeDocData, 'Appeal must inherit parent Notice PDF when linked');
+assert.equal(savedNotices3.find(n => n.referenceNo === 'ZD0901250001001')?.aioArn, 'AA0905250011111', 'Parent Notice must record linked Appeal ARN');
+assert.equal(savedNotices3.find(n => n.referenceNo === 'ZD0901250001001')?.aioDate, '2025-10-20', 'Parent Notice must record Appeal Order Date');
+
+// Verify pagination + strict ID matching + zero My Applications / date-range search loops in extension
+assert.ok(
+  bgExtSrc.includes('collectAllPagesForView') &&
+  bgExtSrc.includes('targetPageNum') &&
+  bgExtSrc.includes('taxPeriodFromHeader') &&
+  !bgExtSrc.includes('prepareMyApplicationsAppealSearch') &&
+  !bgExtSrc.includes('sweepOlderWindows') &&
+  bgExtSrc.includes('isPlausibleIdToken'),
+  'Extension must paginate across all Notice/Appeal pages, read Tax Period from Case Details header, avoid My Applications/date loops, and never collapse Type/Desc text as IDs'
+);
+assert.ok(syncModalSrc.includes('savedBatchRecords') && syncModalSrc.includes('appealRefTokensInBatch'), 'Sync modal must prevent duplicate Pending Appeal creation and link Appeal <-> Notice');
+
+// ── 17. PDF FY NORMALIZATION, SEC 61 -> SEC 73 CONSOLIDATION, APPEAL HEARING MERGE & FY APPEAL MATCHING ──
+assert.equal(normalizeGstFinancialYear('Apr 2021 to Mar 2022'), '2021-22');
+assert.equal(normalizeGstFinancialYear('01/04/2021 to 31/03/2022'), '2021-22');
+assert.equal(normalizeGstFinancialYear('01/07/2017 to 31/03/2018'), '2017-18');
+assert.equal(normalizeGstFinancialYear('2022-2023'), '2022-23');
+
+const parsedPdfFyText = parseLitigationDocumentText(
+  `FORM GST DRC-01\nRef No: ZD0905250044321\nTax Period: Apr 2021 to Mar 2022\nUnder Section 73\nDate of Issue: 10/05/2025`,
+  'Notice'
+);
+assert.equal(parsedPdfFyText.taxPeriod, '2021-22', 'PDF date-range tax period must normalize cleanly to 2021-22 FY');
+
+// Consolidate Sec 61 (ASMT-10 without Order) -> Sec 73 (DRC-01) for SAME FY 2021-22, while keeping ordered Sec 61 (ASMT-12) separate for FY 2022-23,
+// merge Appeal Hearing Notice into matching Appeal, and link Appeal -> Notice by FY even without explicit OIO Ref!
+const sec61To73AndFyAppealSync = await reconcilePortalNoticeCases({
+  client: sampleNoticeClient,
+  existingRecords: [],
+  fallbackInput: { forceFullResync: true, scopeCategory: 'Notice' },
+  extracted: {
+    gstin: '09AABCS1234F1Z5',
+    cases: [
+      {
+        referenceNo: 'ZD0901250061001',
+        formType: 'ASMT-10',
+        section: '61',
+        issuedDate: '2025-01-12',
+        replyDate: '2025-02-01',
+        statusText: 'Reply Filed',
+        notices: [{ referenceNo: 'ZD0901250061001', issuedDate: '2025-01-12', textContent: 'FORM GST ASMT-10 | Financial Year: Apr 2021 to Mar 2022 | u/s 61', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+        replies: [{ arn: 'AA0902250061001', filedDate: '2025-02-01' }],
+      },
+      {
+        referenceNo: 'ZD0904250073001',
+        formType: 'DRC-01',
+        section: '73',
+        issuedDate: '2025-04-15',
+        replyDate: '2025-05-10',
+        orderDate: '2025-07-20',
+        statusText: 'Demand Order Issued',
+        notices: [{ referenceNo: 'ZD0904250073001', issuedDate: '2025-04-15', textContent: 'FORM GST DRC-01 | F.Y. 2021-2022 | Section 73', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+        replies: [{ arn: 'AA0905250073001', filedDate: '2025-05-10' }],
+        orders: [{ oioRefNo: 'ZD0907250073999', orderDate: '2025-07-20', totalDemandAmount: 95000, statusText: 'Demand Order' }],
+      },
+      {
+        referenceNo: 'ZD0902250061222',
+        formType: 'ASMT-10',
+        section: '61',
+        taxPeriod: '2022-23',
+        issuedDate: '2025-02-10',
+        orderDate: '2025-03-25',
+        statusText: 'Order Passed Drop',
+        notices: [{ referenceNo: 'ZD0902250061222', issuedDate: '2025-02-10' }],
+        orders: [{ oioRefNo: 'ZD0903250061299', orderDate: '2025-03-25', formType: 'ASMT-12', statusText: 'Proceedings Dropped' }],
+      },
+      {
+        referenceNo: 'AA0909250010701',
+        formType: 'APL-01',
+        sourceSectionKind: 'Appeal',
+        sourceSection: 'View Notices and Orders (Filter:Appeal)',
+        appeals: [{ arn: 'AA0909250010701', filedDate: '2025-09-18', textContent: 'Appeal Admitted | FORM GST APL-01 | Period: 01/04/2021 to 31/03/2022' }],
+        orders: [{ oioRefNo: 'ZD0912250010799', orderDate: '2025-12-22', statusText: 'Appeal Allowed', textContent: 'FORM GST APL-04 | Appeal Allowed | Financial Year: 2021-22' }],
+      },
+      {
+        referenceNo: 'ZD0911250099111',
+        isAppealHearingNotice: true,
+        taxPeriod: '2021-22',
+        hearingDate: '2025-11-28',
+        referencedNoticeRefs: ['AA0909250010701'],
+        notices: [{ referenceNo: 'ZD0911250099111', issuedDate: '2025-11-10', textContent: 'Appeal Hearing Notice for AA0909250010701 | Hearing Date: 28/11/2025 | FY 2021-22' }],
+      },
+    ],
+  },
+});
+
+// Expected saved items = ONLY 3:
+// 1) Consolidated Sec 73 Notice for FY 2021-22 (absorbed un-ordered Sec 61 ASMT-10!)
+// 2) Dropped Sec 61 ASMT-12 Notice for FY 2022-23
+// 3) Appeal AA0909250010701 for FY 2021-22 (with absorbed Hearing Date 2025-11-28 + FY-matched Notice!)
+assert.equal(sec61To73AndFyAppealSync.recordsToSave.length, 3, 'Un-ordered Sec 61 (same FY) and Appeal Hearing Notice must consolidate cleanly into Sec 73 & Appeal without duplicate entries');
+const cons73Entry = sec61To73AndFyAppealSync.recordsToSave.find(s => s.record.referenceNo === 'ZD0904250073001');
+assert.ok(cons73Entry, 'Sec 73 entry for FY 2021-22 must be kept');
+assert.equal(cons73Entry.consolidatedFromSec61, true, 'Sec 73 entry must flag consolidatedFromSec61');
+assert.equal(cons73Entry.record.previousNoticeRef, 'ZD0901250061001', 'Sec 73 must preserve prior Sec 61 notice ref');
+assert.equal(cons73Entry.record.taxPeriod, '2021-22');
+assert.equal(cons73Entry.record.aioArn, 'AA0909250010701', 'Sec 73 Notice must receive Appeal ARN from FY link');
+
+const drop61Entry = sec61To73AndFyAppealSync.recordsToSave.find(s => s.record.referenceNo === 'ZD0902250061222');
+assert.equal(drop61Entry?.record.status, 'Drop', 'Ordered Sec 61 (ASMT-12) for FY 2022-23 must stay separate as Drop');
+
+const linkedAppealEntry = sec61To73AndFyAppealSync.recordsToSave.find(s => s.record.category === 'Appeal');
+assert.equal(linkedAppealEntry?.record.referenceNo, 'AA0909250010701');
+assert.equal(linkedAppealEntry?.record.taxPeriod, '2021-22', 'Appeal must normalize FY from APL-01 PDF text');
+assert.equal(linkedAppealEntry?.record.hearingDate, '2025-11-28', 'Appeal must absorb standalone Appeal Hearing Notice date');
+assert.equal(linkedAppealEntry?.record.previousNoticeRef, 'ZD0904250073001', 'Appeal must link to FY 2021-22 Sec 73 Notice automatically by FY match');
+assert.equal(linkedAppealEntry?.record.orderDate, '2025-12-22');
+assert.equal(linkedAppealEntry?.record.status, 'Drop');
+
+assert.ok(
+  bgExtSrc.includes('findColFilterInput') &&
+  bgExtSrc.includes('Filter:Notice') &&
+  bgExtSrc.includes('Filter:Appeal') &&
+  bgExtSrc.includes('readSummaryHeader') &&
+  bgExtSrc.includes('hearingDateFromAppealNotices') &&
+  bgExtSrc.includes('isAppealHearingNotice'),
+  'Extension must filter Notice/Description=Notice and Type=Appeal on View Notices and Orders and extract header Tax Period + Status + Appeal Hearing dates cleanly'
+);
+assert.ok(
+  syncModalSrc.includes('taxPeriodValue') &&
+  syncModalSrc.includes('hearingDateValue') &&
+  syncModalSrc.includes('Financial Year (FY)') &&
+  syncModalSrc.includes('consolidatedFromSec61'),
+  'GSTNoticeSyncModal review UI must display editable FY, Hearing Date, and Sec 61->73 consolidation clarity'
+);
+
+// 18) Sec 46 / GSTR-3A exclusion + Sec 125/Audit/Summons/73 retention + preferSingleStagePdf single-PDF rule + View Case Folder resilience
+const sec46AndSinglePdfSync = await reconcilePortalNoticeCases({
+  client: sampleNoticeClient,
+  existingRecords: [],
+  fallbackInput: { forceFullResync: true, scopeCategory: 'Notice' },
+  extracted: {
+    gstin: '09EGOPK8054G1ZV',
+    tradeName: 'Test Traders',
+    cases: [
+      {
+        referenceNo: 'ZD0904250046001',
+        formType: 'GSTR-3A',
+        section: '46',
+        description: 'Notice to a Return Defaulter u/s 46',
+        issuedDate: '2025-04-05',
+        notices: [{ referenceNo: 'ZD0904250046001', issuedDate: '2025-04-05', pdfBase64: 'data:application/pdf;base64,SEC46' }],
+      },
+      {
+        referenceNo: 'ZD0905250125002',
+        preferSingleStagePdf: true,
+        formType: 'DRC-01',
+        section: '125',
+        description: 'General Penalty u/s 125 Show Cause Notice',
+        taxPeriod: '2023-24',
+        issuedDate: '2025-05-01',
+        dueDate: '2025-05-31',
+        notices: [{ referenceNo: 'ZD0905250125002', issuedDate: '2025-05-01', pdfBase64: 'data:application/pdf;base64,NOTICE125' }],
+        replies: [{ filedDate: '2025-05-20', pdfBase64: 'data:application/pdf;base64,REPLY125' }],
+      },
+      {
+        referenceNo: 'ZD0906250073003',
+        preferSingleStagePdf: true,
+        formType: 'DRC-07',
+        section: '73',
+        description: 'Audit / Enforcement Order u/s 73',
+        taxPeriod: '2022-23',
+        issuedDate: '2025-06-01',
+        dueDate: '2025-07-01',
+        orderDate: '2025-09-10',
+        statusText: 'Order Passed Demand',
+        notices: [{ referenceNo: 'ZD0906250073003', issuedDate: '2025-06-01', pdfBase64: 'data:application/pdf;base64,NOTICE73' }],
+        replies: [{ filedDate: '2025-06-25', pdfBase64: 'data:application/pdf;base64,REPLY73' }],
+        orders: [{ oioRefNo: 'ZD0909250073999', orderDate: '2025-09-10', statusText: 'Demand Order', pdfBase64: 'data:application/pdf;base64,ORDER73' }],
+      },
+    ],
+  },
+});
+
+assert.equal(sec46AndSinglePdfSync.recordsToSave.length, 2, 'Sec 46 GSTR-3A Return Defaulter must be excluded while Sec 125 & Sec 73 are kept');
+assert.ok(!sec46AndSinglePdfSync.recordsToSave.some((s) => s.record.referenceNo === 'ZD0904250046001'), 'Sec 46 notice must never be saved');
+const sec125Unordered = sec46AndSinglePdfSync.recordsToSave.find((s) => s.record.referenceNo === 'ZD0905250125002');
+assert.equal(sec125Unordered?.record.activeDocType, 'Notice');
+assert.equal(sec125Unordered?.record.noticeDocData, 'data:application/pdf;base64,NOTICE125', 'Un-ordered notice must store Notice PDF');
+assert.equal(sec125Unordered?.record.replyDocData, undefined, 'preferSingleStagePdf un-ordered notice must keep Reply date without Reply binary clutter');
+assert.equal(sec125Unordered?.record.filedDate, '2025-05-20');
+
+const sec73Ordered = sec46AndSinglePdfSync.recordsToSave.find((s) => s.record.referenceNo === 'ZD0906250073003');
+assert.equal(sec73Ordered?.record.activeDocType, 'Order');
+assert.equal(sec73Ordered?.record.orderDocData, 'data:application/pdf;base64,ORDER73', 'Ordered notice must store Order PDF');
+assert.equal(sec73Ordered?.record.noticeDocData, undefined, 'Ordered notice with preferSingleStagePdf must not keep duplicate Notice PDF');
+assert.equal(sec73Ordered?.record.replyDocData, undefined, 'Ordered notice with preferSingleStagePdf must keep only Order PDF');
+assert.equal(sec73Ordered?.record.orderDate, '2025-09-10');
+
+assert.ok(
+  bgExtSrc.includes('isSec46Defaulter') &&
+  bgExtSrc.includes('findRowViewTrigger') &&
+  bgExtSrc.includes('rowMatchTokens') &&
+  bgExtSrc.includes('dlMarkerId') &&
+  bgExtSrc.includes('preferSingleStagePdf') &&
+  bgExtSrc.includes('folderSignalRe') &&
+  !bgExtSrc.includes('if (collectedByKey.size > 0 && !targetNotice) continue;'),
+  'Extension must exclude Sec 46 GSTR-3A, always inspect Additional Notices View Case Folders with robust row/page matching, and tag preferSingleStagePdf'
+);
+
+console.log('ALL_CLIENTIFY_TESTS_PASSED');

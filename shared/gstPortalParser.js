@@ -1,0 +1,1677 @@
+const MONTH_NUM_MAP = {
+  jan: '01', january: '01',
+  feb: '02', february: '02',
+  mar: '03', march: '03',
+  apr: '04', april: '04',
+  may: '05',
+  jun: '06', june: '06',
+  jul: '07', july: '07',
+  aug: '08', august: '08',
+  sep: '09', sept: '09', september: '09',
+  oct: '10', october: '10',
+  nov: '11', november: '11',
+  dec: '12', december: '12',
+};
+
+const FY_QUARTER_DEFS = [
+  { key: 'April-June (Q1)', months: ['April', 'May', 'June'], startMonth: 4, startYearOffset: 0, endMonth: 6, endDay: 30, endYearOffset: 0 },
+  { key: 'July-September (Q2)', months: ['July', 'August', 'September'], startMonth: 7, startYearOffset: 0, endMonth: 9, endDay: 30, endYearOffset: 0 },
+  { key: 'October-December (Q3)', months: ['October', 'November', 'December'], startMonth: 10, startYearOffset: 0, endMonth: 12, endDay: 31, endYearOffset: 0 },
+  { key: 'January-March (Q4)', months: ['January', 'February', 'March'], startMonth: 1, startYearOffset: 1, endMonth: 3, endDay: 31, endYearOffset: 1 },
+];
+
+const FY_MONTH_DEFS = [
+  { name: 'April', monthNum: 4, yearOffset: 0, days: 30 },
+  { name: 'May', monthNum: 5, yearOffset: 0, days: 31 },
+  { name: 'June', monthNum: 6, yearOffset: 0, days: 30 },
+  { name: 'July', monthNum: 7, yearOffset: 0, days: 31 },
+  { name: 'August', monthNum: 8, yearOffset: 0, days: 31 },
+  { name: 'September', monthNum: 9, yearOffset: 0, days: 30 },
+  { name: 'October', monthNum: 10, yearOffset: 0, days: 31 },
+  { name: 'November', monthNum: 11, yearOffset: 0, days: 30 },
+  { name: 'December', monthNum: 12, yearOffset: 0, days: 31 },
+  { name: 'January', monthNum: 1, yearOffset: 1, days: 31 },
+  { name: 'February', monthNum: 2, yearOffset: 1, days: 28 },
+  { name: 'March', monthNum: 3, yearOffset: 1, days: 31 },
+];
+
+const IFSC_BANK_MAP = {
+  SBIN: 'State Bank of India',
+  HDFC: 'HDFC Bank',
+  ICIC: 'ICICI Bank',
+  UTIB: 'Axis Bank',
+  KKBK: 'Kotak Mahindra Bank',
+  PUNB: 'Punjab National Bank',
+  BARB: 'Bank of Baroda',
+  CNRB: 'Canara Bank',
+  UBIN: 'Union Bank of India',
+  IDIB: 'Indian Bank',
+  BKID: 'Bank of India',
+  IOBA: 'Indian Overseas Bank',
+  INDB: 'IndusInd Bank',
+  YESB: 'Yes Bank',
+  FDRL: 'Federal Bank',
+  UCBA: 'UCO Bank',
+  CBIN: 'Central Bank of India',
+  MAHB: 'Bank of Maharashtra',
+  PSIB: 'Punjab & Sind Bank',
+  IDFB: 'IDFC First Bank',
+  AUBL: 'AU Small Finance Bank',
+};
+
+function cleanLine(val) {
+  return String(val || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function normalizeGstDateToISO(input) {
+  if (typeof input === 'number' && Number.isFinite(input) && input > 0) {
+    const dt = new Date(input);
+    if (!isNaN(dt.getTime())) {
+      return dt.toISOString().split('T')[0];
+    }
+  }
+  const s = cleanLine(input);
+  if (!s) return '';
+
+  const ymd = s.match(/^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})(?:[T\s].*)?$/);
+  if (ymd) {
+    return `${ymd[1]}-${ymd[2].padStart(2, '0')}-${ymd[3].padStart(2, '0')}`;
+  }
+
+  const dmy = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})(?:[T\s].*)?$/);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  }
+
+  const dMonY = s.match(/^(\d{1,2})[\s/.-]+([A-Za-z]{3,9})[\s/.,-]+(\d{4})$/);
+  if (dMonY) {
+    const mm = MONTH_NUM_MAP[dMonY[2].toLowerCase()];
+    if (mm) {
+      return `${dMonY[3]}-${mm}-${dMonY[1].padStart(2, '0')}`;
+    }
+  }
+
+  return '';
+}
+
+export function stripHtmlToLines(raw) {
+  let text = String(raw || '');
+  if (!text.trim()) return [];
+
+  if (/<[a-z][\s\S]*>/i.test(text)) {
+    text = text
+      .replace(/<script[\s\S]*?<\/script>/gi, '\n')
+      .replace(/<style[\s\S]*?<\/style>/gi, '\n')
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, '\n')
+      .replace(/<(td|th)\b[^>]*>/gi, '\t')
+      .replace(/<\/(tr|p|div|li|h[1-6]|section|article|header|footer|table|ul|ol)>/gi, '\n')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;/g, "'");
+  }
+
+  return text
+    .split(/\r?\n/)
+    .map(l => l.replace(/\t+/g, '  |  ').replace(/\u00a0/g, ' ').trim())
+    .filter(Boolean);
+}
+
+function mapConstitutionLabel(raw) {
+  const s = cleanLine(raw).toLowerCase();
+  if (!s) return undefined;
+  if (s.includes('proprietor')) return 'Proprietorship';
+  if (s.includes('partnership') || s.includes('llp') || s.includes('limited liability')) return 'Partnership';
+  if (s.includes('company') || s.includes('private') || s.includes('public limited')) return 'Company';
+  if (s.includes('hindu undivided') || s === 'huf') return 'HUF';
+  if (s.includes('trust')) return 'Trust';
+  if (s.includes('society') || s.includes('club')) return 'Society';
+  return 'Other';
+}
+
+function isNoiseName(candidate) {
+  const s = cleanLine(candidate);
+  if (!s || s.length < 2) return true;
+  if (/\d{4,}|@/.test(s)) return true;
+  if (!/[A-Za-z]{2,}/.test(s)) return true;
+  if (/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/i.test(s) || /^[A-Z]{5}[0-9]{4}[A-Z]$/i.test(s)) return true;
+  return /^(na|n\/a|nil|none|not\s*applicable|not\s*available|no\s*(?:data|records?)|particulars|name|designation|status|resident|state|signature|valid|form gst|annexure|photograph|photo|page\s+\d+|details of|sr\.?\s*no|s\.?\s*no|mobile(?:\s*no\.?|\s*number)?|email(?:\s*(?:id|address))?|address(?:\s*details)?|tax\s*professional)$/i.test(s) ||
+    /^(proprietor|partner|director|karta|trustee|member|authorised signatory|authorized signatory)$/i.test(s);
+}
+
+function normalizeDesignation(raw) {
+  const s = cleanLine(raw);
+  if (!s) return '';
+  if (/proprietor/i.test(s)) return 'Proprietor';
+  if (/managing\s*partner/i.test(s)) return 'Managing Partner';
+  if (/partner/i.test(s)) return 'Partner';
+  if (/managing\s*director/i.test(s)) return 'Managing Director';
+  if (/director/i.test(s)) return 'Director';
+  if (/karta/i.test(s)) return 'Karta';
+  if (/trustee/i.test(s)) return 'Trustee';
+  if (/signatory/i.test(s)) return 'Authorised Signatory';
+  if (/member/i.test(s)) return 'Member';
+  return s;
+}
+
+function extractAnnexureBStakeholders(fullText) {
+  const lines = stripHtmlToLines(fullText);
+  const startIdx = lines.findIndex(l =>
+    /annexure\s*[-:]?\s*b\b/i.test(l) ||
+    /details\s+of\s+(proprietor|partners?|karta|managing\s+director)/i.test(l)
+  );
+  if (startIdx < 0) return [];
+
+  const slice = lines.slice(startIdx);
+  const stakeholders = [];
+  const seen = new Set();
+
+  const pushStakeholder = (name, designation, address = '') => {
+    const cleanName = cleanLine(name).replace(/^(Mr\.?|Mrs\.?|Ms\.?|Shri\.?|Smt\.?|Sri\.?)\s+/i, '');
+    if (isNoiseName(cleanName)) return;
+    if (/^\d+$/.test(cleanName)) return;
+    const key = cleanName.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    stakeholders.push({
+      id: `reg06_${stakeholders.length + 1}_${key.replace(/[^a-z0-9]/g, '').slice(0, 8)}`,
+      name: cleanName,
+      designation: normalizeDesignation(designation) || undefined,
+      address: cleanLine(address),
+      mobile: '',
+      pan: '',
+      email: '',
+      dob: '',
+    });
+  };
+
+  for (let i = 0; i < slice.length; i++) {
+    const line = slice[i];
+    if (/particulars\s+of\s+approving\s+authority|signature\s+not\s+verified|digitally\s+signed/i.test(line)) {
+      break;
+    }
+
+    // Inline labeled card format (Name: XYZ)
+    const labelName = line.match(/^Name\s*(?:of\s+[^:]+)?[:\-]\s*(.+)$/i);
+    if (labelName) {
+      let desig = '';
+      for (let j = i + 1; j <= Math.min(i + 4, slice.length - 1); j++) {
+        const dm = slice[j].match(/^(?:Designation\s*(?:\/\s*Status)?|Status|Role)\s*[:\-]\s*(.+)$/i);
+        if (dm) {
+          desig = dm[1];
+          break;
+        }
+      }
+      pushStakeholder(labelName[1], desig);
+      continue;
+    }
+
+    // Tabular row starting with index "1  RAJESH KUMAR  Partner  ..."
+    const numberedRow = line.match(/^(?:\d{1,2})\s+(?:\|\s*)?([A-Za-z][A-Za-z.\s']{2,60}?)(?:\s+\|\s*|\s{2,})(Managing Partner|Partner|Proprietor|Managing Director|Whole[- ]?time Director|Director|Karta|Trustee|Member|Authori[sz]ed Signatory)\b(.*)$/i);
+    if (numberedRow) {
+      pushStakeholder(numberedRow[1], numberedRow[2], numberedRow[3] || '');
+      continue;
+    }
+
+    // PDF vertical block per person: "1" -> "NAME" -> "Designation/Status" -> "State"
+    if (/^\d{1,2}$/.test(line) && i + 2 < slice.length) {
+      const candidateName = slice[i + 1];
+      const candidateNext = slice[i + 2];
+      const candidateNext2 = slice[i + 3] || '';
+      if (!isNoiseName(candidateName)) {
+        const desigMatch =
+          candidateNext.match(/^(Managing Partner|Partner|Proprietor|Managing Director|Whole[- ]?time Director|Director|Karta|Trustee|Member|Authori[sz]ed Signatory)/i) ||
+          candidateNext2.match(/^(Managing Partner|Partner|Proprietor|Managing Director|Whole[- ]?time Director|Director|Karta|Trustee|Member|Authori[sz]ed Signatory)/i);
+        if (desigMatch) {
+          pushStakeholder(candidateName, desigMatch[1]);
+        }
+      }
+    }
+
+    // Single-line "JOHN DOE   Partner" (without row index)
+    const directRow = line.match(/^([A-Z][A-Za-z.\s']{2,55}?)(?:\s+\|\s*|\s{2,})(Managing Partner|Partner|Proprietor|Managing Director|Whole[- ]?time Director|Director|Karta|Trustee|Member)\b/i);
+    if (directRow && !/details of|particulars/i.test(directRow[1])) {
+      pushStakeholder(directRow[1], directRow[2]);
+    }
+  }
+
+  return stakeholders;
+}
+
+/**
+ * Extracts structured GST profile fields and Annexure-B stakeholders from Form GST REG-06 text.
+ */
+export function parseReg06Text(rawText) {
+  const text = String(rawText || '').replace(/\r/g, '\n');
+  const flat = cleanLine(text);
+
+  const gstinMatch = flat.match(/\b([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b/i);
+  const gstin = gstinMatch ? gstinMatch[1].toUpperCase() : '';
+  const pan = gstin.length >= 12 ? gstin.substring(2, 12) : '';
+
+  const extractBetween = (startRegex, stopRegex) => {
+    const startMatch = text.match(startRegex);
+    if (!startMatch) return '';
+    const startPos = (startMatch.index || 0) + startMatch[0].length;
+    const remainder = text.slice(startPos);
+    const stopMatch = stopRegex ? remainder.match(stopRegex) : null;
+    const chunk = stopMatch ? remainder.slice(0, stopMatch.index) : remainder.slice(0, 350);
+    return cleanLine(chunk).replace(/^[:\-\s|]+/, '');
+  };
+
+  const legalName = extractBetween(
+    /(?:1\.\s*)?Legal\s+Name\b\s*[:\-]?\s*/i,
+    /\n\s*(?:2\.\s*Trade\s+Name|Trade\s+Name|3\.\s*Constitution|Annexure)/i
+  );
+
+  const tradeName = extractBetween(
+    /(?:2\.\s*)?Trade\s+Name(?:,\s*if\s+any)?\b\s*[:\-]?\s*/i,
+    /\n\s*(?:3\.\s*Constitution|Constitution\s+of\s+Business)/i
+  );
+
+  const rawConstitution = extractBetween(
+    /(?:3\.\s*)?Constitution\s+of\s+Business\b\s*[:\-]?\s*/i,
+    /\n\s*(?:4\.\s*Address|Address\s+of\s+Principal)/i
+  );
+
+  const address = extractBetween(
+    /(?:4\.\s*)?Address\s+of\s+Principal\s+Place\s+of\s+Business\b\s*[:\-]?\s*/i,
+    /\n\s*(?:5\.\s*Date\s+of\s+Liability|Date\s+of\s+Liability)/i
+  );
+
+  const validityRaw = extractBetween(
+    /(?:6\.\s*)?Period\s+of\s+Validity\b/i,
+    /\n\s*(?:7\.\s*Type\s+of\s+Registration|Type\s+of\s+Registration)/i
+  );
+  const validityFromMatch = validityRaw.match(/From\s*[:\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})/i);
+  const liabilityRaw = extractBetween(
+    /(?:5\.\s*)?Date\s+of\s+Liability\b\s*[:\-]?\s*/i,
+    /\n\s*(?:6\.\s*Period\s+of\s+Validity|Period\s+of\s+Validity)/i
+  );
+  const regDateMatch = text.match(/Date\s+of\s+(?:issue\s+of\s+Certificate|Registration)\s*[:\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})/i);
+
+  const regDate =
+    normalizeGstDateToISO(validityFromMatch?.[1] || '') ||
+    normalizeGstDateToISO(liabilityRaw.match(/(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})/)?.[1] || '') ||
+    normalizeGstDateToISO(regDateMatch?.[1] || '');
+
+  const rawRegType = extractBetween(
+    /(?:7\.\s*)?Type\s+of\s+Registration\b\s*[:\-]?\s*/i,
+    /\n\s*(?:8\.\s*|Details\s+of\s+Approving|Jurisdictional|Name\s+and\s+Designation|This\s+is\s+a\s+system)/i
+  );
+  const regType = /composition/i.test(rawRegType) ? 'Composition' : rawRegType ? 'Regular' : undefined;
+
+  const stakeholders = extractAnnexureBStakeholders(text);
+  const constitution = mapConstitutionLabel(rawConstitution);
+
+  if (constitution === 'Proprietorship' && legalName && stakeholders.length === 0) {
+    stakeholders.push({
+      id: 'reg06_proprietor',
+      name: legalName,
+      designation: 'Proprietor',
+      address,
+      mobile: '',
+      pan,
+      email: '',
+      dob: '',
+    });
+  }
+
+  return {
+    source: 'reg06',
+    gstin,
+    pan,
+    legalName: legalName === 'Not Applicable' ? '' : legalName,
+    tradeName: tradeName === 'Not Applicable' ? '' : (tradeName || legalName),
+    constitution,
+    rawConstitution,
+    address,
+    regDate,
+    regType,
+    filingFreq: regType === 'Composition' ? 'Quarterly' : undefined,
+    stakeholders,
+  };
+}
+
+function inferBankNameFromIfsc(ifsc) {
+  if (!ifsc || ifsc.length < 4) return '';
+  return IFSC_BANK_MAP[ifsc.slice(0, 4).toUpperCase()] || '';
+}
+
+function stripJurisdictionalMarkerText(rawJur) {
+  return cleanLine(String(rawJur || '').replace(/\(?\s*Jurisdictional\s+Office\s*\)?/gi, ''));
+}
+
+/**
+ * Extracts concise Ward/Sector or Range/Division labels from GST Portal jurisdiction strings.
+ */
+export function extractShortGstJurisdiction(rawJur, preferredKeys = []) {
+  const s = stripJurisdictionalMarkerText(rawJur);
+  if (!s) return '';
+
+  const segments = s.split(',').map(p => cleanLine(p)).filter(Boolean);
+  for (const key of preferredKeys) {
+    const re = new RegExp(`^${key}\\s*[-:]\\s*(.+)$`, 'i');
+    const matched = segments.find(seg => re.test(seg));
+    if (matched) {
+      const val = cleanLine(matched.replace(re, '$1'));
+      if (!val) continue;
+      if (/^[0-9A-Za-z-]{1,6}$/.test(val) && !new RegExp(key, 'i').test(val)) {
+        return `${key} ${val}`;
+      }
+      return val;
+    }
+  }
+
+  if (segments.length > 1) {
+    const lastSeg = segments[segments.length - 1];
+    if (lastSeg) {
+      const colonDash = lastSeg.match(/^[^-:]{2,20}\s*[-:]\s*(.+)$/);
+      return colonDash ? cleanLine(colonDash[1]) : lastSeg;
+    }
+  }
+
+  return segments[0] || s;
+}
+
+/**
+ * Normalizes GST State and Center jurisdiction strings into `{ jurisdictionType, sector, range }`.
+ */
+export function parseGstJurisdiction(rawStateJurisdiction = '', rawCentreJurisdiction = '') {
+  const cleanState = cleanLine(rawStateJurisdiction);
+  const cleanCenter = cleanLine(rawCentreJurisdiction);
+  const sector = extractShortGstJurisdiction(cleanState, ['Sector', 'Ward', 'Circle', 'Jurisdiction', 'Range']);
+  const range = extractShortGstJurisdiction(cleanCenter, ['Range', 'Division', 'Commissionerate']);
+
+  const isCenterAdmin = /jurisdictional\s+office/i.test(cleanCenter);
+  const isStateAdmin = /jurisdictional\s+office/i.test(cleanState);
+  const jurisdictionType = isCenterAdmin
+    ? 'Center'
+    : isStateAdmin
+      ? 'State'
+      : (!sector && range ? 'Center' : 'State');
+
+  return {
+    jurisdictionType,
+    sector,
+    range,
+    rawStateJurisdiction: cleanState,
+    rawCentreJurisdiction: cleanCenter,
+  };
+}
+
+/**
+ * Formats GST Portal `pradr` objects (including nested `.addr` and address strings) cleanly.
+ */
+export function formatGstAddressObject(pradr) {
+  if (!pradr) return '';
+  if (typeof pradr === 'string') return cleanLine(pradr);
+  if (typeof pradr.adr === 'string' && pradr.adr.trim()) {
+    return cleanLine(pradr.adr);
+  }
+  const a = pradr.addr || pradr;
+  if (typeof a === 'string') return cleanLine(a);
+  if (!a || typeof a !== 'object') return '';
+
+  const rawParts = [
+    a.flno,
+    a.bno,
+    a.bnm,
+    a.st,
+    a.loc,
+    a.city,
+    a.dst,
+  ]
+    .map(cleanLine)
+    .filter(Boolean);
+
+  const seen = new Set();
+  const deduped = [];
+  for (const part of rawParts) {
+    const k = part.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    deduped.push(part);
+  }
+  const stcd = cleanLine(a.stcd);
+  const pncd = cleanLine(a.pncd);
+  if (stcd && !seen.has(stcd.toLowerCase())) {
+    deduped.push(pncd ? `${stcd} - ${pncd}` : stcd);
+  } else if (pncd) {
+    deduped.push(pncd);
+  }
+  return deduped.join(', ');
+}
+
+/**
+ * Extracts Profile, Proprietor/Partners (Name, DOB, Mobile, Email, PAN), Bank (Name, Account No, IFSC),
+ * and Scheme/Frequency Preferences from copied GST Portal page text or saved HTML.
+ */
+export function parsePortalProfileText(rawInput) {
+  const lines = stripHtmlToLines(rawInput);
+  const joined = lines.join('\n');
+
+  const gstinMatch = joined.match(/\b([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b/i);
+  const gstin = gstinMatch ? gstinMatch[1].toUpperCase() : '';
+  const pan = gstin.length >= 12 ? gstin.substring(2, 12) : '';
+
+  const readLabeled = (regexList) => {
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      for (const re of regexList) {
+        const m = line.match(re);
+        if (m) {
+          const inlineVal = cleanLine((m[1] || '').replace(/^[:|\-\s]+/, ''));
+          if (inlineVal && !/^(nil|na|n\/a|-)$/i.test(inlineVal)) return inlineVal;
+          const next = lines[i + 1];
+          if (next && next.length < 180 && !/:$/.test(next)) return cleanLine(next.replace(/^\|+\s*/, ''));
+        }
+      }
+    }
+    return '';
+  };
+
+  const legalName = readLabeled([
+    /^(?:Legal\s+Name(?:\s+of\s+Business)?)\s*[:|\-]?\s*(.*)$/i,
+  ]);
+  const tradeName = readLabeled([
+    /^(?:Trade\s+Name(?:,\s*if\s+any)?)\s*[:|\-]?\s*(.*)$/i,
+  ]);
+  const rawConstitution = readLabeled([
+    /^(?:Constitution\s+of\s+Business)\s*[:|\-]?\s*(.*)$/i,
+  ]);
+  const constitution = mapConstitutionLabel(rawConstitution);
+
+  const regDateRaw = readLabeled([
+    /^(?:Date\s+of\s+Registration|Effective\s+Date\s+of\s+Registration)\s*[:|\-]?\s*(.*)$/i,
+  ]);
+  const regDate = normalizeGstDateToISO(regDateRaw);
+
+  const cancelDateRaw = readLabeled([
+    /^(?:Date\s+of\s+Cancellation|Cancellation\s+Date)\s*[:|\-]?\s*(.*)$/i,
+  ]);
+  const cancelDate = normalizeGstDateToISO(cancelDateRaw);
+
+  let address = readLabeled([
+    /^(?:Principal\s+Place\s+of\s+Business(?:\s+Address)?|Address\s+of\s+Principal\s+Place\s+of\s+Business)\s*[:|\-]?\s*(.*)$/i,
+  ]);
+  if (!address) {
+    const idx = lines.findIndex(l =>
+      /^(?:Principal\s+Place\s+of\s+Business(?:\s+Address)?|Address\s+of\s+Principal\s+Place\s+of\s+Business)$/i.test(l)
+    );
+    if (idx >= 0) {
+      const addrLines = [];
+      for (let j = idx + 1; j < Math.min(idx + 5, lines.length); j++) {
+        const nxt = lines[j];
+        if (/^(?:Additional\s+Place|State\s+Jurisdiction|Cent(?:er|ral)\s+Jurisdiction|Date\s+of|Taxpayer|Nature\s+of)/i.test(nxt)) break;
+        if (nxt && !/:$/.test(nxt)) addrLines.push(nxt);
+      }
+      if (addrLines.length > 0) address = cleanLine(addrLines.join(', '));
+    }
+  }
+
+  const rawStateJurisdiction = readLabeled([
+    /^(?:State\s+Jurisdiction(?:\s+Details)?)\s*[:|\-]?\s*(.*)$/i,
+  ]);
+  const rawCentreJurisdiction = readLabeled([
+    /^(?:Cent(?:re|er|ral)\s+Jurisdiction(?:\s+Details)?)\s*[:|\-]?\s*(.*)$/i,
+  ]);
+  const jurParsed = parseGstJurisdiction(rawStateJurisdiction, rawCentreJurisdiction);
+
+  // Bank Details extraction
+  let ifsc = '';
+  const ifscLabeled = readLabeled([/^(?:IFSC(?:\s+Code)?)\s*[:|\-]?\s*(.*)$/i]);
+  const ifscStrictMatch = (ifscLabeled || joined).match(/\b([A-Z]{4}0[A-Z0-9]{6})\b/i);
+  if (ifscStrictMatch) {
+    ifsc = ifscStrictMatch[1].toUpperCase();
+  }
+
+  let accountNo = '';
+  const accLabeled = readLabeled([
+    /^(?:Bank\s+)?Account\s+(?:Number|No\.?|#)\s*[:|\-]?\s*(.*)$/i,
+  ]);
+  if (accLabeled) {
+    const digitsMatch = accLabeled.match(/([0-9Xx*]{6,22})/);
+    if (digitsMatch && digitsMatch[1].replace(/\D/g, '').length >= 4) {
+      accountNo = digitsMatch[1].toUpperCase();
+    }
+  }
+  if (!accountNo) {
+    const bankContext = joined.match(/(?:Account\s*(?:No|Number)|A\/c\s*No)[^\d\n]{0,20}([0-9]{8,20})/i);
+    if (bankContext) accountNo = bankContext[1];
+  }
+
+  let bankName = readLabeled([
+    /^(?:Bank\s+Name|Name\s+of\s+(?:the\s+)?Bank)\s*[:|\-]?\s*(.*)$/i,
+  ]);
+  if (!bankName || /^[0-9]{6,}$/.test(bankName)) {
+    const branchText = readLabeled([/^(?:Branch(?:\s+Name|\s+Details)?)\s*[:|\-]?\s*(.*)$/i]);
+    bankName = inferBankNameFromIfsc(ifsc) || branchText || '';
+  }
+
+  const bankDetails = (bankName || accountNo || ifsc)
+    ? { bankName, accountNo, ifsc }
+    : undefined;
+
+  // Stakeholder / Authorized Signatory / Partner / Proprietor extraction
+  const stakeholders = [];
+  const seenNames = new Set();
+  const isSectionHeader = (l) =>
+    /^(Promoters?\s*\/\s*Partners?|Details\s+of\s+Proprietor|Authorized\s+Signatory|Authorised\s+Signatory|Partner\s*#?\d*|Proprietor|Director\s*#?\d*|Stakeholder\s*#?\d*)/i.test(l);
+
+  const pushPerson = (p) => {
+    const cleanName = cleanLine(p.name).replace(/^(Mr\.?|Mrs\.?|Ms\.?|Shri\.?|Smt\.?)\s+/i, '');
+    if (isNoiseName(cleanName)) return;
+    const key = cleanName.toLowerCase();
+    const existing = stakeholders.find(s => s.name.toLowerCase() === key);
+    if (existing) {
+      if (!existing.dob && p.dob) existing.dob = p.dob;
+      if (!existing.mobile && p.mobile) existing.mobile = p.mobile;
+      if (!existing.email && p.email) existing.email = p.email;
+      if (!existing.pan && p.pan) existing.pan = p.pan;
+      if (!existing.designation && p.designation) existing.designation = p.designation;
+      return;
+    }
+    if (seenNames.has(key)) return;
+    seenNames.add(key);
+    stakeholders.push({
+      id: `portal_${stakeholders.length + 1}_${Date.now().toString(36).slice(-4)}`,
+      name: cleanName,
+      mobile: p.mobile || '',
+      email: p.email || '',
+      dob: p.dob || '',
+      pan: p.pan || '',
+      designation: p.designation || '',
+      address: '',
+    });
+  };
+
+  // Block scan around Name / First Name labels
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const nameMatch = line.match(/^(?:Full\s+Name|Name\s+of\s+(?:Partner|Proprietor|Director|Promoter|Signatory)|(?:Partner|Proprietor|Director|Promoter)\s+Name|Name)\s*[:|\-]\s*(.+)$/i);
+    if (!nameMatch) continue;
+    const candidateName = cleanLine(nameMatch[1].split('|')[0]);
+    if (isNoiseName(candidateName)) continue;
+
+    const windowText = lines.slice(i, Math.min(i + 14, lines.length)).join('\n');
+    const mobMatch = windowText.match(/(?:Mobile(?:\s*No\.?|\s*Number)?|Phone)\s*[:|\-]?\s*(?:\+?91[\s-]?)?([6-9]\d{9})\b/i);
+    const emailMatch = windowText.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
+    const dobMatch = windowText.match(/(?:Date\s+of\s+Birth(?:\s*\([^)]+\))?|D\.?O\.?B\.?)\s*[:|\-\s]{0,16}(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})/i);
+    const panMatch = windowText.match(/(?:PAN(?:\s*No\.?|\s*Number)?)\s*[:|\-]?\s*([A-Z]{5}[0-9]{4}[A-Z])\b/i);
+    const desigMatch = windowText.match(/(?:Designation\s*(?:\/\s*Status)?|Designation|Status|Capacity)\s*[:|\-]?\s*(Managing Partner|Partner|Proprietor|Managing Director|Director|Karta|Trustee|Authori[sz]ed Signatory|Member)/i);
+
+    pushPerson({
+      name: candidateName,
+      mobile: mobMatch?.[1] || '',
+      email: emailMatch?.[1]?.toLowerCase() || '',
+      dob: dobMatch ? normalizeGstDateToISO(dobMatch[1]) : '',
+      pan: panMatch?.[1]?.toUpperCase() || '',
+      designation: desigMatch ? normalizeDesignation(desigMatch[1]) : '',
+    });
+  }
+
+  // Fallback global email / mobile / DOB scan for primary contacts
+  const allMobiles = [...new Set([...joined.matchAll(/(?:\+?91[\s-]?)?([6-9]\d{9})\b/g)].map(m => m[1]))];
+  const allEmails = [...new Set([...joined.matchAll(/\b([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b/g)].map(m => m[1].toLowerCase()))]
+    .filter(e => !/@gst\.gov\.in$/i.test(e));
+  const labeledDobMatch = joined.match(/(?:Date\s+of\s+Birth(?:\s*\([^)]+\))?|D\.?O\.?B\.?)\s*[:|\-\s]{0,16}(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})/i);
+  const labeledDoiMatch = joined.match(/(?:Date\s+of\s+Incorporation|DOI)\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})/i);
+
+  const primaryMobile = stakeholders[0]?.mobile || allMobiles[0] || '';
+  const primaryEmail = stakeholders[0]?.email || allEmails[0] || '';
+  const primaryDob = stakeholders[0]?.dob || (labeledDobMatch ? normalizeGstDateToISO(labeledDobMatch[1]) : '');
+  const primaryDoi = labeledDoiMatch ? normalizeGstDateToISO(labeledDoiMatch[1]) : '';
+
+  if (constitution === 'Proprietorship' && stakeholders.length > 0) {
+    const consolidated = stakeholders.reduce((acc, item) => ({
+      ...acc,
+      name: cleanLine(legalName) || acc.name || item.name,
+      designation: 'Proprietor',
+      mobile: acc.mobile || item.mobile || primaryMobile,
+      email: acc.email || item.email || primaryEmail,
+      dob: acc.dob || item.dob || primaryDob,
+      pan: acc.pan || item.pan || pan,
+      address: acc.address || item.address || '',
+    }), { ...stakeholders[0] });
+    stakeholders.length = 0;
+    stakeholders.push(consolidated);
+  } else if (stakeholders.length > 0) {
+    if (!stakeholders[0].mobile && primaryMobile) stakeholders[0].mobile = primaryMobile;
+    if (!stakeholders[0].email && primaryEmail) stakeholders[0].email = primaryEmail;
+    if (!stakeholders[0].dob && primaryDob) stakeholders[0].dob = primaryDob;
+    if (!stakeholders[0].pan && pan && constitution === 'Proprietorship') stakeholders[0].pan = pan;
+  }
+
+  // Preference / Scheme Timeline extraction (handles My Profile, QRMP tables & File Returns Composition->Regular date banners)
+  const timelineRaw = [];
+  const dateTokenRegex = /(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s/.-]+[A-Za-z]{3,9}[\s/.,-]+\d{4})/;
+  const dateTokenGlobalRegex = /(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s/.-]+[A-Za-z]{3,9}[\s/.,-]+\d{4})/g;
+
+  const inferRegFreqFromText = (txt) => {
+    const isWithdrawClause = /\b(?:opt(?:ed|ing)?\s*out|withdraw(?:n|al)?|migrat(?:ed|ion)|convert(?:ed)?\s*(?:into|to)\s*regular)\b/i.test(txt);
+    const hasComp = /\b(?:Composition|CMP-?0?2|CMP-?0?8|GSTR-?4)\b/i.test(txt);
+    const hasReg = /\b(?:Regular|Normal(?:\s+Taxpayer)?)\b/i.test(txt);
+    let reg = null;
+    if (isWithdrawClause && hasComp) reg = 'Regular';
+    else if (hasComp && !hasReg) reg = 'Composition';
+    else if (hasReg && !hasComp) reg = 'Regular';
+    else if (hasComp && /\bRegular\b/i.test(txt) && txt.toLowerCase().indexOf('regular') < txt.toLowerCase().indexOf('composition')) reg = 'Regular';
+    else if (hasComp) reg = 'Composition';
+    if (!reg) return null;
+    const freq = reg === 'Composition' ? 'Quarterly' : (/\b(?:qrmp|quarterly)\b/i.test(txt) ? 'Quarterly' : 'Monthly');
+    return { regType: reg, filingFreq: freq, fromWithdrawal: isWithdrawClause && reg === 'Regular' };
+  };
+
+  const isSchemeExampleBoilerplate = (l) =>
+    /^(?:\*{0,2}\s*please\s*note|for\s+example\s*:)/i.test(l) ||
+    /\b(?:for\s+example\s*:|while\s+uploading\s+invoice|invoice\s+date\s+should\s+be|penal\s+action|if\s+the\s+taxpayer\s+was\s+regular\s+from|after\s+selecting\s+august\s+month|the\s+taxpayer\s+is\s+required\s+to\s+file\s+gstr3b)\b/i.test(l);
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (isSectionHeader(line) || isSchemeExampleBoilerplate(line)) continue;
+
+    // 1) Tabular scheme rows e.g. "01/07/2017 | 02/10/2025 | Composition" or "03/10/2025 | 08/12/2026 | Regular"
+    if (line.includes('|')) {
+      const cells = line.split('|').map((c) => cleanLine(c)).filter(Boolean);
+      const datesInCells = [];
+      for (const cell of cells) {
+        const dm = cell.match(dateTokenRegex);
+        if (dm) {
+          const iso = normalizeGstDateToISO(dm[1]);
+          if (iso) datesInCells.push(iso);
+        }
+      }
+      const schemeCell = cells.find((c) => /\b(?:Composition|Regular|Normal)\b/i.test(c));
+      if (schemeCell && datesInCells.length >= 1) {
+        const joinedCells = cells.join(' ');
+        const inferred = inferRegFreqFromText(joinedCells);
+        if (inferred) {
+          const hasExplicitFreqWord = /\b(?:monthly|quarterly|qrmp)\b/i.test(joinedCells);
+          const freqUnspecified = inferred.regType === 'Regular' && !hasExplicitFreqWord;
+          timelineRaw.push({
+            regType: inferred.regType,
+            filingFreq: inferred.filingFreq,
+            startDate: datesInCells[0],
+            endDate: datesInCells[1] || '',
+            priority: freqUnspecified ? 3 : 4,
+            ...(freqUnspecified ? { freqUnspecified: true } : {}),
+            ...(inferred.fromWithdrawal ? { fromWithdrawal: true } : {}),
+          });
+          continue;
+        }
+      }
+    }
+
+    // 2) Clause-by-clause scan (so single sentences containing BOTH Composition AND Regular periods extract both cleanly!)
+    const clauses = line
+      .split(/\s*(?:;|\band\b|\bthen\b|\bfollowed\s+by\b)\s*/i)
+      .map((c) => c.trim())
+      .filter(Boolean);
+
+    let matchedAnyClause = false;
+    for (const clause of clauses) {
+      // Handle "Withdrawn/Opted out from Composition w.e.f. D1" OR "Converted from Composition to Regular from D1"
+      const withdrawFromCompMatch = clause.match(
+        /(?:opt(?:ed|ing)?\s*out\s*(?:of|from)?|withdraw(?:n|al)?\s*(?:from)?|ceas(?:ed|e)\s*to\s*be)\s*(?:the\s+)?(?:Composition|CMP-?02)[\s\S]{0,65}?(?:w\.?e\.?f\.?|with\s+effect\s+from|from|on|effective(?:\s+from)?)\s*[:\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s/.-]+[A-Za-z]{3,9}[\s/.,-]+\d{4})/i
+      );
+      if (withdrawFromCompMatch) {
+        const sd = normalizeGstDateToISO(withdrawFromCompMatch[1]);
+        if (sd) {
+          timelineRaw.push({
+            regType: 'Regular',
+            filingFreq: /\b(?:qrmp|quarterly)\b/i.test(clause) ? 'Quarterly' : 'Monthly',
+            startDate: sd,
+            endDate: '',
+            priority: 4,
+            fromWithdrawal: true,
+          });
+          matchedAnyClause = true;
+          continue;
+        }
+      }
+
+      // Handle "Scheme ... from D1 (to D2)" OR "from D1 to D2 ... Scheme" OR "D1 - D2 ... Scheme"
+      const hasSchemeWord = /\b(?:Composition|CMP-?0?2|CMP-?0?8|GSTR-?4|Regular|Normal(?:\s+Taxpayer)?)\b/i.test(clause);
+      if (hasSchemeWord) {
+        const dates = [];
+        for (const m of clause.matchAll(dateTokenGlobalRegex)) {
+          const iso = normalizeGstDateToISO(m[1]);
+          if (iso) dates.push(iso);
+        }
+        const hasPeriodCue = /\b(?:from|effective|w\.?e\.?f\.?|between|period|upto|till|to|onwards|present|registered|opted|scheme|taxpayer|regular|composition)\b/i.test(clause);
+        if (dates.length >= 1 && hasPeriodCue) {
+          const isCompClause = /\b(?:Composition|CMP-?0?2|CMP-?0?8|GSTR-?4)\b/i.test(clause) &&
+            !/\bconverted\s+(?:to|into)\s+Regular\b/i.test(clause);
+          const isRegClause = /\b(?:Regular|Normal(?:\s+Taxpayer)?)\b/i.test(clause);
+          if (isCompClause && !isRegClause) {
+            timelineRaw.push({
+              regType: 'Composition',
+              filingFreq: 'Quarterly',
+              startDate: dates[0],
+              endDate: dates[1] || '',
+              priority: 4,
+            });
+            matchedAnyClause = true;
+            continue;
+          }
+          if (isRegClause && !isCompClause) {
+            timelineRaw.push({
+              regType: 'Regular',
+              filingFreq: /\b(?:qrmp|quarterly)\b/i.test(clause) ? 'Quarterly' : 'Monthly',
+              startDate: dates[0],
+              endDate: dates[1] || '',
+              priority: 4,
+            });
+            matchedAnyClause = true;
+            continue;
+          }
+          // Both words appeared inside one clause (e.g. "Changed from Composition to Regular on 01/04/2023")
+          if (isCompClause && isRegClause) {
+            const compIdx = clause.search(/\b(?:Composition|CMP-?0?2)\b/i);
+            const regIdx = clause.search(/\b(?:Regular|Normal(?:\s+Taxpayer)?)\b/i);
+            if (dates.length >= 2 && compIdx < regIdx) {
+              if (dates.length >= 3) {
+                timelineRaw.push({ regType: 'Composition', filingFreq: 'Quarterly', startDate: dates[0], endDate: dates[1], priority: 4 });
+                timelineRaw.push({ regType: 'Regular', filingFreq: /\b(?:qrmp|quarterly)\b/i.test(clause) ? 'Quarterly' : 'Monthly', startDate: dates[2], endDate: dates[3] || '', priority: 4 });
+              } else {
+                timelineRaw.push({ regType: 'Composition', filingFreq: 'Quarterly', startDate: dates[0], endDate: '', priority: 4 });
+                timelineRaw.push({ regType: 'Regular', filingFreq: /\b(?:qrmp|quarterly)\b/i.test(clause) ? 'Quarterly' : 'Monthly', startDate: dates[1], endDate: '', priority: 4 });
+              }
+            } else {
+              timelineRaw.push({
+                regType: 'Regular',
+                filingFreq: /\b(?:qrmp|quarterly)\b/i.test(clause) ? 'Quarterly' : 'Monthly',
+                startDate: dates[0],
+                endDate: dates[1] || '',
+                priority: 4,
+                fromWithdrawal: true,
+              });
+            }
+            matchedAnyClause = true;
+            continue;
+          }
+        }
+      }
+    }
+    if (matchedAnyClause) continue;
+
+    // 3) Preference row containing FY + Quarter + Monthly/Quarterly e.g. "2024-25 | Apr-Jun (Q1) | Quarterly"
+    const fyMatch = line.match(/\b(20\d{2})\s*[-–]\s*(\d{2,4})\b/);
+    const qMatch = line.match(/\b(Q[1-4]|Apr(?:il)?\s*-\s*Jun(?:e)?|Jul(?:y)?\s*-\s*Sep(?:t(?:ember)?)?|Oct(?:ober)?\s*-\s*Dec(?:ember)?|Jan(?:uary)?\s*-\s*Mar(?:ch)?)\b/i);
+    const freqMatch = line.match(/\b(Quarterly|Monthly|Composition)\b/i);
+    if (fyMatch && (qMatch || /From\s*:/i.test(line)) && freqMatch) {
+      const startYr = parseInt(fyMatch[1], 10);
+      const token = freqMatch[1].toLowerCase();
+      const entryReg = token === 'composition' || /composition/i.test(line) ? 'Composition' : 'Regular';
+      const entryFreq = entryReg === 'Composition' ? 'Quarterly' : (token === 'quarterly' ? 'Quarterly' : 'Monthly');
+      if (qMatch) {
+        const qt = qMatch[1].toLowerCase();
+        const qDef = qt.includes('q1') || qt.includes('apr')
+          ? FY_QUARTER_DEFS[0]
+          : qt.includes('q2') || qt.includes('jul')
+            ? FY_QUARTER_DEFS[1]
+            : qt.includes('q3') || qt.includes('oct')
+              ? FY_QUARTER_DEFS[2]
+              : FY_QUARTER_DEFS[3];
+        const sYr = startYr + qDef.startYearOffset;
+        const eYr = startYr + qDef.endYearOffset;
+        timelineRaw.push({
+          regType: entryReg,
+          filingFreq: entryFreq,
+          startDate: `${sYr}-${String(qDef.startMonth).padStart(2, '0')}-01`,
+          endDate: `${eYr}-${String(qDef.endMonth).padStart(2, '0')}-${String(qDef.endDay).padStart(2, '0')}`,
+        });
+      }
+    }
+  }
+
+  const mergedTimeline = mergeContiguousHistory(timelineRaw, '');
+  const inferredRegType = readLabeled([/^(?:Taxpayer\s+Type)\s*[:|\-]?\s*(.*)$/i]);
+  const activeRegType = /composition/i.test(inferredRegType)
+    ? 'Composition'
+    : mergedTimeline.length > 0
+      ? mergedTimeline[mergedTimeline.length - 1].regType
+      : (inferredRegType ? 'Regular' : undefined);
+
+  const freqLabel = readLabeled([/^(?:Return\s+Filing\s+Frequency|Selected\s+Frequency|Filing\s+Frequency(?:\s+Preference)?)\s*[:|\-]?\s*(.*)$/i]);
+  const activeFreq = activeRegType === 'Composition'
+    ? 'Quarterly'
+    : /quarterly/i.test(freqLabel)
+      ? 'Quarterly'
+      : /monthly/i.test(freqLabel)
+        ? 'Monthly'
+        : (mergedTimeline.length > 0 ? mergedTimeline[mergedTimeline.length - 1].filingFreq : undefined);
+
+  return {
+    source: 'portal_profile',
+    gstin,
+    pan,
+    legalName,
+    tradeName: tradeName || legalName,
+    constitution,
+    regDate,
+    cancelDate,
+    address,
+    jurisdictionType: rawStateJurisdiction || rawCentreJurisdiction ? jurParsed.jurisdictionType : undefined,
+    sector: jurParsed.sector,
+    range: jurParsed.range,
+    rawStateJurisdiction: jurParsed.rawStateJurisdiction,
+    rawCentreJurisdiction: jurParsed.rawCentreJurisdiction,
+    mobile: primaryMobile,
+    email: primaryEmail,
+    dob: primaryDob,
+    doi: primaryDoi,
+    regType: activeRegType,
+    filingFreq: activeFreq,
+    bankDetails,
+    stakeholders,
+    filingHistory: mergedTimeline,
+  };
+}
+
+function lastDayOfMonth(year, monthNum) {
+  return new Date(year, monthNum, 0).getDate();
+}
+
+function shiftIsoDays(isoDate, deltaDays) {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return '';
+  const dt = new Date(`${isoDate}T00:00:00Z`);
+  if (isNaN(dt.getTime())) return '';
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return dt.toISOString().split('T')[0];
+}
+
+export function mergeContiguousHistory(entries, cancelDate = '') {
+  if (!Array.isArray(entries) || entries.length === 0) return [];
+
+  const normalized = entries
+    .filter((e) => e?.startDate && /^\d{4}-\d{2}-\d{2}$/.test(e.startDate))
+    .filter((e) => !e.endDate || e.endDate >= e.startDate)
+    .map((e) => ({
+      ...e,
+      priority: Number(e.priority ?? (e.freqUnspecified ? 3 : (e.regType === 'Composition' ? 2 : 1))),
+    }));
+
+  // Split/trim any `freqUnspecified` Regular intervals (e.g. "Regular" row on File Returns table without Monthly/QRMP info)
+  // around higher-priority Opt-in / explicit intervals so Quarterly (QRMP) and pre-2021 Regular Monthly gaps are both preserved.
+  const expanded = [];
+  for (const item of normalized) {
+    if (!item.freqUnspecified) {
+      expanded.push(item);
+      continue;
+    }
+    const blockers = normalized
+      .filter((o) => o !== item && o.priority > item.priority && o.startDate)
+      .map((o) => ({ start: o.startDate, end: o.endDate || '9999-12-31' }))
+      .sort((a, b) => a.start.localeCompare(b.start));
+
+    let curStart = item.startDate;
+    const rawEnd = item.endDate || '9999-12-31';
+    for (const blk of blockers) {
+      if (blk.end < curStart) continue;
+      if (blk.start > rawEnd) break;
+      if (blk.start > curStart) {
+        const pieceEnd = shiftIsoDays(blk.start, -1);
+        if (pieceEnd >= curStart) {
+          expanded.push({ ...item, startDate: curStart, endDate: pieceEnd });
+        }
+      }
+      if (blk.end >= '9999-12-31') {
+        curStart = '9999-12-31';
+        break;
+      }
+      const nextStart = shiftIsoDays(blk.end, 1);
+      if (nextStart > curStart) curStart = nextStart;
+      if (curStart > rawEnd) break;
+    }
+    if (curStart <= rawEnd && curStart < '9999-12-31') {
+      expanded.push({ ...item, startDate: curStart, endDate: item.endDate || '' });
+    }
+  }
+
+  // Drop lower-priority intervals (e.g., generic getfydtls Monthly rows) that fall inside
+  // any higher-priority evidence span (e.g., actual CMP-08 / GSTR-4 / CMP-02 Composition spans).
+  const filtered = expanded.filter((item) => {
+    const itemEnd = item.endDate || item.startDate;
+    return !expanded.some((other) => {
+      if (other === item || other.priority <= item.priority) return false;
+      const otherEnd = other.endDate || '9999-12-31';
+      return item.startDate >= other.startDate && itemEnd <= otherEnd;
+    });
+  });
+
+  // Deduplicate overlapping identical startDates by preferring higher priority
+  // (explicit_scheme / Opt-in QRMP > generic preference)
+  const byStart = new Map();
+  for (const e of filtered) {
+    const prev = byStart.get(e.startDate);
+    if (!prev || e.priority >= prev.priority) {
+      byStart.set(e.startDate, e);
+    }
+  }
+
+  const sorted = Array.from(byStart.values()).sort((a, b) => a.startDate.localeCompare(b.startDate));
+
+  const merged = [];
+  for (const item of sorted) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.regType === item.regType && prev.filingFreq === item.filingFreq) {
+      prev.endDate = !item.endDate ? '' : (!prev.endDate || item.endDate > prev.endDate ? item.endDate : prev.endDate);
+    } else {
+      merged.push({
+        id: `hist_${merged.length + 1}_${item.startDate}`,
+        regType: item.regType,
+        filingFreq: item.filingFreq,
+        startDate: item.startDate,
+        endDate: item.endDate || '',
+      });
+    }
+  }
+
+  // Close/trim preceding segments cleanly against the next transition startDate - 1 day
+  for (let i = 0; i < merged.length - 1; i++) {
+    if (!merged[i].endDate || merged[i].endDate >= merged[i + 1].startDate) {
+      const clampedEnd = shiftIsoDays(merged[i + 1].startDate, -1);
+      if (clampedEnd) merged[i].endDate = clampedEnd;
+    }
+  }
+
+  const nonDegenerate = merged.filter((m) => !m.endDate || m.endDate >= m.startDate);
+
+  // Keep open-ended active interval if entity is active (no cancelDate)
+  if (!cancelDate && nonDegenerate.length > 0) {
+    nonDegenerate[nonDegenerate.length - 1].endDate = '';
+  }
+  return nonDegenerate;
+}
+
+/**
+ * Analyzes Multi-FY GST return results (from `taxpayerReturnDetails`) to determine:
+ * 1) Contiguous scheme/frequency history (`Regular Monthly`, `Regular QRMP`, `Composition`)
+ * 2) Earliest & latest filed return period ("kab se kahan tak return file hui")
+ */
+export function buildHistoryFromReturnRecords(fyResults, regDate = '', cancelDate = '') {
+  const ordered = [...(fyResults || [])].sort((a, b) => String(a.fy).localeCompare(String(b.fy)));
+  const quarterSegments = [];
+  let earliestFiled = null;
+  let latestFiled = null;
+  let totalFiled = 0;
+
+  for (const { fy, result } of ordered) {
+    if (!result || !fy) continue;
+    const startYear = parseInt(String(fy).split('-')[0], 10);
+    if (isNaN(startYear)) continue;
+
+    // Scan each month chronologically for filed range display
+    for (const mDef of FY_MONTH_DEFS) {
+      const calYear = startYear + mDef.yearOffset;
+      const monthIsoStart = `${calYear}-${String(mDef.monthNum).padStart(2, '0')}-01`;
+      const r1m = result.monthly?.GSTR1?.[mDef.name];
+      const r3bm = result.monthly?.GSTR3B?.[mDef.name];
+      const mFiled = Boolean(r1m?.filed || r3bm?.filed);
+      if (mFiled) {
+        totalFiled++;
+        const label = `${mDef.name.slice(0, 3)} ${calYear}`;
+        if (!earliestFiled || monthIsoStart < earliestFiled.iso) {
+          earliestFiled = { iso: monthIsoStart, label, dof: r3bm?.dof || r1m?.dof || '' };
+        }
+        if (!latestFiled || monthIsoStart >= latestFiled.iso) {
+          latestFiled = { iso: monthIsoStart, label, dof: r3bm?.dof || r1m?.dof || '' };
+        }
+      }
+    }
+
+    // Scan each quarter for scheme + quarterly filed range
+    for (const qDef of FY_QUARTER_DEFS) {
+      const sYr = startYear + qDef.startYearOffset;
+      const eYr = startYear + qDef.endYearOffset;
+      const qStart = `${sYr}-${String(qDef.startMonth).padStart(2, '0')}-01`;
+      const qEnd = `${eYr}-${String(qDef.endMonth).padStart(2, '0')}-${String(lastDayOfMonth(eYr, qDef.endMonth)).padStart(2, '0')}`;
+
+      if (regDate && qEnd < regDate) continue;
+      if (cancelDate && qStart > cancelDate) continue;
+
+      const qCmp = result.quarterly?.CMP08?.[qDef.key] || result.quarterly?.GSTR4?.[qDef.key];
+      const qR3b = result.quarterly?.GSTR3B?.[qDef.key];
+      const qR1 = result.quarterly?.GSTR1?.[qDef.key];
+      const annGstr4 = result.annual?.GSTR4;
+      const hasMonthlyR3b = qDef.months.some(m => Boolean(result.monthly?.GSTR3B?.[m]));
+      const hasMonthlyR1 = qDef.months.some(m => Boolean(result.monthly?.GSTR1?.[m]));
+      const qFiled = Boolean(qCmp?.filed || qR3b?.filed || qR1?.filed || (!hasMonthlyR3b && !qR3b && annGstr4?.filed));
+      if (qFiled) {
+        totalFiled++;
+        const qLabel = `${qDef.key} ${fy}`;
+        if (!earliestFiled || qStart < earliestFiled.iso) {
+          earliestFiled = { iso: qStart, label: qLabel, dof: qCmp?.dof || qR3b?.dof || qR1?.dof || annGstr4?.dof || '' };
+        }
+        if (!latestFiled || qEnd >= latestFiled.iso) {
+          latestFiled = { iso: qEnd, label: qLabel, dof: qCmp?.dof || qR3b?.dof || qR1?.dof || annGstr4?.dof || '' };
+        }
+      }
+
+      let qRegType = null;
+      let qFreq = null;
+
+      if (qCmp) {
+        qRegType = 'Composition';
+        qFreq = 'Quarterly';
+      } else if (qR3b || qR1) {
+        qRegType = 'Regular';
+        qFreq = 'Quarterly';
+      } else if (hasMonthlyR3b || hasMonthlyR1) {
+        qRegType = 'Regular';
+        qFreq = 'Monthly';
+      } else if (annGstr4) {
+        qRegType = 'Composition';
+        qFreq = 'Quarterly';
+      }
+
+      if (qRegType && qFreq) {
+        const clampedStart = regDate && regDate > qStart ? regDate : qStart;
+        const clampedEnd = cancelDate && cancelDate < qEnd ? cancelDate : qEnd;
+        quarterSegments.push({
+          regType: qRegType,
+          filingFreq: qFreq,
+          startDate: clampedStart,
+          endDate: clampedEnd,
+          priority: qRegType === 'Composition' ? 2 : 2,
+        });
+      }
+    }
+  }
+
+  const filingHistory = mergeContiguousHistory(quarterSegments, cancelDate);
+  const latestSegment = filingHistory[filingHistory.length - 1];
+
+  return {
+    filingHistory,
+    activeRegType: latestSegment?.regType,
+    activeFilingFreq: latestSegment?.filingFreq,
+    filedFrom: earliestFiled?.label || '',
+    filedTo: latestFiled?.label || '',
+    latestDof: latestFiled?.dof || '',
+    totalFiledRecordsFound: totalFiled,
+  };
+}
+
+function parseIndianCurrencyNumber(str) {
+  if (!str) return undefined;
+  const cleaned = String(str).replace(/[₹RsINR,\s]/gi, '').replace(/\/-$/, '');
+  const m = cleaned.match(/^(\d+(?:\.\d{1,2})?)$/);
+  if (!m) return undefined;
+  const num = Number(m[1]);
+  return Number.isFinite(num) ? num : undefined;
+}
+
+export function normalizeGstFinancialYear(raw) {
+  const s = cleanLine(String(raw || '').split('|')[0]);
+  if (!s) return '';
+
+  const fyPair = s.match(/\b(20\d{2})\s*[-–to/]+\s*(\d{2,4})\b/i);
+  if (fyPair) {
+    const startY = Number(fyPair[1]);
+    const endRaw = fyPair[2];
+    const endY = endRaw.length === 2 ? Number(`${String(startY).slice(0, 2)}${endRaw}`) : Number(endRaw);
+    if (startY >= 2017 && endY >= startY && endY <= startY + 1) {
+      return `${startY}-${String(startY + 1).slice(-2)}`;
+    }
+  }
+
+  // Date range e.g. "01/04/2021 to 31/03/2022" or "Apr 2021 - Mar 2022" or "01/07/2017 to 31/03/2018"
+  const mNames = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  const dateRangeMatch = s.match(
+    /(\d{1,2}[/.-]\d{1,2}[/.-](20\d{2})|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+(20\d{2}))/i
+  );
+  if (dateRangeMatch) {
+    const token = dateRangeMatch[1];
+    let monthNum = 0;
+    let yrNum = 0;
+    const dmyM = token.match(/^\d{1,2}[/.-](\d{1,2})[/.-](20\d{2})$/);
+    if (dmyM) {
+      monthNum = Number(dmyM[1]);
+      yrNum = Number(dmyM[2]);
+    } else {
+      const mY = token.match(/([A-Za-z]{3})[a-z]*[\s,-]+(20\d{2})/);
+      if (mY) {
+        monthNum = mNames[mY[1].toLowerCase()] || 0;
+        yrNum = Number(mY[2]);
+      }
+    }
+    if (yrNum >= 2017 && monthNum >= 1 && monthNum <= 12) {
+      const fyStart = monthNum >= 4 ? yrNum : yrNum - 1;
+      return `${fyStart}-${String(fyStart + 1).slice(-2)}`;
+    }
+  }
+
+  const mmYyyy = s.match(/\b(0?[1-9]|1[0-2])[/.-](20\d{2})\b/);
+  if (mmYyyy) {
+    const m = Number(mmYyyy[1]);
+    const y = Number(mmYyyy[2]);
+    if (y >= 2017) {
+      const fyStart = m >= 4 ? y : y - 1;
+      return `${fyStart}-${String(fyStart + 1).slice(-2)}`;
+    }
+  }
+
+  return '';
+}
+
+/**
+ * Extracts structured GST Notice / Appeal / Adjudication Order fields from
+ * downloaded PDF text or copied GST Portal "Additional Notices & Orders" / "Appeals" text.
+ */
+export function parseLitigationDocumentText(rawInput, categoryHint = 'Notice') {
+  const lines = stripHtmlToLines(rawInput);
+  const joined = lines.join('\n');
+  const flat = cleanLine(joined);
+
+  const gstinMatch = flat.match(/\b([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b/i);
+  const gstin = gstinMatch ? gstinMatch[1].toUpperCase() : '';
+
+  const readLabeled = (regexList) => {
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      for (const re of regexList) {
+        const m = line.match(re);
+        if (m) {
+          const inlineVal = cleanLine((m[1] || '').replace(/^[:|\-\s]+/, ''));
+          if (inlineVal && !/^(nil|na|n\/a|-)$/i.test(inlineVal)) return inlineVal;
+          const next = lines[i + 1];
+          if (next && next.length < 180 && !/:$/.test(next)) return cleanLine(next.replace(/^\|+\s*/, ''));
+        }
+      }
+    }
+    return '';
+  };
+
+  const tradeName = readLabeled([
+    /^(?:Trade\s*Name|Legal\s*Name|Name\s+of\s+(?:the\s+)?Taxpayer|Taxpayer\s*Name|M\/s\.?)\s*[:|\-]?\s*(.*)$/i,
+  ]);
+
+  // Detect Form Type e.g. DRC-01, DRC-01A, DRC-07, ASMT-10, ASMT-12, APL-01, APL-04, REG-17
+  const formMatch = flat.match(
+    /\b(?:FORM\s*(?:GST\s*)?)?(DRC-?01A|DRC-?01|DRC-?05|DRC-?06|DRC-?07|ASMT-?10|ASMT-?11|ASMT-?12|ASMT-?13|APL-?01|APL-?02|APL-?04|APL-?05|GSTR-?3A|REG-?03|REG-?17|MOV-?07|ADT-?01|RFD-?08)\b/i
+  );
+  const formType = formMatch ? formMatch[1].toUpperCase().replace(/^([A-Z]+)-?(\d+[A-Z]?)$/, '$1-$2') : '';
+
+  const isOrderDocument = Boolean(
+    /DRC-07|ASMT-12|DRC-05|APL-04/i.test(formType) ||
+    /\b(?:Order[-\s]+in[-\s]+(?:Original|Appeal)|Summary\s+of\s+(?:the\s+)?Order|Adjudication\s+Order|Appellate\s+Order|Demand\s+Order|Drop\s+Order|Proceedings\s+Dropped)\b/i.test(joined)
+  );
+  const docKind = isOrderDocument ? 'Order' : 'Notice';
+
+  // Notice / Case ID / Reference No (ZD... or RFN or labeled Reference No / SCN No)
+  const labeledRef = readLabeled([
+    /^(?:Notice\s*Ref(?:erence)?\s*No\.?|SCN\s*(?:Ref(?:erence)?\s*)?No\.?|Order\s*(?:Ref(?:erence)?\s*)?No\.?|Reference\s*(?:No\.?|Number|ID)|Ref\.?\s*No\.?|Case\s*ID)\s*[:|\-]?\s*(.*)$/i,
+  ]);
+  const zdRefMatch = flat.match(/\b(ZD\d{2}[0-9A-Z]{8,16})\b/i);
+  const oioOrderMatch = readLabeled([
+    /^(?:OIO\s*(?:No\.?|Ref)|Order[-\s]+in[-\s]+Original\s*No\.?|Impugned\s*Order\s*No\.?)\s*[:|\-]?\s*(.*)$/i,
+  ]);
+  const referenceNo = (labeledRef ? cleanLine(labeledRef.split('|')[0]) : '') || (zdRefMatch?.[1]?.toUpperCase() || '') || oioOrderMatch || '';
+
+  // ARN / Reply Ref / Application Reference Number (AA... or MA... or labeled ARN)
+  const labeledArn = readLabeled([
+    /^(?:ARN|A\.R\.N\.?|Application\s+Reference\s+Number|Reply\s+(?:Ref(?:erence)?\s*No\.?|ARN)|APL-?01\s*ARN|Acknowledgment\s*No\.?)\s*[:|\-]?\s*(.*)$/i,
+  ]);
+  const arnTokenMatch = flat.match(/\b((?:AA|MA)[0-9A-Z]{10,18})\b/i);
+  const arn = (labeledArn ? cleanLine(labeledArn.split('|')[0]) : '') || (arnTokenMatch?.[1]?.toUpperCase() || '');
+
+  // DIN / RFN
+  const labeledDin = readLabeled([
+    /^(?:CBIC[-\s]?DIN|DIN|RFN|Document\s+Identification\s+Number)\s*[:|\-]?\s*(.*)$/i,
+  ]);
+  const cbicDinToken =
+    flat.match(/(?:CBIC[-\s]?DIN|RFN|DIN)\s*[:|\-]?\s*([0-9A-Z][0-9A-Z/-]{9,28})\b/i)?.[1] ||
+    flat.match(/\b(20\d{2}[0-9]{2}[A-Z]{2}\d{8,14}[A-Z0-9]*)\b/i)?.[1] ||
+    '';
+  const din = (labeledDin ? cleanLine(labeledDin.split('|')[0]) : '') || cbicDinToken.toUpperCase();
+
+  const filingNo = readLabeled([
+    /^(?:Filing\s*No\.?|Case\s*No\.?|Appeal\s*(?:No\.?|Case\s*No\.?)|APL-?02\s*Ref)\s*[:|\-]?\s*(.*)$/i,
+  ]);
+
+  // Section detection (73, 74, 61, 107, 112, 129, 130, 46, etc.)
+  const labeledSection = readLabeled([
+    /^(?:Section|Act\s*\/\s*Section|Provision|Under\s+Section)\s*[:|\-]?\s*(.*)$/i,
+  ]);
+  const sectionInline = (labeledSection || joined).match(/\b(?:u\/s|under\s+section|section|sec\.?)\s*(73(?:\(\d+\))?|74(?:\(\d+\))?|61(?:\(\d+\))?|107(?:\(\d+\))?|112(?:\(\d+\))?|117|129|130|142|148|46|50)\b/i);
+  const sectionFallback = formType === 'ASMT-10' || formType === 'ASMT-12'
+    ? '61'
+    : formType === 'APL-01' || formType === 'APL-04'
+      ? '107'
+      : formType === 'APL-05'
+        ? '112'
+        : categoryHint === 'Appeal'
+          ? '107'
+          : '';
+  const section = sectionInline?.[1] || (labeledSection ? cleanLine(labeledSection.split('|')[0]) : '') || sectionFallback;
+
+  // Tax Period / Financial Year (normalize "2021-22", "2021-2022", "Apr 2021 - Mar 2022", "01/04/2021 to 31/03/2022")
+  const periodLabeled = readLabeled([
+    /^(?:Financial\s*Year|F\.?\s*Y\.?|Tax\s*Period(?:\s*\/\s*F\.?\s*Y\.?)?|Period(?:\s+of\s+(?:Tax|Demand|Dispute|Assessment))?)\s*[:|\-]?\s*(.*)$/i,
+  ]);
+  const inlinePeriodM =
+    joined.match(/(?:Financial\s*Year|F\.?\s*Y\.?|Tax\s*Period|Period(?:\s+of\s+(?:Demand|Tax|Dispute))?)\s*[:|\-]?\s*([^\n]{4,60})/i) ||
+    joined.match(/\b(0?[1-9]|[12]\d|3[01])[/.-](0?[1-9]|1[0-2])[/.-](20\d{2})\s*(?:to|-|–)\s*(?:0?[1-9]|[12]\d|3[01])[/.-](?:0?[1-9]|1[0-2])[/.-](20\d{2})\b/i);
+  const fyMatch = (periodLabeled || inlinePeriodM?.[1] || joined).match(/\b(20\d{2}\s*[-–]\s*\d{2,4})\b/);
+  const normalizedFy =
+    normalizeGstFinancialYear(periodLabeled) ||
+    normalizeGstFinancialYear(inlinePeriodM?.[0] || inlinePeriodM?.[1] || '') ||
+    (fyMatch ? normalizeGstFinancialYear(fyMatch[1]) : '') ||
+    '';
+  const taxPeriod = normalizedFy || (periodLabeled ? cleanLine(periodLabeled.split('|')[0]) : '');
+
+  const issuingAuthority = readLabeled([
+    /^(?:Issued\s*By|Issuing\s*Authority|Designation(?:\s+of\s+Officer)?|Proper\s*Officer|Jurisdiction|Adjudicating\s*Authority|Appellate\s*Authority)\s*[:|\-]?\s*(.*)$/i,
+  ]);
+
+  // Date extractors (line-start label-value OR mid-line inline label-value)
+  const DATE_TOKEN_RE = /(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s-]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+\d{4})/i;
+  const extractLabeledDate = (lineLabels, inlinePatterns = []) => {
+    const raw = readLabeled(lineLabels);
+    if (raw) {
+      const iso = normalizeGstDateToISO(raw.match(DATE_TOKEN_RE)?.[1] || raw);
+      if (iso) return iso;
+    }
+    for (const pat of inlinePatterns) {
+      const m = joined.match(pat) || flat.match(pat);
+      if (m?.[1]) {
+        const iso = normalizeGstDateToISO(m[1]);
+        if (iso) return iso;
+      }
+    }
+    return '';
+  };
+
+  const issuedDate = extractLabeledDate(
+    [/^(?:Date\s+of\s+(?:Issue|Issuance)|Notice\s*Date|Issue\s*Date|Issued\s*(?:On|Date)|Dated)\s*[:|\-]?\s*(.*)$/i],
+    [/(?:Date\s+of\s+(?:Issue|Issuance)|Notice\s*Date|Issue\s*Date|SCN\s*Date)\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s-]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+\d{4})/i]
+  );
+  const dueDate = extractLabeledDate(
+    [/^(?:Due\s*Date(?:\s+for\s+(?:Reply|Filing))?|Last\s+Date(?:\s+to\s+Reply)?|Reply\s+Due\s*Date|Filing\s*Deadline)\s*[:|\-]?\s*(.*)$/i],
+    [/(?:Due\s*Date(?:\s+for\s+(?:Reply|Filing))?|Reply\s+Due\s*Date|Last\s+Date\s+to\s+Reply)\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s-]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+\d{4})/i]
+  );
+  const filedDate = extractLabeledDate(
+    [/^(?:Date\s+of\s+Filing(?:\s+of\s+(?:Reply|Appeal))?|Reply\s*(?:Filed\s*|Submission\s*)?Date|Submission\s*Date|Appeal\s*Filing\s*Date|Application\s*Date|ARN\s*Date|Filed\s*(?:On|Date))\s*[:|\-]?\s*(.*)$/i],
+    [/(?:Date\s+of\s+Filing(?:\s+of\s+(?:Reply|Appeal))?|Reply\s*(?:Filed\s*|Submission\s*)?Date|Appeal\s*Filing\s*Date|APL-?01\s*(?:Filing\s*)?Date|DRC-?06\s*(?:Filing\s*)?Date|ARN\s*Date)\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s-]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+\d{4})/i]
+  );
+
+  // Pick the latest/last hearing date when multiple hearing dates appear in text/table
+  const hearingIsoCandidates = [];
+  const lineHearingDate = extractLabeledDate(
+    [/^(?:(?:Last|Next|Personal)?\s*Hearing\s*Date|Date\s+of\s+(?:Personal\s+)?Hearing|Hearing\s*(?:Scheduled|Fixed)\s*(?:On|For|Date)|Adjourned\s*(?:To|Date))\s*[:|\-]?\s*(.*)$/i]
+  );
+  if (lineHearingDate) hearingIsoCandidates.push(lineHearingDate);
+  const hearingInlineRe = /(?:(?:Last|Next|Personal)?\s*Hearing\s*Date|Date\s+of\s+(?:Personal\s+)?Hearing|Hearing\s*(?:Scheduled|Fixed)\s*(?:On|For|Date)|Adjourned\s*(?:To|Date))\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s-]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+\d{4})/gi;
+  for (const m of joined.matchAll(hearingInlineRe)) {
+    const iso = normalizeGstDateToISO(m[1]);
+    if (iso) hearingIsoCandidates.push(iso);
+  }
+  const hearingDate = hearingIsoCandidates.sort().pop() || '';
+
+  const oioDate = extractLabeledDate(
+    [/^(?:OIO\s*Date|Order[-\s]+in[-\s]+Original\s*Date|Impugned\s*Order\s*Date)\s*[:|\-]?\s*(.*)$/i],
+    [/(?:OIO\s*Date|Order[-\s]+in[-\s]+Original\s*Date|Impugned\s*Order\s*Date)\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s-]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+\d{4})/i]
+  );
+  const orderDate = extractLabeledDate(
+    [/^(?:Order\s*Date|Date\s+of\s+(?:the\s+)?Order(?:\s+in\s+(?:Original|Appeal))?|Adjudication\s*Order\s*Date|Appellate\s*Order\s*Date|OIA\s*Date|APL-?04\s*Date|DRC-?07\s*Date|DRC-?05\s*Date|ASMT-?12\s*Date)\s*[:|\-]?\s*(.*)$/i],
+    [/(?:Order\s*Date|Date\s+of\s+(?:the\s+)?Order(?:\s+in\s+(?:Original|Appeal))?|Adjudication\s*Order\s*Date|Appellate\s*Order\s*Date|OIA\s*Date|APL-?04\s*Date|DRC-?07\s*Date)\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s-]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+\d{4})/i]
+  ) || (isOrderDocument ? (issuedDate || oioDate) : '');
+
+  // Financial Amounts (supports single-line multi-field summaries AND label-above-value tables)
+  const extractAmountByPattern = (inlineRegex, lineLabelRegexes) => {
+    const inlineMatch = joined.match(inlineRegex);
+    if (inlineMatch?.[1]) {
+      const val = parseIndianCurrencyNumber(inlineMatch[1]);
+      if (val !== undefined) return val;
+    }
+    const raw = readLabeled(lineLabelRegexes);
+    if (!raw) return undefined;
+    const m = raw.match(/(?:₹|Rs\.?|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i);
+    return m ? parseIndianCurrencyNumber(m[1]) : undefined;
+  };
+
+  const taxAmount = extractAmountByPattern(
+    /\b(?:Disputed\s+Tax|Tax\s+(?:Amount|Liability)|Tax)\s*(?:[:=\-]\s*(?:₹|Rs\.?|INR)?|\s+(?:₹|Rs\.?|INR))\s*([\d,]+(?:\.\d{1,2})?)/i,
+    [/^(?:Disputed\s+Tax|Tax\s+(?:Amount|Liability))\s*[:|\-]?\s*(.*)$/i, /^Tax\s*[:|\-]\s*(.*)$/i]
+  );
+  const interestAmount = extractAmountByPattern(
+    /\bInterest(?:\s+Amount)?\s*(?:[:=\-]\s*(?:₹|Rs\.?|INR)?|\s+(?:₹|Rs\.?|INR))\s*([\d,]+(?:\.\d{1,2})?)/i,
+    [/^(?:Interest(?:\s+Amount)?)\s*[:|\-]\s*(.*)$/i]
+  );
+  const penaltyAmount = extractAmountByPattern(
+    /\bPenalty(?:\s+Amount)?\s*(?:[:=\-]\s*(?:₹|Rs\.?|INR)?|\s+(?:₹|Rs\.?|INR))\s*([\d,]+(?:\.\d{1,2})?)/i,
+    [/^(?:Penalty(?:\s+Amount)?)\s*[:|\-]\s*(.*)$/i]
+  );
+  const preDepositAmount = extractAmountByPattern(
+    /\b(?:Pre[-\s]?Deposit(?:\s+(?:Paid|Amount))?|Amount\s+Deposited)\s*(?:[:=\-]\s*(?:₹|Rs\.?|INR)?|\s+(?:₹|Rs\.?|INR))\s*([\d,]+(?:\.\d{1,2})?)/i,
+    [/^(?:Pre[-\s]?Deposit(?:\s+(?:Paid|Amount))?|Amount\s+Deposited)\s*[:|\-]?\s*(.*)$/i]
+  );
+  const labeledTotal = extractAmountByPattern(
+    /\b(?:Total\s*Demand(?:\s*(?:Confirmed|Amount))?|Demand\s*Amount|Total\s*Liability)\s*(?:[:=\-]\s*(?:₹|Rs\.?|INR)?|\s+(?:₹|Rs\.?|INR))\s*([\d,]+(?:\.\d{1,2})?)/i,
+    [/^(?:Total\s*(?:Demand|Amount|Liability)(?:\s*Confirmed)?|Demand\s*Amount)\s*[:|\-]\s*(.*)$/i]
+  );
+  const summed = (taxAmount || 0) + (interestAmount || 0) + (penaltyAmount || 0);
+  const totalDemandAmount = labeledTotal ?? (summed > 0 ? summed : undefined);
+
+  const demandId = readLabeled([
+    /^(?:Demand\s*ID|Demand\s*(?:Ref(?:erence)?\s*)?No\.?|DRC-?07\s*Demand\s*ID)\s*[:|\-]?\s*(.*)$/i,
+  ]) || (flat.match(/\b(?:Demand\s*ID)\s*[:|\-]?\s*([A-Z0-9/-]{6,26})\b/i)?.[1] || '');
+
+  const refSet = new Set();
+  for (const m of flat.matchAll(/\b(ZD\d{2}[0-9A-Z]{8,16})\b/gi)) {
+    refSet.add(m[1].toUpperCase());
+  }
+  for (const m of flat.matchAll(/\b((?:AA|MA)[0-9A-Z]{10,18})\b/gi)) {
+    refSet.add(m[1].toUpperCase());
+  }
+  for (const m of joined.matchAll(/(?:SCN|Show\s+Cause\s+Notice|Notice|Intimation|ASMT-?10|DRC-?01A?|Impugned\s+Order)\s*(?:Ref(?:erence)?\s*)?(?:No\.?|ID)\s*[:|\-]?\s*([A-Z0-9/-]{6,28})/gi)) {
+    if (m[1]) refSet.add(m[1].toUpperCase());
+  }
+  const referencedNoticeRefs = [...refSet].filter(
+    token => token && !/^(?:NA|NIL|NONE|DATED|DATE)$/i.test(token)
+  );
+
+  let suggestedStatus = 'Pending';
+  if (/ASMT-12|DRC-05/i.test(formType) || /\b(proceedings?\s+dropped|demand\s+dropped|appeal\s+allowed|no\s+further\s+action)\b/i.test(joined)) {
+    suggestedStatus = 'Drop';
+  } else if (/DRC-07|APL-04/i.test(formType) || (isOrderDocument && totalDemandAmount)) {
+    suggestedStatus = 'Demand';
+  } else if (/DRC-06|ASMT-11|APL-01|APL-02/i.test(formType) || (arn && filedDate)) {
+    suggestedStatus = 'Filed';
+  }
+
+  return {
+    gstin,
+    tradeName,
+    docKind,
+    formType,
+    referenceNo,
+    arn,
+    din,
+    demandId: cleanLine(demandId.split('|')[0]).toUpperCase(),
+    referencedNoticeRefs,
+    filingNo: cleanLine(filingNo.split('|')[0]),
+    oioRefNo: oioOrderMatch,
+    oioDate,
+    section,
+    taxPeriod,
+    issuingAuthority: cleanLine(issuingAuthority.split('|')[0]),
+    issuedDate,
+    dueDate,
+    filedDate,
+    hearingDate,
+    orderDate,
+    taxAmount,
+    interestAmount,
+    penaltyAmount,
+    totalDemandAmount,
+    preDepositAmount,
+    suggestedStatus,
+  };
+}
+
+const FULL_MONTH_LIST = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+const SHORT_TO_FULL_MONTH = {
+  jan: 'January', january: 'January',
+  feb: 'February', february: 'February',
+  mar: 'March', march: 'March',
+  apr: 'April', april: 'April',
+  may: 'May',
+  jun: 'June', june: 'June',
+  jul: 'July', july: 'July',
+  aug: 'August', august: 'August',
+  sep: 'September', sept: 'September', september: 'September',
+  oct: 'October', october: 'October',
+  nov: 'November', november: 'November',
+  dec: 'December', december: 'December',
+};
+
+const MONTH_TO_QUARTER_META = {
+  April: { quarterLabel: 'April-June (Q1)', quarterEndMonth: 'June' },
+  May: { quarterLabel: 'April-June (Q1)', quarterEndMonth: 'June' },
+  June: { quarterLabel: 'April-June (Q1)', quarterEndMonth: 'June' },
+  July: { quarterLabel: 'July-September (Q2)', quarterEndMonth: 'September' },
+  August: { quarterLabel: 'July-September (Q2)', quarterEndMonth: 'September' },
+  September: { quarterLabel: 'July-September (Q2)', quarterEndMonth: 'September' },
+  October: { quarterLabel: 'October-December (Q3)', quarterEndMonth: 'December' },
+  November: { quarterLabel: 'October-December (Q3)', quarterEndMonth: 'December' },
+  December: { quarterLabel: 'October-December (Q3)', quarterEndMonth: 'December' },
+  January: { quarterLabel: 'January-March (Q4)', quarterEndMonth: 'March' },
+  February: { quarterLabel: 'January-March (Q4)', quarterEndMonth: 'March' },
+  March: { quarterLabel: 'January-March (Q4)', quarterEndMonth: 'March' },
+};
+
+function computeIndianFy(monthIndex1To12, calendarYear) {
+  const startYr = monthIndex1To12 >= 4 ? calendarYear : calendarYear - 1;
+  return `${startYr}-${String(startYr + 1).slice(-2)}`;
+}
+
+/**
+ * Extracts FY, Month Name, and Quarter Label from GST portal emails.
+ */
+export function extractGstEmailPeriod(text) {
+  const clean = cleanLine(text);
+
+  // Explicit FY e.g. 2025-26 or 2025-2026
+  const fyRegexMatch = clean.match(/\b(?:FY\s*)?(20\d{2})\s*[-–]\s*(\d{2,4})\b/i);
+  let explicitFy = '';
+  if (fyRegexMatch) {
+    const endPart = fyRegexMatch[2].slice(-2);
+    explicitFy = `${fyRegexMatch[1]}-${endPart}`;
+  }
+
+  // Annual GST returns (GSTR-4, GSTR-9, GSTR-9C) use FY directly; ignore filing-date months
+  if (explicitFy && /\bGSTR-?(?:4|9|9C)\b/i.test(clean)) {
+    return {
+      fy: explicitFy,
+      monthName: '',
+      quarterLabel: '',
+      quarterEndMonth: '',
+    };
+  }
+
+  // Strip full DD/MM/YYYY and DD Month YYYY filing/issue dates so they never pose as a tax period
+  const periodScanText = clean
+    .replace(/\b\d{1,2}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*20\d{2}\b/g, ' ')
+    .replace(/\b\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+20\d{2}\b/gi, ' ');
+
+  // 1. Month + Year e.g. "January 2026", "Jan-2026", "Jan, 26"
+  const monthYrMatch = periodScanText.match(
+    /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s*[,./-]?\s*(20\d{2}|\d{2})\b/i
+  );
+  if (monthYrMatch) {
+    const key = monthYrMatch[1].toLowerCase().replace(/[^a-z]/g, '');
+    const monthName = SHORT_TO_FULL_MONTH[key] || '';
+    const yrRaw = monthYrMatch[2];
+    const calYear = yrRaw.length === 2 ? 2000 + Number(yrRaw) : Number(yrRaw);
+    if (monthName && calYear >= 2017 && calYear <= 2099) {
+      const mIdx = FULL_MONTH_LIST.indexOf(monthName) + 1;
+      const fy = explicitFy || computeIndianFy(mIdx, calYear);
+      const qMeta = MONTH_TO_QUARTER_META[monthName];
+      return {
+        fy,
+        monthName,
+        quarterLabel: qMeta?.quarterLabel || '',
+        quarterEndMonth: qMeta?.quarterEndMonth || '',
+      };
+    }
+  }
+
+  // 2. Numeric MMYYYY or MM/YYYY or MM-YYYY e.g. "(012026)" or "03/2026"
+  const numPeriodMatch = periodScanText.match(/\b(0[1-9]|1[0-2])\s*[/.-]?\s*(20\d{2})\b/);
+  if (numPeriodMatch) {
+    const mIdx = Number(numPeriodMatch[1]);
+    const calYear = Number(numPeriodMatch[2]);
+    const monthName = FULL_MONTH_LIST[mIdx - 1];
+    if (monthName && calYear >= 2017) {
+      const fy = explicitFy || computeIndianFy(mIdx, calYear);
+      const qMeta = MONTH_TO_QUARTER_META[monthName];
+      return {
+        fy,
+        monthName,
+        quarterLabel: qMeta?.quarterLabel || '',
+        quarterEndMonth: qMeta?.quarterEndMonth || '',
+      };
+    }
+  }
+
+  // 3. Explicit Quarter Q1..Q4 or Apr-Jun / Jul-Sep / Oct-Dec / Jan-Mar
+  const qMap = {
+    q1: { quarterLabel: 'April-June (Q1)', quarterEndMonth: 'June' },
+    q2: { quarterLabel: 'July-September (Q2)', quarterEndMonth: 'September' },
+    q3: { quarterLabel: 'October-December (Q3)', quarterEndMonth: 'December' },
+    q4: { quarterLabel: 'January-March (Q4)', quarterEndMonth: 'March' },
+  };
+  let detectedQ = '';
+  if (/\bQ1\b|Apr(?:il)?\s*[-–to]+\s*Jun(?:e)?/i.test(periodScanText)) detectedQ = 'q1';
+  else if (/\bQ2\b|Jul(?:y)?\s*[-–to]+\s*Sep(?:t(?:ember)?)?/i.test(periodScanText)) detectedQ = 'q2';
+  else if (/\bQ3\b|Oct(?:ober)?\s*[-–to]+\s*Dec(?:ember)?/i.test(periodScanText)) detectedQ = 'q3';
+  else if (/\bQ4\b|Jan(?:uary)?\s*[-–to]+\s*Mar(?:ch)?/i.test(periodScanText)) detectedQ = 'q4';
+
+  if (detectedQ) {
+    let fy = explicitFy;
+    if (!fy) {
+      const yrMatch = clean.match(/\b(20\d{2})\b/);
+      if (yrMatch) {
+        const y = Number(yrMatch[1]);
+        fy = detectedQ === 'q4' ? `${y - 1}-${String(y).slice(-2)}` : `${y}-${String(y + 1).slice(-2)}`;
+      }
+    }
+    return {
+      fy,
+      monthName: '',
+      quarterLabel: qMap[detectedQ].quarterLabel,
+      quarterEndMonth: qMap[detectedQ].quarterEndMonth,
+    };
+  }
+
+  return {
+    fy: explicitFy,
+    monthName: '',
+    quarterLabel: '',
+    quarterEndMonth: '',
+  };
+}
+
+/**
+ * Classifies & extracts structured GST Return, Challan, Notice, Reply, or Order
+ * data from a GST Portal email message.
+ */
+export function parseGstEmailMessage(input) {
+  const subject = cleanLine(input?.subject || '');
+  const snippet = cleanLine(input?.snippet || '');
+  const bodyLines = stripHtmlToLines(input?.bodyText || input?.bodyHtml || '');
+  const combinedText = [subject, ...bodyLines, snippet].filter(Boolean).join('\n');
+  const flat = cleanLine(combinedText);
+
+  const gstinMatch = flat.match(/\b([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b/i);
+  const gstin = gstinMatch ? gstinMatch[1].toUpperCase() : '';
+
+  let tradeName = '';
+  const dearMsMatch = flat.match(/\bDear\s+(?:M\/s\.?\s+)?([A-Z][A-Z0-9\s&.,()-]{2,70}?)(?:\s*,|\s+Your\b|\s+GSTIN\b)/i);
+  const labeledName = combinedText.match(/^(?:Trade\s*Name|Legal\s*Name|Taxpayer\s*Name|Name\s+of\s+Taxpayer)\s*[:|\-]?\s*(.+)$/im);
+  if (labeledName?.[1] && !/^(sir|madam|taxpayer)$/i.test(cleanLine(labeledName[1]))) {
+    tradeName = cleanLine(labeledName[1]);
+  } else if (dearMsMatch?.[1] && !/^(taxpayer|sir|madam)$/i.test(cleanLine(dearMsMatch[1]))) {
+    tradeName = cleanLine(dearMsMatch[1]);
+  }
+
+  const arnMatch = flat.match(/\b((?:AA|MA)[0-9A-Z]{10,18})\b/i);
+  const arn = arnMatch ? arnMatch[1].toUpperCase() : '';
+
+  const cpinMatch = flat.match(/\bCPIN\s*[:|\-#]?\s*(\d{12,16})\b/i);
+  const cpin = cpinMatch ? cpinMatch[1] : '';
+
+  // Detect Return Form Type
+  let returnType = '';
+  if (/\bGSTR-?3B\b/i.test(flat)) returnType = 'GSTR-3B';
+  else if (/\bGSTR-?1\b/i.test(flat)) returnType = 'GSTR-1';
+  else if (/\bIFF\b|Invoice\s+Furnishing\s+Facility/i.test(flat)) returnType = 'IFF';
+  else if (/\bCMP-?08\b/i.test(flat)) returnType = 'CMP-08';
+  else if (/\bGSTR-?4\b/i.test(flat)) returnType = 'GSTR-4';
+  else if (/\bGSTR-?9C\b/i.test(flat)) returnType = 'GSTR-9C';
+  else if (/\bGSTR-?9\b/i.test(flat)) returnType = 'GSTR-9';
+
+  const period = extractGstEmailPeriod(combinedText);
+
+  const dateInBody = flat.match(
+    /(?:filed\s+on|dated|on\s+date|date\s+of\s+(?:filing|payment|issue|order))\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2})/i
+  )?.[1];
+  let eventDate = dateInBody ? normalizeGstDateToISO(dateInBody) : '';
+  if (!eventDate && input?.internalDate) {
+    const d = new Date(Number(input.internalDate));
+    if (!isNaN(d.getTime())) eventDate = d.toISOString().split('T')[0];
+  }
+
+  const challanAmtMatch = flat.match(
+    /(?:amount|paid|payment\s+of|challan\s+amount|total)\s*[:|\-]?\s*(?:₹|Rs\.?|INR)\s*([\d,]+(?:\.\d{1,2})?)/i
+  );
+  const challanAmount = challanAmtMatch ? parseIndianCurrencyNumber(challanAmtMatch[1]) : undefined;
+
+  // Email Intent Classification
+  const hasReturnForm = Boolean(returnType);
+  const isReturnFiledText = /\b(?:successfully\s+filed|has\s+been\s+filed|return\s+filed|filing\s+confirmation)\b/i.test(flat);
+  const isOrderMail = Boolean(
+    /\b(?:FORM\s*(?:GST\s*)?(?:DRC-07|ASMT-12|DRC-05|APL-04))\b/i.test(flat) ||
+    /\b(?:Order[-\s]+in[-\s]+(?:Original|Appeal)|Summary\s+of\s+(?:the\s+)?Order|Adjudication\s+Order|Appellate\s+Order|Order\s+has\s+been\s+(?:passed|issued)|Proceedings\s+Dropped|Demand\s+Order)\b/i.test(flat)
+  );
+  const isReplyOrAppealFiledMail = Boolean(
+    /\b(?:FORM\s*(?:GST\s*)?(?:DRC-06|ASMT-11|APL-01|APL-02|APL-05))\b/i.test(flat) ||
+    /\b(?:reply\s+(?:to\s+(?:notice|scn)|has\s+been\s+(?:filed|submitted))|appeal\s+(?:has\s+been\s+)?(?:filed|submitted))\b/i.test(flat)
+  );
+  const isNoticeMail = Boolean(
+    /\b(?:FORM\s*(?:GST\s*)?(?:DRC-01A|DRC-01|ASMT-10|REG-17|REG-31|ADT-01|MOV-07))\b/i.test(flat) ||
+    /\b(?:Show\s+Cause\s+Notice|\bSCN\b|Intimation\s+of\s+tax|Notice\s+(?:u\/s|under\s+section|has\s+been\s+issued|issued)|Additional\s+Notice|Personal\s+Hearing\s+Notice)\b/i.test(flat)
+  );
+  const isChallanMail = Boolean(
+    /\b(?:PMT-06|DRC-03|CPIN)\b/i.test(flat) ||
+    /\b(?:challan\s+(?:paid|payment|generated|credited)|payment\s+(?:successfully\s+)?(?:received|credited|made|confirmed))\b/i.test(flat)
+  );
+
+  let emailType = 'OTHER';
+  if (isOrderMail) emailType = 'ORDER_PASSED';
+  else if (isReplyOrAppealFiledMail) emailType = 'REPLY_FILED';
+  else if (isNoticeMail) emailType = 'NOTICE_ISSUED';
+  else if (hasReturnForm && isReturnFiledText) emailType = 'RETURN_FILED';
+  else if (isChallanMail && !isReturnFiledText) emailType = 'CHALLAN_PAID';
+  else if (hasReturnForm && arn) emailType = 'RETURN_FILED';
+
+  let litigationData = undefined;
+  if (emailType === 'NOTICE_ISSUED' || emailType === 'REPLY_FILED' || emailType === 'ORDER_PASSED') {
+    const categoryHint = /\bAPL-0|Appeal\b/i.test(flat) ? 'Appeal' : 'Notice';
+    litigationData = parseLitigationDocumentText(combinedText, categoryHint);
+    if (!litigationData.gstin && gstin) litigationData.gstin = gstin;
+    if (!litigationData.arn && arn) litigationData.arn = arn;
+    if (!litigationData.taxPeriod && period.fy) litigationData.taxPeriod = period.fy;
+    if (!litigationData.tradeName && tradeName) litigationData.tradeName = tradeName;
+    if (emailType === 'ORDER_PASSED') litigationData.docKind = 'Order';
+  }
+
+  return {
+    emailType,
+    gstin,
+    tradeName,
+    arn,
+    cpin,
+    returnType,
+    fy: period.fy,
+    monthName: period.monthName,
+    quarterLabel: period.quarterLabel,
+    quarterEndMonth: period.quarterEndMonth,
+    eventDate,
+    challanAmount,
+    litigationData,
+  };
+}
+
