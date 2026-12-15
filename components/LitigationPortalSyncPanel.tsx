@@ -8,7 +8,7 @@ import {
 import {
   archiveLitigationDocToGoogleVault,
   deleteFileFromDrive,
-  getGoogleAccessToken,
+  getGoogleDriveAccessToken,
   getGoogleVaultSettingsLocal,
 } from '../services/googleWorkspace';
 import { toast } from 'sonner';
@@ -70,7 +70,7 @@ export const LitigationPortalSyncPanel: React.FC<LitigationPortalSyncPanelProps>
   onApply,
   onClose,
 }) => {
-  const isGoogleLinked = Boolean(getGoogleAccessToken());
+  const isGoogleLinked = Boolean(getGoogleDriveAccessToken());
   const vaultSettings = getGoogleVaultSettingsLocal();
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const htmlInputRef = useRef<HTMLInputElement>(null);

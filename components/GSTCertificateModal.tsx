@@ -5,7 +5,7 @@ import {
   archiveCertificateToGoogleVault,
   dataUrlToBlob,
   downloadCertificateFromDrive,
-  getGoogleAccessToken,
+  getGoogleDriveAccessToken,
   sendCertificateEmailViaGmail,
 } from '../services/googleWorkspace';
 import { toast } from 'sonner';
@@ -90,7 +90,7 @@ export const GSTCertificateModal: React.FC<GSTCertificateModalProps> = ({
       if (!base64 || !onUpdateCertificate) return;
 
       let cloudMeta: Partial<GSTProfile> | undefined;
-      if (getGoogleAccessToken()) {
+      if (getGoogleDriveAccessToken()) {
         setIsSyncingCloud(true);
         try {
           const archived = await archiveCertificateToGoogleVault({

@@ -8,7 +8,7 @@ import { formatDate } from '../dateUtils';
 import { useModuleData } from '../hooks/useModuleData';
 import {
   archiveLitigationDocToGoogleVault,
-  getGoogleAccessToken,
+  getGoogleDriveAccessToken,
 } from '../services/googleWorkspace';
 import { AUTO_LOGOUT_STORAGE_KEY } from './ReturnAutomationSettingsPanel';
 import {
@@ -428,7 +428,7 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
       if (mergedRecord.activeDocData) pdfAttachedCount++;
       if (mergedRecord.replyDocData) pdfAttachedCount++;
 
-      if (mergedRecord.activeDocData && getGoogleAccessToken() && targetClient) {
+      if (mergedRecord.activeDocData && getGoogleDriveAccessToken() && targetClient) {
         try {
           const archived = await archiveLitigationDocToGoogleVault({
             dataUrl: mergedRecord.activeDocData,
@@ -457,7 +457,7 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
         } catch (err: any) {
           driveWarnings.push(err?.message || 'Google Drive upload failed');
         }
-      } else if (mergedRecord.activeDocData && !getGoogleAccessToken()) {
+      } else if (mergedRecord.activeDocData && !getGoogleDriveAccessToken()) {
         driveWarnings.push('Google Drive not connected — PDF saved in App Vault only (connect in Settings > Gmail Vault & Watcher).');
       }
 

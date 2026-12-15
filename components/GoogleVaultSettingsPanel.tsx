@@ -1,12 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import {
   ALL_GOOGLE_SCOPES,
+  clearGoogleDriveSession,
   clearGoogleSession,
+  connectGoogleDriveAccount,
   connectGoogleWithScopes,
   getGoogleAccessToken,
   getGoogleAccountEmail,
+  getGoogleDriveAccessToken,
+  getGoogleDriveAccountEmail,
   getGoogleVaultSettingsLocal,
   GOOGLE_CLIENT_ID,
+  hasGoogleDriveScope,
   hasGoogleScope,
   loadGoogleVaultSettings,
   saveGoogleVaultSettings,
@@ -24,10 +29,13 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
   const [settings, setSettings] = useState<GoogleVaultSettings>(getGoogleVaultSettingsLocal());
   const [connectedEmail, setConnectedEmail] = useState<string | null>(getGoogleAccountEmail());
   const [isConnected, setIsConnected] = useState<boolean>(Boolean(getGoogleAccessToken()));
-  const [hasDriveScope, setHasDriveScope] = useState<boolean>(hasGoogleScope('drive.file'));
+  const [driveConnectedEmail, setDriveConnectedEmail] = useState<string | null>(getGoogleDriveAccountEmail());
+  const [isDriveConnected, setIsDriveConnected] = useState<boolean>(Boolean(getGoogleDriveAccessToken()));
+  const [hasDriveScope, setHasDriveScope] = useState<boolean>(hasGoogleDriveScope('drive.file'));
   const [hasGmailScope, setHasGmailScope] = useState<boolean>(hasGoogleScope('gmail.send'));
   const [hasGmailReadScope, setHasGmailReadScope] = useState<boolean>(hasGoogleScope('gmail.readonly'));
-  const [isConnecting, setIsConnecting] = useState(false);
+  const [connectingRole, setConnectingRole] = useState<'primary' | 'drive' | null>(null);
+  const isConnecting = connectingRole !== null;
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isGeneratingScript, setIsGeneratingScript] = useState(false);
@@ -45,7 +53,9 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
   const refreshAuthStatus = () => {
     setIsConnected(Boolean(getGoogleAccessToken()));
     setConnectedEmail(getGoogleAccountEmail());
-    setHasDriveScope(hasGoogleScope('drive.file'));
+    setIsDriveConnected(Boolean(getGoogleDriveAccessToken()));
+    setDriveConnectedEmail(getGoogleDriveAccountEmail());
+    setHasDriveScope(hasGoogleDriveScope('drive.file'));
     setHasGmailScope(hasGoogleScope('gmail.send'));
     setHasGmailReadScope(hasGoogleScope('gmail.readonly'));
   };
@@ -54,41 +64,93 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
     refreshAuthStatus();
     loadGoogleVaultSettings().then(loaded => {
       setSettings(loaded);
+      refreshAuthStatus();
     });
   }, []);
 
   const handleConnect = async (preferredEmail?: string) => {
-    setIsConnecting(true);
+    setConnectingRole('primary');
     setOauthError(null);
     try {
-      const hint = preferredEmail || settings.monitoredEmail || undefined;
-      const auth = await connectGoogleWithScopes(ALL_GOOGLE_SCOPES, 'consent', hint);
-      refreshAuthStatus();
-      const nextEmail = auth.email || settings.archiveEmail;
+      const hint = (preferredEmail !== undefined ? preferredEmail : settings.monitoredEmail) || undefined;
+      const auth = await connectGoogleWithScopes(ALL_GOOGLE_SCOPES, 'consent', hint, 'primary');
+      const nextEmail = auth.email || settings.monitoredEmail || '';
       const updated = await saveGoogleVaultSettings({
         ...settings,
-        connectedEmail: auth.email || '',
-        archiveEmail: settings.archiveEmail || auth.email || '',
-        monitoredEmail: settings.monitoredEmail || auth.email || '',
+        connectedEmail: auth.email || settings.connectedEmail || '',
+        monitoredEmail: auth.email || settings.monitoredEmail || '',
+        archiveEmail: settings.archiveEmail || settings.driveEmail || auth.email || '',
       });
       setSettings(updated);
-      toast.success(nextEmail ? `Connected Gmail account: ${nextEmail}` : 'Google account connected!');
-      onShowMessage?.({ type: 'success', text: `Gmail & Drive linked (${nextEmail || 'Active OAuth'})` });
+      refreshAuthStatus();
+      toast.success(nextEmail ? `Connected Gmail Inbox Watcher: ${nextEmail}` : 'Gmail account connected!');
+      onShowMessage?.({ type: 'success', text: `Gmail Inbox Watcher linked (${nextEmail || 'Active OAuth'})` });
     } catch (err: any) {
-      const msg = err?.message || 'Failed to connect Gmail / Google account.';
+      const msg = err?.message || 'Failed to connect Gmail Inbox account.';
       setOauthError(msg);
       toast.error(msg);
       onShowMessage?.({ type: 'error', text: msg });
     } finally {
-      setIsConnecting(false);
+      setConnectingRole(null);
     }
   };
 
-  const handleDisconnect = () => {
+  const handleConnectDrive = async (preferredEmail?: string) => {
+    setConnectingRole('drive');
+    setOauthError(null);
+    try {
+      const hint = (preferredEmail !== undefined ? preferredEmail : settings.driveEmail) || undefined;
+      const auth = await connectGoogleDriveAccount(hint);
+      const nextDriveEmail = auth.email || settings.driveEmail || '';
+      const updated = await saveGoogleVaultSettings({
+        ...settings,
+        driveEmail: auth.email || settings.driveEmail || '',
+        driveConnectedEmail: auth.email || settings.driveConnectedEmail || '',
+        archiveEmail: auth.email || settings.archiveEmail || '',
+      });
+      setSettings(updated);
+      refreshAuthStatus();
+      toast.success(
+        nextDriveEmail
+          ? `Connected Google Drive PDF Vault: ${nextDriveEmail}`
+          : 'Google Drive account connected!'
+      );
+      onShowMessage?.({
+        type: 'success',
+        text: `Google Drive PDF storage linked (${nextDriveEmail || 'Active OAuth'})`,
+      });
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to connect Google Drive storage account.';
+      setOauthError(msg);
+      toast.error(msg);
+      onShowMessage?.({ type: 'error', text: msg });
+    } finally {
+      setConnectingRole(null);
+    }
+  };
+
+  const handleDisconnect = async () => {
     clearGoogleSession();
     setOauthError(null);
+    const updated = await saveGoogleVaultSettings({
+      ...settings,
+      connectedEmail: '',
+    }).catch(() => settings);
+    setSettings(updated);
     refreshAuthStatus();
-    toast.info('Google / Gmail account disconnected.');
+    toast.info('Gmail Inbox Monitor disconnected.');
+  };
+
+  const handleDisconnectDrive = async () => {
+    clearGoogleDriveSession();
+    setOauthError(null);
+    const updated = await saveGoogleVaultSettings({
+      ...settings,
+      driveConnectedEmail: '',
+    }).catch(() => settings);
+    setSettings(updated);
+    refreshAuthStatus();
+    toast.info('Google Drive PDF storage account disconnected.');
   };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -146,100 +208,155 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
 
   return (
     <div className="max-w-3xl space-y-6 animate-in slide-in-from-bottom-4 duration-300">
-      {/* Connected Gmail / Google Account Banner */}
+      {/* Connected Gmail Inbox & Separate Drive PDF Vault Banner */}
       <section
-        className={`p-6 rounded-3xl border transition-all ${
-          isConnected && (hasDriveScope || hasGmailScope)
+        className={`p-6 rounded-3xl border transition-all space-y-4 ${
+          (isConnected && hasGmailReadScope) || (isDriveConnected && hasDriveScope)
             ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/60'
             : 'bg-slate-50/80 dark:bg-slate-800/40 border-slate-200/80 dark:border-slate-800'
         }`}
       >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-start gap-4">
-            <div
-              className={`h-12 w-12 rounded-2xl flex items-center justify-center shrink-0 shadow-sm ${
-                isConnected && (hasDriveScope || hasGmailScope)
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-indigo-600 text-white'
-              }`}
-            >
-              {isConnected && (hasDriveScope || hasGmailScope) ? (
-                <CheckCircle2 className="h-6 w-6" />
-              ) : (
-                <Mail className="h-6 w-6" />
-              )}
-            </div>
-            <div className="space-y-1">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-base font-black text-slate-900 dark:text-white tracking-tight">
-                  Gmail &amp; Google Drive Vault (Certificates, Notices &amp; Orders)
-                </h3>
+        <div className="flex items-start gap-4">
+          <div
+            className={`h-12 w-12 rounded-2xl flex items-center justify-center shrink-0 shadow-sm ${
+              (isConnected && hasGmailReadScope) && (isDriveConnected && hasDriveScope)
+                ? 'bg-emerald-600 text-white'
+                : 'bg-indigo-600 text-white'
+            }`}
+          >
+            {(isConnected && hasGmailReadScope) && (isDriveConnected && hasDriveScope) ? (
+              <CheckCircle2 className="h-6 w-6" />
+            ) : (
+              <Mail className="h-6 w-6" />
+            )}
+          </div>
+          <div className="space-y-1 flex-1">
+            <h3 className="text-base font-black text-slate-900 dark:text-white tracking-tight">
+              Gmail Watcher &amp; Google Drive PDF Vault (Dual-Account Supported)
+            </h3>
+            <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
+              Aap <strong>PDF Storage (Drive)</strong> aur <strong>Email Read (Inbox Watcher)</strong> ke liye alag-alag Gmail IDs link kar sakte hain, ya dono ke liye ek hi account use kar sakte hain.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {/* Card 1: Gmail Inbox Watcher (Read Mails) */}
+          <div className="p-4 rounded-2xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-700/80 flex flex-col justify-between gap-3">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-black text-slate-900 dark:text-white uppercase tracking-wide">
+                  1. Gmail Inbox Read (Watcher)
+                </span>
                 <span
-                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                    isConnected && (hasDriveScope || hasGmailScope)
-                      ? 'bg-emerald-200/80 text-emerald-900 dark:bg-emerald-900 dark:text-emerald-200'
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                    isConnected && hasGmailReadScope
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200'
                       : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
                   }`}
                 >
                   {isConnected
-                    ? (hasDriveScope || hasGmailScope ? 'Connected' : 'Re-auth Needed')
-                    : (connectedEmail ? 'Session Expired — Reconnect' : 'Not Connected')}
+                    ? hasGmailReadScope
+                      ? 'Connected'
+                      : 'Re-auth Needed'
+                    : connectedEmail
+                      ? 'Expired'
+                      : 'Not Linked'}
                 </span>
               </div>
-              <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                {connectedEmail
-                  ? `Linked Gmail Account: ${connectedEmail}${!isConnected ? ' (Token expire ho gaya hai — Reconnect par click karein)' : ''}`
-                  : 'Connect your Gmail account to auto-save GST Certificates (REG-06) and Notice / Order PDFs in separate Google Drive folders, and monitor incoming GST alert mails.'}
+              <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 break-all">
+                Inbox: <span className="font-mono font-bold text-slate-900 dark:text-white">{connectedEmail || settings.monitoredEmail || 'Not linked'}</span>
               </p>
+              <div className="flex flex-wrap gap-1.5">
+                <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${isConnected && hasGmailReadScope ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' : 'bg-slate-50 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700'}`}>
+                  {isConnected && hasGmailReadScope ? '✓ Gmail Read' : 'Gmail Read'}
+                </span>
+                <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${isConnected && hasGmailScope ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' : 'bg-slate-50 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700'}`}>
+                  {isConnected && hasGmailScope ? '✓ Gmail Send' : 'Gmail Send'}
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleConnect(settings.monitoredEmail)}
+                disabled={isConnecting}
+                className="flex-1 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {connectingRole === 'primary' ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5" />}
+                <span>{isConnected ? 'Reconnect Mail Read' : 'Link Mail Read Account'}</span>
+              </button>
               {isConnected && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${hasDriveScope ? 'bg-white/80 dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' : 'bg-slate-100 text-slate-400 border-slate-200'}`}>
-                    {hasDriveScope ? '✓ Google Drive' : 'Google Drive'}
-                  </span>
-                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${hasGmailScope ? 'bg-white/80 dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' : 'bg-slate-100 text-slate-400 border-slate-200'}`}>
-                    {hasGmailScope ? '✓ Gmail Send' : 'Gmail Send'}
-                  </span>
-                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${hasGmailReadScope ? 'bg-white/80 dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>
-                    {hasGmailReadScope ? '✓ Gmail Inbox Monitor' : 'Reconnect for Inbox Monitor'}
-                  </span>
-                </div>
+                <button
+                  type="button"
+                  onClick={handleDisconnect}
+                  className="px-2.5 py-2 rounded-xl bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900 text-xs font-bold transition-colors cursor-pointer"
+                  title="Disconnect Gmail Read Account"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                </button>
               )}
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => handleConnect()}
-              disabled={isConnecting}
-              className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
-            >
-              {isConnecting ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Globe className="h-3.5 w-3.5" />}
-              <span>
-                {isConnected
-                  ? hasGmailReadScope
-                    ? 'Reconnect / Switch Gmail'
-                    : 'Grant Inbox Monitor Permission'
-                  : 'Connect Gmail Account'}
-              </span>
-            </button>
-
-            {isConnected && (
+          {/* Card 2: Dedicated Google Drive Storage (Certificates, Notices & Orders) */}
+          <div className="p-4 rounded-2xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-700/80 flex flex-col justify-between gap-3">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-black text-slate-900 dark:text-white uppercase tracking-wide">
+                  2. PDF Storage (Google Drive)
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                    isDriveConnected && hasDriveScope
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200'
+                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                  }`}
+                >
+                  {isDriveConnected
+                    ? hasDriveScope
+                      ? 'Connected'
+                      : 'Drive Scope Needed'
+                    : driveConnectedEmail || settings.driveEmail
+                      ? 'Link Needed'
+                      : 'Not Linked'}
+                </span>
+              </div>
+              <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 break-all">
+                Drive: <span className="font-mono font-bold text-slate-900 dark:text-white">{driveConnectedEmail || settings.driveEmail || connectedEmail || 'Same as Mail / Not linked'}</span>
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${isDriveConnected && hasDriveScope ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' : 'bg-slate-50 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700'}`}>
+                  {isDriveConnected && hasDriveScope ? '✓ Google Drive PDF Vault' : 'Google Drive PDF Vault'}
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={handleDisconnect}
-                className="px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900 text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer"
-                title="Disconnect Google Account"
+                onClick={() => handleConnectDrive(settings.driveEmail)}
+                disabled={isConnecting}
+                className="flex-1 px-3 py-2 rounded-xl bg-slate-900 hover:bg-indigo-600 text-white text-xs font-bold shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
-                <LogOut className="h-3.5 w-3.5" />
-                <span>Disconnect</span>
+                {connectingRole === 'drive' ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <FolderOpen className="h-3.5 w-3.5" />}
+                <span>{isDriveConnected ? 'Reconnect Drive Vault' : 'Link Drive Account'}</span>
               </button>
-            )}
+              {isDriveConnected && driveConnectedEmail !== connectedEmail && (
+                <button
+                  type="button"
+                  onClick={handleDisconnectDrive}
+                  className="px-2.5 py-2 rounded-xl bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900 text-xs font-bold transition-colors cursor-pointer"
+                  title="Disconnect Drive Storage Account"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
         {oauthError && (
-          <div className="mt-4 p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 space-y-1">
+          <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 space-y-1">
             <div className="font-bold">Gmail OAuth Error: {oauthError}</div>
             <div className="text-[11px] opacity-90">
               Google Cloud Console me OAuth Client <code className="font-mono font-bold">{GOOGLE_CLIENT_ID}</code> ke <strong>Authorized JavaScript origins</strong> me <code className="font-mono font-bold">{typeof window !== 'undefined' ? window.location.origin : 'https://clientifyoffice.netlify.app'}</code> add karein — ya bina Google Cloud Console ke niche wala <strong>24×7 Cloud Apps Script Watcher</strong> use karein.
@@ -256,14 +373,56 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
         <div>
           <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
             <FolderOpen className="h-4 w-4 text-indigo-600" />
-            <span>Separate Google Drive Folders &amp; Gmail Backup Archive</span>
+            <span>Separate Google Drive Account, Folders &amp; Gmail Backup Archive</span>
           </h4>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            GST Certificates (REG-06) aur Notice / Order PDFs dono Google Drive me alag-alag folders me save honge aur direct link client/litigation record par jud jayega.
+            GST Certificates (REG-06) aur Notice / Order PDFs aapke select kiye hue Google Drive account me alag-alag folders me save honge.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
+              Google Drive Account (Jis Account Me PDF Save Karna Hai)
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="email"
+                value={settings.driveEmail || ''}
+                onChange={e => setSettings(prev => ({ ...prev, driveEmail: e.target.value.trim() }))}
+                placeholder="clientifyoffice@gmail.com"
+                className="flex-1 h-11 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3.5 rounded-xl text-xs font-medium text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+              />
+              <button
+                type="button"
+                onClick={() => handleConnectDrive(settings.driveEmail)}
+                disabled={isConnecting}
+                className="px-3.5 h-11 rounded-xl bg-slate-900 hover:bg-indigo-600 text-white text-[11px] font-bold shrink-0 cursor-pointer transition-colors disabled:opacity-50"
+              >
+                Link Drive Account
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Active Drive Vault: <span className="font-mono font-bold text-slate-600 dark:text-slate-300">{driveConnectedEmail || 'Not linked'}</span> (Certificates &amp; Notice/Order PDFs yahan save honge).
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
+              Gmail ID for PDF Backup Archive
+            </label>
+            <input
+              type="email"
+              value={settings.archiveEmail}
+              onChange={e => setSettings(prev => ({ ...prev, archiveEmail: e.target.value.trim() }))}
+              placeholder={settings.driveEmail || connectedEmail || 'clientifyoffice@gmail.com'}
+              className="w-full h-11 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3.5 rounded-xl text-xs font-medium text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+            />
+            <p className="text-[11px] text-slate-400">
+              Certificate / Notice / Order PDF ki email backup copy is Gmail par bhi bheji jayegi.
+            </p>
+          </div>
+
           <div className="space-y-1.5">
             <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
               GST Certificate Drive Folder
@@ -293,22 +452,6 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
             />
             <p className="text-[11px] text-slate-400">
               Sabhi Notices &amp; Orders ke PDFs is alag Drive folder me save honge.
-            </p>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-              Gmail ID for PDF Backup Archive
-            </label>
-            <input
-              type="email"
-              value={settings.archiveEmail}
-              onChange={e => setSettings(prev => ({ ...prev, archiveEmail: e.target.value.trim() }))}
-              placeholder={connectedEmail || 'office.firm@gmail.com'}
-              className="w-full h-11 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3.5 rounded-xl text-xs font-medium text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-            />
-            <p className="text-[11px] text-slate-400">
-              Certificate / Notice / Order PDF ki copy is Gmail par bhi archive hogi.
             </p>
           </div>
         </div>

@@ -13,7 +13,9 @@ import {
   fetchGmailAttachmentAsDataUrl,
   fetchGstGmailMessages,
   getGoogleAccessToken,
+  getGoogleDriveAccessToken,
   getGoogleVaultSettingsLocal,
+  hasGoogleDriveScope,
   hasGoogleScope,
   loadProcessedGstMailIds,
   markGstMailIdsProcessed,
@@ -282,7 +284,7 @@ export async function syncLitigationEmailItem(
           att.attachmentId,
           att.mimeType || 'application/pdf'
         );
-      } else if (preSavedDriveId && getGoogleAccessToken() && hasGoogleScope('drive.file')) {
+      } else if (preSavedDriveId && getGoogleDriveAccessToken() && hasGoogleDriveScope('drive.file')) {
         activeDocData = await downloadCertificateFromDrive(preSavedDriveId);
       }
       if (activeDocData && activeDocName.toLowerCase().endsWith('.pdf')) {
@@ -316,8 +318,14 @@ export async function syncLitigationEmailItem(
     matchedRec?.activeDocType === 'Notice' && (matchedRec?.activeDocData || matchedRec?.activeDocDriveId || matchedRec?.activeDocName)
   );
 
+  const isSeparateDriveConfigured = Boolean(
+    settings.driveEmail &&
+    settings.monitoredEmail &&
+    settings.driveEmail.trim().toLowerCase() !== settings.monitoredEmail.trim().toLowerCase()
+  );
+
   let cloudPatch: Partial<LitigationRecord> = {};
-  if (preSavedDriveId && preSavedDriveUrl) {
+  if (preSavedDriveId && preSavedDriveUrl && !(isSeparateDriveConfigured && activeDocData && getGoogleDriveAccessToken())) {
     cloudPatch = {
       activeDocDriveId: preSavedDriveId,
       activeDocDriveUrl: preSavedDriveUrl,
@@ -325,10 +333,10 @@ export async function syncLitigationEmailItem(
       activeDocGmailUrl: item.mail.gmailUrl,
       activeDocSavedAt: new Date().toISOString(),
     };
-    if (priorNoticeDriveId && priorNoticeDriveId !== preSavedDriveId && getGoogleAccessToken()) {
+    if (priorNoticeDriveId && priorNoticeDriveId !== preSavedDriveId && getGoogleDriveAccessToken()) {
       await deleteFileFromDrive(priorNoticeDriveId, { interactive: false });
     }
-  } else if (activeDocData && getGoogleAccessToken()) {
+  } else if (activeDocData && getGoogleDriveAccessToken()) {
     try {
       const archived = await archiveLitigationDocToGoogleVault({
         dataUrl: activeDocData,

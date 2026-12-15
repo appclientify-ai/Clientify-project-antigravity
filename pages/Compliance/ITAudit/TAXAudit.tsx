@@ -33,8 +33,8 @@ import {
 } from '../../../services/itMailSyncService';
 import {
   archiveItDocToGoogleVault,
-  getGoogleAccessToken,
-  hasGoogleScope,
+  getGoogleDriveAccessToken,
+  hasGoogleDriveScope,
 } from '../../../services/googleWorkspace';
 import { fyToAy, shareItDocument } from '../../../services/itShareHelper';
 
@@ -384,7 +384,7 @@ const TAXAudit: React.FC = () => {
         }
       }
 
-      if (getGoogleAccessToken() && hasGoogleScope('drive.file')) {
+      if (getGoogleDriveAccessToken() && hasGoogleDriveScope('drive.file')) {
         try {
           const vaultRes = await archiveItDocToGoogleVault({
             dataUrl,

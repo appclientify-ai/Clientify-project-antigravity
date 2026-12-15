@@ -521,6 +521,7 @@ export function buildGoogleAppsScriptSource({
   senderFilter = 'gst.gov.in, cbic-gst.gov.in',
   noticeFolderName = 'Clientify GST Notices & Orders',
   certFolderName = 'Clientify GST Certificates',
+  driveShareEmail = '',
 }) {
   const cleanSenders = String(senderFilter || 'gst.gov.in, cbic-gst.gov.in')
     .split(',')
@@ -543,12 +544,21 @@ const CLIENTIFY_WEBHOOK_URL = ${JSON.stringify(webhookUrl)};
 const CLIENTIFY_WEBHOOK_TOKEN = ${JSON.stringify(webhookToken)};
 const CERT_DRIVE_FOLDER = ${JSON.stringify(certFolderName || 'Clientify GST Certificates')};
 const NOTICE_DRIVE_FOLDER = ${JSON.stringify(noticeFolderName || 'Clientify GST Notices & Orders')};
+const SHARE_DRIVE_WITH_EMAIL = ${JSON.stringify(String(driveShareEmail || '').trim())};
 const GMAIL_QUERY = ${JSON.stringify(query)};
 
 function ensureFolder_(folderName) {
+  var folder;
   const it = DriveApp.getFoldersByName(folderName);
-  if (it.hasNext()) return it.next();
-  return DriveApp.createFolder(folderName);
+  if (it.hasNext()) {
+    folder = it.next();
+  } else {
+    folder = DriveApp.createFolder(folderName);
+  }
+  if (SHARE_DRIVE_WITH_EMAIL) {
+    try { folder.addEditor(SHARE_DRIVE_WITH_EMAIL); } catch (e) {}
+  }
+  return folder;
 }
 
 function saveAttachmentIfNew_(folder, prefixName, attachment) {
@@ -722,6 +732,8 @@ export async function generateMailWebhookScript(req, res) {
       String(existingSettings?.driveFolderName || '').trim() || 'Clientify GST Certificates';
     const senderFilter =
       String(existingSettings?.monitorSenderFilter || '').trim() || 'gst.gov.in, cbic-gst.gov.in';
+    const driveShareEmail =
+      String(existingSettings?.driveEmail || '').trim();
 
     const appsScriptCode = buildGoogleAppsScriptSource({
       webhookUrl,
@@ -729,6 +741,7 @@ export async function generateMailWebhookScript(req, res) {
       senderFilter,
       noticeFolderName,
       certFolderName,
+      driveShareEmail,
     });
 
     return res.status(200).json({

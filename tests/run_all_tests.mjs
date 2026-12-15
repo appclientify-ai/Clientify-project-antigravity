@@ -2013,14 +2013,19 @@ assert.ok(
   googleWsSrc.includes('Clientify GST Certificates') &&
   googleWsSrc.includes('Clientify GST Notices & Orders') &&
   googleWsSrc.includes('GOOGLE_TOKEN_EXPIRY_KEY') &&
+  googleWsSrc.includes('GOOGLE_DRIVE_TOKEN_STORAGE_KEY') &&
+  googleWsSrc.includes('connectGoogleDriveAccount') &&
+  googleWsSrc.includes('getGoogleDriveAccessToken') &&
   googleWsSrc.includes('error_callback'),
-  'googleWorkspace must configure separate Drive folders for GST Certificates vs Notices/Orders, track token expiry, and handle OAuth error_callback without hanging'
+  'googleWorkspace must configure separate Drive folders, support separate Drive and Gmail Watch OAuth slots, track token expiry, and handle OAuth error_callback without hanging'
 );
 assert.ok(
   vaultPanelSrc.includes('noticeDriveFolderName') &&
   vaultPanelSrc.includes('autoBackgroundMailWatch') &&
-  vaultPanelSrc.includes('GST Certificate Drive Folder'),
-  'GoogleVaultSettingsPanel must expose separate Certificate and Notice/Order Drive folders plus background Gmail watch toggle'
+  vaultPanelSrc.includes('GST Certificate Drive Folder') &&
+  vaultPanelSrc.includes('driveEmail') &&
+  vaultPanelSrc.includes('handleConnectDrive'),
+  'GoogleVaultSettingsPanel must expose separate Certificate/Notice folders, dual Drive/Mail Watch accounts, and background Gmail watch toggle'
 );
 assert.ok(
   syncModalSrc.includes('previousNoticeDriveId') &&

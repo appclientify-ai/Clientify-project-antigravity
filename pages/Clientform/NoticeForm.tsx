@@ -10,7 +10,7 @@ import {
 import {
   archiveLitigationDocToGoogleVault,
   deleteFileFromDrive,
-  getGoogleAccessToken,
+  getGoogleDriveAccessToken,
 } from '../../services/googleWorkspace';
 import { GSTNoticeSyncModal } from '../../components/GSTNoticeSyncModal';
 import { calculateStatutoryAppealPreDeposit } from '../../services/litigationAutomationService';
@@ -437,7 +437,7 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
           activeDocSavedAt: new Date().toISOString(),
         };
 
-        if (getGoogleAccessToken()) {
+        if (getGoogleDriveAccessToken()) {
           const archived = await archiveLitigationDocToGoogleVault({
             dataUrl: base64,
             fileName: file.name,

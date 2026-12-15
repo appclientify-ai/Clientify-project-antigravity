@@ -17,7 +17,7 @@ import {
 } from '../shared/gstPortalParser';
 import {
   archiveCertificateToGoogleVault,
-  getGoogleAccessToken,
+  getGoogleDriveAccessToken,
   getGoogleVaultSettingsLocal,
 } from '../services/googleWorkspace';
 import { toast } from 'sonner';
@@ -81,7 +81,7 @@ export const GSTPortalDeepSyncPanel: React.FC<GSTPortalDeepSyncPanelProps> = ({
 }) => {
   const cleanGstin = (gstin || '').trim().toUpperCase();
   const vaultSettings = getGoogleVaultSettingsLocal();
-  const isGoogleLinked = Boolean(getGoogleAccessToken());
+  const isGoogleLinked = Boolean(getGoogleDriveAccessToken());
 
   // 1. REG-06 PDF upload + Cloud Backup state
   const [isParsingPdf, setIsParsingPdf] = useState(false);
@@ -468,8 +468,8 @@ export const GSTPortalDeepSyncPanel: React.FC<GSTPortalDeepSyncPanelProps> = ({
               />
               <span>
                 {isGoogleLinked
-                  ? `Also save & link in Gmail (${vaultSettings.archiveEmail || vaultSettings.connectedEmail || 'Linked'}) & Drive`
-                  : 'Connect Gmail in Settings > Gmail & Drive Vault to auto-save cloud link'}
+                  ? `Also save & link in Drive (${vaultSettings.driveConnectedEmail || vaultSettings.driveEmail || vaultSettings.archiveEmail || vaultSettings.connectedEmail || 'Linked'}) & Gmail`
+                  : 'Connect Drive Account in Settings > Gmail Vault & Watcher to auto-save cloud link'}
               </span>
             </label>
 

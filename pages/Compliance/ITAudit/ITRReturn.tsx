@@ -29,7 +29,7 @@ import {
 } from '../../../components/ReturnBillingControls';
 import { findExistingReturnInvoice, resolveFeeForClientScope } from '../../../services/returnBillingService';
 import { downloadStoredItFile, parseItUploadedFile, readFileAsDataUrl } from '../../../services/itMailSyncService';
-import { archiveItDocToGoogleVault, getGoogleAccessToken, hasGoogleScope } from '../../../services/googleWorkspace';
+import { archiveItDocToGoogleVault, getGoogleDriveAccessToken, hasGoogleDriveScope } from '../../../services/googleWorkspace';
 
 const ITRReturn: React.FC = () => {
   const queryClient = useQueryClient();
@@ -337,7 +337,7 @@ const ITRReturn: React.FC = () => {
         }
       }
 
-      if (getGoogleAccessToken() && hasGoogleScope('drive.file')) {
+      if (getGoogleDriveAccessToken() && hasGoogleDriveScope('drive.file')) {
         try {
           const vaultRes = await archiveItDocToGoogleVault({
             dataUrl,

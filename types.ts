@@ -480,6 +480,8 @@ export interface GstReturnLookupResult {
 
 export interface GoogleVaultSettings {
   archiveEmail: string;
+  driveEmail?: string;
+  driveConnectedEmail?: string;
   driveFolderName: string;
   noticeDriveFolderName?: string;
   autoSaveToDrive: boolean;

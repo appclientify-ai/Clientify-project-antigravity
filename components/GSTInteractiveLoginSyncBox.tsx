@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import { api } from '../services/api';
 import {
   archiveCertificateToGoogleVault,
-  getGoogleAccessToken,
+  getGoogleDriveAccessToken,
 } from '../services/googleWorkspace';
 import { DeepSyncApplyPayload } from './GSTPortalDeepSyncPanel';
 
@@ -154,7 +154,7 @@ export const GSTInteractiveLoginSyncBox: React.FC<GSTInteractiveLoginSyncBoxProp
     let driveUrl: string | undefined;
     let gmailUrl: string | undefined;
 
-    if (payload.gstCertificate && getGoogleAccessToken()) {
+    if (payload.gstCertificate && getGoogleDriveAccessToken()) {
       setSyncState('archiving');
       setStageMessage('Saving Form GST REG-06 PDF to your configured Gmail & Google Drive Vault...');
       try {

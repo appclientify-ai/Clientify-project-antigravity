@@ -16,7 +16,7 @@ import {
 import { api } from '../../services/api.ts';
 import { GSTPortalDeepSyncPanel, DeepSyncApplyPayload } from '../../components/GSTPortalDeepSyncPanel';
 import { GSTInteractiveLoginSyncBox } from '../../components/GSTInteractiveLoginSyncBox';
-import { archiveCertificateToGoogleVault, getGoogleAccessToken } from '../../services/googleWorkspace';
+import { archiveCertificateToGoogleVault, getGoogleDriveAccessToken } from '../../services/googleWorkspace';
 import { toast } from 'sonner';
 
 interface GSTClientFormModalProps {
@@ -2249,7 +2249,7 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
                           }));
                           toast.success(`Attached ${file.name}`);
 
-                          if (getGoogleAccessToken()) {
+                          if (getGoogleDriveAccessToken()) {
                             try {
                               const cloud = await archiveCertificateToGoogleVault({
                                 dataUrl: base64,

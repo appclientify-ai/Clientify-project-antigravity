@@ -7,8 +7,8 @@ import { api } from '../services/api';
 import { saveSyncedItrReturnEntry } from '../services/itMailSyncService';
 import {
   archiveItDocToGoogleVault,
-  getGoogleAccessToken,
-  hasGoogleScope,
+  getGoogleDriveAccessToken,
+  hasGoogleDriveScope,
 } from '../services/googleWorkspace';
 import { autoBillForReturnFiling } from '../services/returnBillingService';
 import { ayToFy, normalizeAssessmentYear } from '../shared/itPortalParser';
@@ -308,7 +308,7 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
         const nextAuditAll: Record<string, Record<string, any>> =
           auditRes?.data && typeof auditRes.data === 'object' ? { ...auditRes.data } : {};
 
-        const canDrive = Boolean(getGoogleAccessToken()) && hasGoogleScope('drive.file');
+        const canDrive = Boolean(getGoogleDriveAccessToken()) && hasGoogleDriveScope('drive.file');
         const rowsToProcess: NormalizedFiledFormRow[] =
           selectedForms.length > 0
             ? selectedForms

@@ -5,8 +5,8 @@ import {
   downloadCertificateFromDrive,
   fetchGmailAttachmentAsDataUrl,
   fetchItGmailMessages,
-  getGoogleAccessToken,
-  hasGoogleScope,
+  getGoogleDriveAccessToken,
+  hasGoogleDriveScope,
   RawGmailMessage,
 } from './googleWorkspace';
 import {
@@ -343,7 +343,7 @@ export async function saveSyncedItrReturnEntry(params: {
   syncedFrom?: string;
   existingEntry?: Record<string, any>;
 }): Promise<Record<string, any>> {
-  const canDrive = Boolean(getGoogleAccessToken()) && hasGoogleScope('drive.file');
+  const canDrive = Boolean(getGoogleDriveAccessToken()) && hasGoogleDriveScope('drive.file');
   let driveId: string | undefined = params.existingEntry?.itrDriveId;
   let driveUrl: string | undefined = params.existingEntry?.itrDriveUrl;
 

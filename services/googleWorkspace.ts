@@ -7,15 +7,44 @@ export const GOOGLE_CLIENT_ID =
   (firebaseConfig as any).oAuthClientId ||
   '112765895636-t3jeg1ju5rs0bbl2to80omcus0pd9bei.apps.googleusercontent.com';
 
+export type GoogleAuthSlot = 'primary' | 'drive';
+
 export const GOOGLE_TOKEN_STORAGE_KEY = 'clientify_google_access_token';
 export const GOOGLE_TOKEN_EXPIRY_KEY = 'clientify_google_token_expires_at';
 export const GOOGLE_ACCOUNT_EMAIL_KEY = 'clientify_google_account_email';
 export const GOOGLE_GRANTED_SCOPES_KEY = 'clientify_google_granted_scopes';
+
+export const GOOGLE_DRIVE_TOKEN_STORAGE_KEY = 'clientify_google_drive_access_token';
+export const GOOGLE_DRIVE_TOKEN_EXPIRY_KEY = 'clientify_google_drive_token_expires_at';
+export const GOOGLE_DRIVE_ACCOUNT_EMAIL_KEY = 'clientify_google_drive_account_email';
+export const GOOGLE_DRIVE_GRANTED_SCOPES_KEY = 'clientify_google_drive_granted_scopes';
+
 export const GOOGLE_VAULT_SETTINGS_KEY = 'clientify_google_vault_settings_v1';
+
+const SLOT_KEYS = {
+  primary: {
+    token: GOOGLE_TOKEN_STORAGE_KEY,
+    expiry: GOOGLE_TOKEN_EXPIRY_KEY,
+    email: GOOGLE_ACCOUNT_EMAIL_KEY,
+    scopes: GOOGLE_GRANTED_SCOPES_KEY,
+  },
+  drive: {
+    token: GOOGLE_DRIVE_TOKEN_STORAGE_KEY,
+    expiry: GOOGLE_DRIVE_TOKEN_EXPIRY_KEY,
+    email: GOOGLE_DRIVE_ACCOUNT_EMAIL_KEY,
+    scopes: GOOGLE_DRIVE_GRANTED_SCOPES_KEY,
+  },
+} as const;
 
 export const CALENDAR_SCOPES = [
   'https://www.googleapis.com/auth/calendar',
   'https://www.googleapis.com/auth/calendar.events',
+  'https://www.googleapis.com/auth/userinfo.email',
+];
+
+export const DRIVE_VAULT_SCOPES = [
+  'https://www.googleapis.com/auth/drive.file',
+  'https://www.googleapis.com/auth/gmail.send',
   'https://www.googleapis.com/auth/userinfo.email',
 ];
 
@@ -30,6 +59,8 @@ export const ALL_GOOGLE_SCOPES = Array.from(new Set([...CALENDAR_SCOPES, ...VAUL
 
 export const DEFAULT_GOOGLE_VAULT_SETTINGS: GoogleVaultSettings = {
   archiveEmail: '',
+  driveEmail: '',
+  driveConnectedEmail: '',
   driveFolderName: 'Clientify GST Certificates',
   noticeDriveFolderName: 'Clientify GST Notices & Orders',
   autoSaveToDrive: true,
@@ -43,50 +74,146 @@ export const DEFAULT_GOOGLE_VAULT_SETTINGS: GoogleVaultSettings = {
   autoBackgroundMailWatch: true,
 };
 
-export function clearExpiredGoogleToken(): void {
-  sessionStorage.removeItem(GOOGLE_TOKEN_STORAGE_KEY);
-  localStorage.removeItem(GOOGLE_TOKEN_STORAGE_KEY);
-  localStorage.removeItem(GOOGLE_TOKEN_EXPIRY_KEY);
-  localStorage.removeItem(GOOGLE_GRANTED_SCOPES_KEY);
+function clearExpiredSlotToken(slot: GoogleAuthSlot): void {
+  const keys = SLOT_KEYS[slot];
+  sessionStorage.removeItem(keys.token);
+  localStorage.removeItem(keys.token);
+  localStorage.removeItem(keys.expiry);
+  localStorage.removeItem(keys.scopes);
 }
 
-export function getGoogleAccessToken(): string | null {
-  const token = sessionStorage.getItem(GOOGLE_TOKEN_STORAGE_KEY) || localStorage.getItem(GOOGLE_TOKEN_STORAGE_KEY);
+function getSlotAccessToken(slot: GoogleAuthSlot): string | null {
+  const keys = SLOT_KEYS[slot];
+  const token = sessionStorage.getItem(keys.token) || localStorage.getItem(keys.token);
   if (!token) return null;
-  const expRaw = localStorage.getItem(GOOGLE_TOKEN_EXPIRY_KEY);
+  const expRaw = localStorage.getItem(keys.expiry);
   if (expRaw) {
     const exp = Number(expRaw);
     if (Number.isFinite(exp) && Date.now() > exp - 30_000) {
-      clearExpiredGoogleToken();
+      clearExpiredSlotToken(slot);
       return null;
     }
   }
   return token;
 }
 
-export function getGoogleAccountEmail(): string | null {
-  return localStorage.getItem(GOOGLE_ACCOUNT_EMAIL_KEY);
+function getSlotAccountEmail(slot: GoogleAuthSlot): string | null {
+  return localStorage.getItem(SLOT_KEYS[slot].email);
 }
 
-export function getGrantedGoogleScopes(): string[] {
+function getSlotGrantedScopes(slot: GoogleAuthSlot): string[] {
   try {
-    const raw = localStorage.getItem(GOOGLE_GRANTED_SCOPES_KEY);
+    const raw = localStorage.getItem(SLOT_KEYS[slot].scopes);
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
   }
 }
 
-export function hasGoogleScope(scopeSubstr: string): boolean {
-  const token = getGoogleAccessToken();
+function hasSlotScope(slot: GoogleAuthSlot, scopeSubstr: string): boolean {
+  const token = getSlotAccessToken(slot);
   if (!token) return false;
-  const granted = getGrantedGoogleScopes();
-  return granted.some(s => s.includes(scopeSubstr));
+  return getSlotGrantedScopes(slot).some(s => s.includes(scopeSubstr));
+}
+
+function clearSlotSession(slot: GoogleAuthSlot): void {
+  clearExpiredSlotToken(slot);
+  localStorage.removeItem(SLOT_KEYS[slot].email);
+}
+
+export function clearExpiredGoogleToken(): void {
+  clearExpiredSlotToken('primary');
+}
+
+export function getGoogleAccessToken(): string | null {
+  return getSlotAccessToken('primary');
+}
+
+export function getGoogleAccountEmail(): string | null {
+  return getSlotAccountEmail('primary');
+}
+
+export function getGrantedGoogleScopes(): string[] {
+  return getSlotGrantedScopes('primary');
+}
+
+export function hasGoogleScope(scopeSubstr: string): boolean {
+  return hasSlotScope('primary', scopeSubstr);
 }
 
 export function clearGoogleSession(): void {
-  clearExpiredGoogleToken();
-  localStorage.removeItem(GOOGLE_ACCOUNT_EMAIL_KEY);
+  clearSlotSession('primary');
+}
+
+export function clearGoogleDriveSession(): void {
+  clearSlotSession('drive');
+}
+
+function readConfiguredDriveEmailLocal(): string {
+  try {
+    const raw = localStorage.getItem(GOOGLE_VAULT_SETTINGS_KEY);
+    if (!raw) return '';
+    return String(JSON.parse(raw)?.driveEmail || '').trim().toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function shouldIsolateDriveFromPrimary(): boolean {
+  const configuredDrive = readConfiguredDriveEmailLocal();
+  if (!configuredDrive) return false;
+  const primaryEmail = (getSlotAccountEmail('primary') || '').trim().toLowerCase();
+  return configuredDrive !== primaryEmail;
+}
+
+export function getGoogleDriveAccountEmail(): string | null {
+  const dedicated = getSlotAccountEmail('drive');
+  if (dedicated) return dedicated;
+  if (shouldIsolateDriveFromPrimary()) return null;
+  return getSlotAccountEmail('primary');
+}
+
+export function getGoogleDriveAccessToken(): string | null {
+  const dedicated = getSlotAccessToken('drive');
+  if (dedicated) return dedicated;
+  if (shouldIsolateDriveFromPrimary()) return null;
+  return getSlotAccessToken('primary');
+}
+
+export function hasGoogleDriveScope(scopeSubstr = 'drive.file'): boolean {
+  if (getSlotAccessToken('drive')) {
+    return hasSlotScope('drive', scopeSubstr);
+  }
+  if (shouldIsolateDriveFromPrimary()) return false;
+  return hasSlotScope('primary', scopeSubstr);
+}
+
+function getDriveAuthSource(): { token: string | null; slot: GoogleAuthSlot } {
+  const dedicated = getSlotAccessToken('drive');
+  if (dedicated) return { token: dedicated, slot: 'drive' };
+  if (shouldIsolateDriveFromPrimary()) return { token: null, slot: 'drive' };
+  return { token: getSlotAccessToken('primary'), slot: 'primary' };
+}
+
+function getGmailSendAuthSource(): { token: string | null; slot: GoogleAuthSlot } {
+  const settings = getGoogleVaultSettingsLocal();
+  const targetArchive = (settings.archiveEmail || settings.driveEmail || '').trim().toLowerCase();
+  const driveEmail = (getSlotAccountEmail('drive') || '').trim().toLowerCase();
+  const primaryEmail = (getSlotAccountEmail('primary') || '').trim().toLowerCase();
+
+  if (targetArchive && driveEmail && targetArchive === driveEmail && hasSlotScope('drive', 'gmail.send')) {
+    return { token: getSlotAccessToken('drive'), slot: 'drive' };
+  }
+  if (targetArchive && primaryEmail && targetArchive === primaryEmail && hasSlotScope('primary', 'gmail.send')) {
+    return { token: getSlotAccessToken('primary'), slot: 'primary' };
+  }
+  if (hasSlotScope('drive', 'gmail.send')) {
+    return { token: getSlotAccessToken('drive'), slot: 'drive' };
+  }
+  if (hasSlotScope('primary', 'gmail.send')) {
+    return { token: getSlotAccessToken('primary'), slot: 'primary' };
+  }
+  return { token: null, slot: targetArchive && targetArchive === readConfiguredDriveEmailLocal() ? 'drive' : 'primary' };
 }
 
 export function loadGsiScript(): Promise<void> {
@@ -115,13 +242,16 @@ export function loadGsiScript(): Promise<void> {
 export async function connectGoogleWithScopes(
   scopes: string[] = ALL_GOOGLE_SCOPES,
   promptMode: 'consent' | 'select_account' | '' = 'consent',
-  loginHint?: string
+  loginHint?: string,
+  targetSlot: GoogleAuthSlot = 'primary'
 ): Promise<{ accessToken: string; email: string | null; scopes: string[] }> {
   await loadGsiScript();
 
   if (!(window as any).google?.accounts?.oauth2) {
     throw new Error('Google Identity Services script failed to initialize.');
   }
+
+  const slotKeys = SLOT_KEYS[targetSlot];
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -186,12 +316,12 @@ export async function connectGoogleWithScopes(
           ? response.scope.split(/\s+/).filter(Boolean)
           : scopes;
 
-        sessionStorage.setItem(GOOGLE_TOKEN_STORAGE_KEY, accessToken);
-        localStorage.setItem(GOOGLE_TOKEN_STORAGE_KEY, accessToken);
-        localStorage.setItem(GOOGLE_TOKEN_EXPIRY_KEY, String(Date.now() + expiresInSec * 1000));
-        localStorage.setItem(GOOGLE_GRANTED_SCOPES_KEY, JSON.stringify(grantedScopes));
+        sessionStorage.setItem(slotKeys.token, accessToken);
+        localStorage.setItem(slotKeys.token, accessToken);
+        localStorage.setItem(slotKeys.expiry, String(Date.now() + expiresInSec * 1000));
+        localStorage.setItem(slotKeys.scopes, JSON.stringify(grantedScopes));
 
-        let email: string | null = getGoogleAccountEmail();
+        let email: string | null = getSlotAccountEmail(targetSlot);
         try {
           const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
             headers: { Authorization: `Bearer ${accessToken}` },
@@ -200,7 +330,7 @@ export async function connectGoogleWithScopes(
             const userData = await userRes.json();
             if (userData?.email) {
               email = userData.email;
-              localStorage.setItem(GOOGLE_ACCOUNT_EMAIL_KEY, userData.email);
+              localStorage.setItem(slotKeys.email, userData.email);
             }
           }
         } catch {
@@ -222,25 +352,37 @@ export async function connectGoogleWithScopes(
   });
 }
 
+export async function connectGoogleDriveAccount(
+  preferredEmail?: string
+): Promise<{ accessToken: string; email: string | null; scopes: string[] }> {
+  const hint = preferredEmail || getGoogleVaultSettingsLocal().driveEmail || undefined;
+  return connectGoogleWithScopes(DRIVE_VAULT_SCOPES, 'consent', hint, 'drive');
+}
+
 export function getGoogleVaultSettingsLocal(): GoogleVaultSettings {
   try {
     const raw = localStorage.getItem(GOOGLE_VAULT_SETTINGS_KEY);
-    const email = getGoogleAccountEmail() || '';
+    const primaryEmail = getSlotAccountEmail('primary') || '';
+    const driveSlotEmail = getSlotAccountEmail('drive') || '';
     if (raw) {
       const parsed = JSON.parse(raw);
       return {
         ...DEFAULT_GOOGLE_VAULT_SETTINGS,
         ...parsed,
-        archiveEmail: parsed.archiveEmail || email,
-        connectedEmail: email || parsed.connectedEmail || '',
-        monitoredEmail: parsed.monitoredEmail || email || parsed.archiveEmail || '',
+        driveEmail: parsed.driveEmail || driveSlotEmail || '',
+        driveConnectedEmail: driveSlotEmail || parsed.driveConnectedEmail || '',
+        archiveEmail: parsed.archiveEmail || parsed.driveEmail || driveSlotEmail || primaryEmail,
+        connectedEmail: primaryEmail || parsed.connectedEmail || '',
+        monitoredEmail: parsed.monitoredEmail || primaryEmail || '',
       };
     }
     return {
       ...DEFAULT_GOOGLE_VAULT_SETTINGS,
-      archiveEmail: email,
-      connectedEmail: email,
-      monitoredEmail: email,
+      driveEmail: driveSlotEmail,
+      driveConnectedEmail: driveSlotEmail,
+      archiveEmail: driveSlotEmail || primaryEmail,
+      connectedEmail: primaryEmail,
+      monitoredEmail: primaryEmail,
     };
   } catch {
     return { ...DEFAULT_GOOGLE_VAULT_SETTINGS };
@@ -252,13 +394,16 @@ export async function loadGoogleVaultSettings(): Promise<GoogleVaultSettings> {
   try {
     const remote = await api.getAppData(GOOGLE_VAULT_SETTINGS_KEY);
     if (remote && typeof remote === 'object') {
-      const email = getGoogleAccountEmail() || '';
+      const primaryEmail = getSlotAccountEmail('primary') || '';
+      const driveSlotEmail = getSlotAccountEmail('drive') || '';
       const merged: GoogleVaultSettings = {
         ...DEFAULT_GOOGLE_VAULT_SETTINGS,
         ...remote,
-        connectedEmail: email || remote.connectedEmail || '',
-        archiveEmail: remote.archiveEmail || email || '',
-        monitoredEmail: remote.monitoredEmail || email || remote.archiveEmail || '',
+        driveEmail: remote.driveEmail || driveSlotEmail || '',
+        driveConnectedEmail: driveSlotEmail || remote.driveConnectedEmail || '',
+        connectedEmail: primaryEmail || remote.connectedEmail || '',
+        archiveEmail: remote.archiveEmail || remote.driveEmail || driveSlotEmail || primaryEmail || '',
+        monitoredEmail: remote.monitoredEmail || primaryEmail || '',
       };
       localStorage.setItem(GOOGLE_VAULT_SETTINGS_KEY, JSON.stringify(merged));
       return merged;
@@ -274,7 +419,14 @@ export async function saveGoogleVaultSettings(patch: Partial<GoogleVaultSettings
   const updated: GoogleVaultSettings = {
     ...current,
     ...patch,
-    connectedEmail: getGoogleAccountEmail() || patch.connectedEmail || current.connectedEmail || '',
+    connectedEmail:
+      patch.connectedEmail !== undefined
+        ? patch.connectedEmail
+        : getSlotAccountEmail('primary') || current.connectedEmail || '',
+    driveConnectedEmail:
+      patch.driveConnectedEmail !== undefined
+        ? patch.driveConnectedEmail
+        : getSlotAccountEmail('drive') || current.driveConnectedEmail || '',
   };
   localStorage.setItem(GOOGLE_VAULT_SETTINGS_KEY, JSON.stringify(updated));
   try {
@@ -313,15 +465,54 @@ async function ensureAuthorizedToken(requiredScope: string): Promise<string> {
   if (token && hasGoogleScope(requiredScope)) {
     return token;
   }
-  const auth = await connectGoogleWithScopes(ALL_GOOGLE_SCOPES, 'consent');
+  const settings = getGoogleVaultSettingsLocal();
+  const auth = await connectGoogleWithScopes(ALL_GOOGLE_SCOPES, 'consent', settings.monitoredEmail || undefined, 'primary');
   return auth.accessToken;
 }
 
-function handleGoogleApiError(status: number, body: any, serviceLabel: string): never {
+async function ensureAuthorizedDriveToken(
+  requiredScope = 'drive.file'
+): Promise<{ accessToken: string; slot: GoogleAuthSlot }> {
+  const { token, slot } = getDriveAuthSource();
+  if (token && hasGoogleDriveScope(requiredScope)) {
+    return { accessToken: token, slot };
+  }
+  const settings = getGoogleVaultSettingsLocal();
+  if (settings.driveEmail || getSlotAccessToken('primary')) {
+    const auth = await connectGoogleDriveAccount(settings.driveEmail || undefined);
+    return { accessToken: auth.accessToken, slot: 'drive' };
+  }
+  const auth = await connectGoogleWithScopes(ALL_GOOGLE_SCOPES, 'consent', undefined, 'primary');
+  return { accessToken: auth.accessToken, slot: 'primary' };
+}
+
+async function ensureAuthorizedGmailSendToken(): Promise<{ accessToken: string; slot: GoogleAuthSlot }> {
+  const { token, slot } = getGmailSendAuthSource();
+  if (token) {
+    return { accessToken: token, slot };
+  }
+  if (slot === 'drive') {
+    const auth = await connectGoogleDriveAccount(getGoogleVaultSettingsLocal().driveEmail || undefined);
+    return { accessToken: auth.accessToken, slot: 'drive' };
+  }
+  const auth = await connectGoogleWithScopes(ALL_GOOGLE_SCOPES, 'consent', getGoogleVaultSettingsLocal().monitoredEmail || undefined, 'primary');
+  return { accessToken: auth.accessToken, slot: 'primary' };
+}
+
+function handleGoogleApiError(
+  status: number,
+  body: any,
+  serviceLabel: string,
+  slot: GoogleAuthSlot = 'primary'
+): never {
   const msg = body?.error?.message || `${serviceLabel} error (${status})`;
   if (status === 401) {
-    clearExpiredGoogleToken();
-    throw new Error(`Google OAuth session expired. Please reconnect your Gmail in Settings.`);
+    clearExpiredSlotToken(slot);
+    throw new Error(
+      slot === 'drive'
+        ? 'Google Drive OAuth session expired. Please reconnect your Drive Account in Settings.'
+        : 'Google OAuth session expired. Please reconnect your Gmail in Settings.'
+    );
   }
   if (status === 403 && (/not enabled|has not been used|disabled/i.test(msg))) {
     throw new Error(
@@ -331,7 +522,11 @@ function handleGoogleApiError(status: number, body: any, serviceLabel: string): 
   throw new Error(msg);
 }
 
-async function ensureDriveFolder(accessToken: string, folderName: string): Promise<string> {
+async function ensureDriveFolder(
+  accessToken: string,
+  folderName: string,
+  slot: GoogleAuthSlot = 'drive'
+): Promise<string> {
   const safeName = (folderName || 'Clientify GST Certificates').replace(/'/g, "\\'");
   const q = `mimeType='application/vnd.google-apps.folder' and name='${safeName}' and trashed=false`;
   const searchRes = await fetch(
@@ -340,7 +535,7 @@ async function ensureDriveFolder(accessToken: string, folderName: string): Promi
   );
   if (!searchRes.ok) {
     const err = await searchRes.json().catch(() => ({}));
-    handleGoogleApiError(searchRes.status, err, 'Google Drive API');
+    handleGoogleApiError(searchRes.status, err, 'Google Drive API', slot);
   }
   const searchData = await searchRes.json();
   if (Array.isArray(searchData.files) && searchData.files.length > 0) {
@@ -360,7 +555,7 @@ async function ensureDriveFolder(accessToken: string, folderName: string): Promi
   });
   if (!createRes.ok) {
     const err = await createRes.json().catch(() => ({}));
-    handleGoogleApiError(createRes.status, err, 'Google Drive API');
+    handleGoogleApiError(createRes.status, err, 'Google Drive API', slot);
   }
   const created = await createRes.json();
   return created.id;
@@ -374,8 +569,8 @@ export async function uploadCertificateToDrive(params: {
   clientName?: string;
   description?: string;
 }): Promise<{ fileId: string; webViewLink: string }> {
-  const accessToken = await ensureAuthorizedToken('drive.file');
-  const folderId = await ensureDriveFolder(accessToken, params.folderName || 'Clientify GST Certificates');
+  const { accessToken, slot } = await ensureAuthorizedDriveToken('drive.file');
+  const folderId = await ensureDriveFolder(accessToken, params.folderName || 'Clientify GST Certificates', slot);
 
   const metadata = {
     name: params.fileName,
@@ -399,7 +594,7 @@ export async function uploadCertificateToDrive(params: {
   );
   if (!uploadRes.ok) {
     const err = await uploadRes.json().catch(() => ({}));
-    handleGoogleApiError(uploadRes.status, err, 'Google Drive API');
+    handleGoogleApiError(uploadRes.status, err, 'Google Drive API', slot);
   }
   const data = await uploadRes.json();
   return {
@@ -408,18 +603,35 @@ export async function uploadCertificateToDrive(params: {
   };
 }
 
-export async function downloadCertificateFromDrive(fileId: string): Promise<string> {
-  const accessToken = await ensureAuthorizedToken('drive.file');
+async function fetchDriveBlobAsDataUrl(fileId: string, accessToken: string, slot: GoogleAuthSlot): Promise<string> {
   const res = await fetch(
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
     { headers: { Authorization: `Bearer ${accessToken}` } }
   );
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    handleGoogleApiError(res.status, err, 'Google Drive API');
+    handleGoogleApiError(res.status, err, 'Google Drive API', slot);
   }
   const blob = await res.blob();
   return blobToDataUrl(blob);
+}
+
+export async function downloadCertificateFromDrive(fileId: string): Promise<string> {
+  const { accessToken, slot } = await ensureAuthorizedDriveToken('drive.file');
+  try {
+    return await fetchDriveBlobAsDataUrl(fileId, accessToken, slot);
+  } catch (primaryErr) {
+    // Fallback cleanly if file was originally archived under the primary/Apps-Script Drive account
+    const fallbackPrimaryToken = getSlotAccessToken('primary');
+    if (slot === 'drive' && fallbackPrimaryToken && hasSlotScope('primary', 'drive.file')) {
+      try {
+        return await fetchDriveBlobAsDataUrl(fileId, fallbackPrimaryToken, 'primary');
+      } catch {
+        // Rethrow original Drive error if neither account owns the file
+      }
+    }
+    throw primaryErr;
+  }
 }
 
 function encodeBase64Utf8(str: string): string {
@@ -443,7 +655,7 @@ export async function sendCertificateEmailViaGmail(params: {
   fileName: string;
   blob: Blob;
 }): Promise<{ messageId: string; gmailUrl: string }> {
-  const accessToken = await ensureAuthorizedToken('gmail.send');
+  const { accessToken, slot } = await ensureAuthorizedGmailSendToken();
   const rawPdfBase64 = await blobToRawBase64(params.blob);
   const wrappedPdfBase64 = (rawPdfBase64.match(/.{1,76}/g) || []).join('\r\n');
   const boundary = `clientify_boundary_${Date.now()}`;
@@ -488,7 +700,7 @@ export async function sendCertificateEmailViaGmail(params: {
 
   if (!sendRes.ok) {
     const err = await sendRes.json().catch(() => ({}));
-    handleGoogleApiError(sendRes.status, err, 'Gmail API');
+    handleGoogleApiError(sendRes.status, err, 'Gmail API', slot);
   }
 
   const data = await sendRes.json();
@@ -504,10 +716,11 @@ export async function deleteFileFromDrive(
 ): Promise<{ deleted: boolean; warning?: string }> {
   if (!fileId) return { deleted: false };
   try {
-    let accessToken = getGoogleAccessToken();
-    if (!accessToken || !hasGoogleScope('drive.file')) {
+    let { token: accessToken } = getDriveAuthSource();
+    if (!accessToken || !hasGoogleDriveScope('drive.file')) {
       if (options?.interactive) {
-        accessToken = await ensureAuthorizedToken('drive.file');
+        const auth = await ensureAuthorizedDriveToken('drive.file');
+        accessToken = auth.accessToken;
       } else {
         return {
           deleted: false,
@@ -565,10 +778,25 @@ async function archivePdfToGoogleVault(params: {
 }): Promise<VaultArchiveResult> {
   const settings = await loadGoogleVaultSettings();
   const warnings: string[] = [];
-  const token = getGoogleAccessToken();
-  const accountEmail = settings.archiveEmail || settings.connectedEmail || getGoogleAccountEmail() || '';
+  const driveToken = getGoogleDriveAccessToken();
+  const canDrive = Boolean(driveToken) && hasGoogleDriveScope('drive.file');
+  const sendAuth = getGmailSendAuthSource();
+  const accountEmail =
+    settings.archiveEmail ||
+    getGoogleDriveAccountEmail() ||
+    settings.driveEmail ||
+    settings.connectedEmail ||
+    getGoogleAccountEmail() ||
+    '';
 
-  if (!token) {
+  if (!canDrive && !sendAuth.token) {
+    if (settings.driveEmail && shouldIsolateDriveFromPrimary() && getGoogleAccessToken()) {
+      return {
+        warnings: [
+          `Google Drive account (${settings.driveEmail}) is not linked yet in Settings > Gmail Vault & Watcher. File saved in App Vault only.`,
+        ],
+      };
+    }
     return { warnings: [params.disconnectedWarning] };
   }
 
@@ -588,23 +816,31 @@ async function archivePdfToGoogleVault(params: {
   let gmailUrl: string | undefined;
 
   if (settings.autoSaveToDrive) {
-    try {
-      const driveRes = await uploadCertificateToDrive({
-        blob,
-        fileName: params.fileName,
-        folderName: params.folderName,
-        gstin: params.gstin,
-        clientName: params.clientName,
-        description: params.driveDescription,
-      });
-      driveId = driveRes.fileId;
-      driveUrl = driveRes.webViewLink;
-    } catch (err: any) {
-      warnings.push(`Google Drive: ${err?.message || 'Upload failed'}`);
+    if (!canDrive) {
+      warnings.push(
+        settings.driveEmail
+          ? `Google Drive (${settings.driveEmail}) not linked in Settings — Drive upload skipped.`
+          : 'Google Drive scope not granted — Drive upload skipped.'
+      );
+    } else {
+      try {
+        const driveRes = await uploadCertificateToDrive({
+          blob,
+          fileName: params.fileName,
+          folderName: params.folderName,
+          gstin: params.gstin,
+          clientName: params.clientName,
+          description: params.driveDescription,
+        });
+        driveId = driveRes.fileId;
+        driveUrl = driveRes.webViewLink;
+      } catch (err: any) {
+        warnings.push(`Google Drive: ${err?.message || 'Upload failed'}`);
+      }
     }
   }
 
-  if (settings.autoSendToGmail && accountEmail) {
+  if (settings.autoSendToGmail && accountEmail && sendAuth.token) {
     try {
       const gmailRes = await sendCertificateEmailViaGmail({
         toEmail: accountEmail,

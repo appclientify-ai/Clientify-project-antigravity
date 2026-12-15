@@ -7,7 +7,7 @@ import {
   dataUrlToBlob,
   deleteFileFromDrive,
   downloadCertificateFromDrive,
-  getGoogleAccessToken,
+  getGoogleDriveAccessToken,
   sendCertificateEmailViaGmail,
 } from '../services/googleWorkspace';
 import { toast } from 'sonner';
@@ -351,7 +351,7 @@ export const LitigationDocumentModal: React.FC<LitigationDocumentModalProps> = (
           activeDocGmailAccount: '',
         };
 
-        if (getGoogleAccessToken()) {
+        if (getGoogleDriveAccessToken()) {
           const archived = await archiveLitigationDocToGoogleVault({
             dataUrl: base64,
             fileName: file.name,
