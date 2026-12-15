@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { formatDate } from '../../exportUtils';
+import { formatDate, exportToCSV } from '../../exportUtils';
 import { Client, ClientStatus } from '../../types.ts';
 import { api } from '../../services/api.ts';
 import ITClientFormModal from '../Clientform/ITClientFormModal.tsx';
@@ -255,22 +255,15 @@ const ItMasterPortfolio: React.FC<ItMasterPortfolioProps> = ({
     const headers = [
       "Legal Name", "Trade Name", "PAN", "Father Name", "DOB", "Mobile", "Email", "Address",
       "ITR Form", "Portal Password", "Status"
-    ].join(",");
+    ];
 
     const rows = selectedClientsList.map(c => [
       c?.legalName, c?.tradeName, c?.itProfile?.pan, c?.itProfile?.fatherName, 
       formatDate(c?.itProfile?.dob || c?.dob), c?.mobile, c?.email, c?.address || (c?.itProfile as any)?.address,
       c?.itProfile?.itrFiled, c?.itProfile?.password, c?.status
-    ].map(v => `"${v || ''}"`).join(",")).join("\n");
+    ]);
 
-    const csvContent = "data:text/csv;charset=utf-8," + headers + "\n" + rows;
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `IT_Selected_Clients_${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    exportToCSV(headers, rows, `IT_Selected_Clients_${new Date().toISOString().split('T')[0]}.csv`);
     toast.success(`Exported ${selectedClientsList.length} clients!`);
   };
 

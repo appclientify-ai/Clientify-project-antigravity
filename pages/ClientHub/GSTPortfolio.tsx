@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useModuleData } from '../../hooks/useModuleData';
-import { formatDate } from '../../exportUtils';
+import { formatDate, exportToCSV } from '../../exportUtils';
 import GstMasterPortfolio from './GstMasterPortfolio.tsx';
 import GSTClientFormModal from '../Clientform/GSTClientFormModal.tsx';
 import { api } from '../../services/api.ts';
@@ -142,23 +142,16 @@ const GSTPortfolioContent: React.FC = () => {
       "Trade Name", "Legal Name", "Mobile", "Email", "Address", "GSTIN", "PAN", 
       "Portal User ID", "Portal Password", "Constitution", "Registration Date", 
       "Category", "Filing Frequency", "Status"
-    ].join(",");
+    ];
 
     const rows = (clients || []).filter(Boolean).map(c => [
       c?.tradeName, c?.legalName, c?.mobile, c?.email, c?.address,
       c?.gstProfile?.gstin, c?.gstProfile?.pan, c?.gstProfile?.username, c?.gstProfile?.password,
       c?.gstProfile?.constitution, formatDate(c?.gstProfile?.regDate), c?.gstProfile?.regType,
       c?.gstProfile?.filingFreq, c?.status
-    ].map(v => `"${v || ''}"`).join(",")).join("\n");
+    ]);
 
-    const csvContent = "data:text/csv;charset=utf-8," + headers + "\n" + rows;
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `Clientify_GST_Portfolio_${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    exportToCSV(headers, rows, `Clientify_GST_Portfolio_${new Date().toISOString().split('T')[0]}.csv`);
     setIsUtilityOpen(false);
     toast.success(`Exported ${clients.length} clients to CSV`);
   };
@@ -169,16 +162,9 @@ const GSTPortfolioContent: React.FC = () => {
       "Constitution (Proprietorship/Partnership/Company/HUF/Trust/Society/Other)", 
       "Registration Date (YYYY-MM-DD)", "Category (Regular/Composition)", 
       "Filing Frequency (Monthly/Quarterly)", "Status (Active/Inactive)"
-    ].join(",");
-    
-    const csvContent = "data:text/csv;charset=utf-8," + headers;
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `Clientify_GST_Import_Template.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    ];
+
+    exportToCSV(headers, [], `Clientify_GST_Import_Template.csv`);
     setIsUtilityOpen(false);
     toast.info('Downloaded CSV Import Template');
   };

@@ -1982,4 +1982,19 @@ assert.ok(
   'Extension must exclude Sec 46 GSTR-3A, always inspect Additional Notices View Case Folders with robust row/page matching, and tag preferSingleStagePdf'
 );
 
+// 19) Ensure CSV exports across ClientHub & Audit Trail use Blob-backed exportToCSV (never data:text/csv encodeURI which truncates at '#')
+for (const relPath of [
+  'pages/ClientHub/GSTPortfolio.tsx',
+  'pages/ClientHub/GstMasterPortfolio.tsx',
+  'pages/ClientHub/ITPortfolio.tsx',
+  'pages/ClientHub/ItMasterPortfolio.tsx',
+  'pages/Administration/Trash.tsx',
+]) {
+  const src = fs.readFileSync(path.join(process.cwd(), relPath), 'utf8');
+  assert.ok(!src.includes('data:text/csv'), `${relPath} must use Blob exportToCSV instead of data:text/csv URI`);
+  assert.ok(src.includes('exportToCSV('), `${relPath} must call shared exportToCSV`);
+}
+const exportUtilsSrc = fs.readFileSync(path.join(process.cwd(), 'exportUtils.ts'), 'utf8');
+assert.ok(exportUtilsSrc.includes('new Blob') && exportUtilsSrc.includes('revokeObjectURL'), 'exportToCSV must use Blob + revokeObjectURL');
+
 console.log('ALL_CLIENTIFY_TESTS_PASSED');

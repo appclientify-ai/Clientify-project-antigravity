@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { api } from '../../services/api';
 import Loader from '../../components/Loader';
 import { formatDate } from '../../dateUtils';
+import { exportToCSV } from '../../exportUtils';
 import { 
   History, Search, RefreshCw, Copy, Check, Filter, 
   Database, Calendar, Tag, ShieldCheck, Sparkles, Trash2,
@@ -578,24 +579,17 @@ const Trash: React.FC<TrashProps> = ({ onViewChange }) => {
 
     const headers = ['Timestamp', 'Event ID', 'Action', 'Category', 'Title', 'Subtitle / Details', 'Operator', 'Server Ref ID'];
     const rows = filteredActivities.map(r => [
-      `"${r.timestamp}"`,
-      `"${r.id}"`,
-      `"${r.action}"`,
-      `"${r.category}"`,
-      `"${(r.title || '').replace(/"/g, '""')}"`,
-      `"${(r.subtitle || '').replace(/"/g, '""')}"`,
-      `"${r.operator}"`,
-      `"${r.referenceId}"`
+      r.timestamp,
+      r.id,
+      r.action,
+      r.category,
+      r.title,
+      r.subtitle,
+      r.operator,
+      r.referenceId
     ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `clientify_audit_trail_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    exportToCSV(headers, rows, `clientify_audit_trail_${new Date().toISOString().slice(0, 10)}.csv`);
     toast.success('Audit trail exported as CSV!');
   };
 

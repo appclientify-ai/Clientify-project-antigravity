@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useModuleData } from '../../hooks/useModuleData';
-import { formatDate } from '../../exportUtils';
+import { formatDate, exportToCSV } from '../../exportUtils';
 import ItMasterPortfolio from './ItMasterPortfolio.tsx';
 import ITClientFormModal from '../Clientform/ITClientFormModal.tsx';
 import ITPortalSyncModal from '../../components/ITPortalSyncModal';
@@ -141,23 +141,16 @@ const ITPortfolioContent: React.FC = () => {
       "Legal Name", "Trade Name", "Mobile", "Email", "Address", "PAN", 
       "Portal User ID", "Portal Password", "Father Name", "DOB", 
       "Category", "Nature of Work", "Status"
-    ].join(",");
+    ];
 
     const rows = (clients || []).filter(Boolean).map(c => [
       c?.legalName, c?.tradeName, c?.mobile, c?.email, c?.address,
       c?.itProfile?.pan, c?.itProfile?.username, c?.itProfile?.password,
       c?.itProfile?.fatherName, c?.itProfile?.dob || c?.dob, c?.itProfile?.category,
       c?.itProfile?.natureOfWork, c?.status
-    ].map(v => `"${v || ''}"`).join(",")).join("\n");
+    ]);
 
-    const csvContent = "data:text/csv;charset=utf-8," + headers + "\n" + rows;
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `Clientify_IT_Portfolio_${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    exportToCSV(headers, rows, `Clientify_IT_Portfolio_${new Date().toISOString().split('T')[0]}.csv`);
     setIsUtilityOpen(false);
     toast.success(`Exported ${clients.length} clients to CSV`);
   };
@@ -169,16 +162,9 @@ const ITPortfolioContent: React.FC = () => {
       "Category (Individual/HUF/Firm/Company/AOP/BOI)", 
       "Nature of Work (Salaried/Business/Profession/House Property/Capital Gain/Others)", 
       "Status (Active/Inactive)"
-    ].join(",");
-    
-    const csvContent = "data:text/csv;charset=utf-8," + headers;
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `Clientify_IT_Import_Template.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    ];
+
+    exportToCSV(headers, [], `Clientify_IT_Import_Template.csv`);
     setIsUtilityOpen(false);
   };
 

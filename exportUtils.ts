@@ -1,8 +1,13 @@
 export const exportToCSV = (headers: string[], rows: any[][], filename: string) => {
-  const csvContent = 
-    headers.join(',') + '\n' +
-    rows.map(r => r.map(cell => `"${String(cell || '').replace(/"/g, '""')}"`).join(',')).join('\n');
-    
+  const formatCsvCell = (cell: any) =>
+    `"${String(cell ?? '').replace(/[\r\n]+/g, ' ').replace(/"/g, '""')}"`;
+
+  const csvContent =
+    headers.join(',') +
+    '\n' +
+    rows.map(r => r.map(formatCsvCell).join(',')).join('\n');
+
+  // Use Blob instead of encodeURI("data:text/csv...") so passwords/addresses containing '#' never truncate the export.
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -12,6 +17,7 @@ export const exportToCSV = (headers: string[], rows: any[][], filename: string) 
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
 
 const escapeHtml = (val: any): string => {
