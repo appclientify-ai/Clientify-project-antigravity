@@ -124,18 +124,59 @@ export async function connectGoogleWithScopes(
   }
 
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const timeoutId = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(
+        new Error(
+          `Google Sign-In popup timed out or stayed open in background. If Google showed "Error 400: origin_mismatch", register "${window.location.origin}" in Google Cloud Console Authorized JavaScript origins.`
+        )
+      );
+    }, 90_000);
+
+    const finishResolve = (val: { accessToken: string; email: string | null; scopes: string[] }) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeoutId);
+      resolve(val);
+    };
+
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeoutId);
+      reject(err);
+    };
+
     const oauth2 = (window as any).google.accounts.oauth2;
     const tokenClient = oauth2.initTokenClient({
       client_id: GOOGLE_CLIENT_ID,
       scope: scopes.join(' '),
       ...(loginHint ? { hint: loginHint } : {}),
+      error_callback: (err: any) => {
+        const errType = String(err?.type || err?.error || '');
+        if (errType === 'popup_failed_to_open') {
+          finishReject(new Error('Google login popup was blocked by browser. Please allow popups for this site and retry.'));
+          return;
+        }
+        if (errType === 'popup_closed') {
+          finishReject(
+            new Error(
+              `Google login popup closed before completion. If Google showed "Error 400: origin_mismatch", add "${window.location.origin}" under Authorized JavaScript origins in Google Cloud Console (or use the 24x7 Apps Script setup below without OAuth).`
+            )
+          );
+          return;
+        }
+        finishReject(new Error(err?.message || errType || 'Google authentication failed.'));
+      },
       callback: async (response: any) => {
         if (response?.error) {
-          reject(new Error(response.error_description || response.error || 'Google authentication was cancelled.'));
+          finishReject(new Error(response.error_description || response.error || 'Google authentication was cancelled.'));
           return;
         }
         if (!response?.access_token) {
-          reject(new Error('No access token received from Google.'));
+          finishReject(new Error('No access token received from Google.'));
           return;
         }
 
@@ -166,14 +207,18 @@ export async function connectGoogleWithScopes(
           // Non-fatal if userinfo fails
         }
 
-        resolve({ accessToken, email, scopes: grantedScopes });
+        finishResolve({ accessToken, email, scopes: grantedScopes });
       },
     });
 
-    tokenClient.requestAccessToken({
-      prompt: promptMode,
-      ...(loginHint ? { login_hint: loginHint } : {}),
-    });
+    try {
+      tokenClient.requestAccessToken({
+        prompt: promptMode,
+        ...(loginHint ? { login_hint: loginHint } : {}),
+      });
+    } catch (reqErr: any) {
+      finishReject(new Error(reqErr?.message || 'Failed to launch Google Sign-In popup.'));
+    }
   });
 }
 

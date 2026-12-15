@@ -2012,8 +2012,9 @@ assert.ok(
   googleWsSrc.includes('noticeDriveFolderName') &&
   googleWsSrc.includes('Clientify GST Certificates') &&
   googleWsSrc.includes('Clientify GST Notices & Orders') &&
-  googleWsSrc.includes('GOOGLE_TOKEN_EXPIRY_KEY'),
-  'googleWorkspace must configure separate Drive folders for GST Certificates vs Notices/Orders and track token expiry cleanly'
+  googleWsSrc.includes('GOOGLE_TOKEN_EXPIRY_KEY') &&
+  googleWsSrc.includes('error_callback'),
+  'googleWorkspace must configure separate Drive folders for GST Certificates vs Notices/Orders, track token expiry, and handle OAuth error_callback without hanging'
 );
 assert.ok(
   vaultPanelSrc.includes('noticeDriveFolderName') &&

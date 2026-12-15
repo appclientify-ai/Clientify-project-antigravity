@@ -6,6 +6,7 @@ import {
   getGoogleAccessToken,
   getGoogleAccountEmail,
   getGoogleVaultSettingsLocal,
+  GOOGLE_CLIENT_ID,
   hasGoogleScope,
   loadGoogleVaultSettings,
   saveGoogleVaultSettings,
@@ -27,6 +28,7 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
   const [hasGmailScope, setHasGmailScope] = useState<boolean>(hasGoogleScope('gmail.send'));
   const [hasGmailReadScope, setHasGmailReadScope] = useState<boolean>(hasGoogleScope('gmail.readonly'));
   const [isConnecting, setIsConnecting] = useState(false);
+  const [oauthError, setOauthError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isGeneratingScript, setIsGeneratingScript] = useState(false);
   const [webhookScriptData, setWebhookScriptData] = useState<{
@@ -57,6 +59,7 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
 
   const handleConnect = async (preferredEmail?: string) => {
     setIsConnecting(true);
+    setOauthError(null);
     try {
       const hint = preferredEmail || settings.monitoredEmail || undefined;
       const auth = await connectGoogleWithScopes(ALL_GOOGLE_SCOPES, 'consent', hint);
@@ -73,6 +76,7 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
       onShowMessage?.({ type: 'success', text: `Gmail & Drive linked (${nextEmail || 'Active OAuth'})` });
     } catch (err: any) {
       const msg = err?.message || 'Failed to connect Gmail / Google account.';
+      setOauthError(msg);
       toast.error(msg);
       onShowMessage?.({ type: 'error', text: msg });
     } finally {
@@ -82,6 +86,7 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
 
   const handleDisconnect = () => {
     clearGoogleSession();
+    setOauthError(null);
     refreshAuthStatus();
     toast.info('Google / Gmail account disconnected.');
   };
@@ -232,6 +237,15 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
             )}
           </div>
         </div>
+
+        {oauthError && (
+          <div className="mt-4 p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 space-y-1">
+            <div className="font-bold">Gmail OAuth Error: {oauthError}</div>
+            <div className="text-[11px] opacity-90">
+              Google Cloud Console me OAuth Client <code className="font-mono font-bold">{GOOGLE_CLIENT_ID}</code> ke <strong>Authorized JavaScript origins</strong> me <code className="font-mono font-bold">{typeof window !== 'undefined' ? window.location.origin : 'https://clientifyoffice.netlify.app'}</code> add karein — ya bina Google Cloud Console ke niche wala <strong>24×7 Cloud Apps Script Watcher</strong> use karein.
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Vault Link Preferences Form */}
