@@ -160,8 +160,38 @@ export function buildHistoryFromReturnRecords(
 
 export const GST_MONTH_NAMES: string[];
 export const GST_FY_QUARTERS: string[];
+export const GST_QUARTER_META: Array<{
+  key: string;
+  quarterLabel: string;
+  r3bMonth: string;
+  months: string[];
+}>;
+export function getQuarterMetaForMonth(monthName: string): {
+  key: string;
+  quarterLabel: string;
+  r3bMonth: string;
+  months: string[];
+} | null;
 export function resolveGstClientSchemeForPeriod(
   client: any,
   selectedYear: string,
   selectedMonth: string
 ): { regType: 'Regular' | 'Composition'; filingFreq: 'Monthly' | 'Quarterly' };
+export interface ChallanPeriodResolution {
+  mode: 'monthly' | 'quarterly' | 'composition' | 'none';
+  fy: string;
+  monthName: string;
+  quarterLabel?: string;
+  periodLabel: string;
+  pKey: string;
+  curLabel?: string;
+  appliedToModule: string;
+}
+export function resolveTargetChallanPeriodForClient(params: {
+  client: any;
+  parsed?: Partial<ParsedGstEmail> & { fy?: string; monthName?: string; quarterLabel?: string; quarterEndMonth?: string; eventDate?: string };
+  paymentDateInput?: number | string | null;
+  monthlyExisting?: Record<string, Record<string, any>>;
+  quarterlyExisting?: Record<string, Record<string, any>>;
+  compExisting?: Record<string, Record<string, any>>;
+}): ChallanPeriodResolution | null;

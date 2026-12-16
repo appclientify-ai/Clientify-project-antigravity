@@ -20,6 +20,8 @@ import { Toaster } from 'sonner';
 import { socketService } from './services/socket.ts';
 import { SocketProvider } from './components/SocketProvider.tsx';
 import { hydrateGoogleSessionsFromServer } from './services/googleWorkspace.ts';
+import { notifyMailSyncUpdates } from './services/gstMailSyncService.ts';
+import { triggerInAppNotification } from './components/NotificationCenter.tsx';
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -61,6 +63,21 @@ const AppContent: React.FC = () => {
       api.invalidateCache();
       const customEv = e as CustomEvent;
       const payload = customEv.detail;
+
+      if (payload?.category === 'gst_mail_webhook') {
+        if (Array.isArray(payload.entries) && payload.entries.length > 0) {
+          notifyMailSyncUpdates(payload.entries);
+        }
+        if (Number(payload.queuedCount) > 0) {
+          triggerInAppNotification(
+            `📩 ${payload.queuedCount} New GST Notice / Order Mail`,
+            '24x7 Gmail Watcher queued new Notice/Order mail(s) for review.',
+            'info',
+            '/lit-notice-mail',
+            'system'
+          );
+        }
+      }
 
       if (payload && payload.data && payload.data.name) {
         const category = payload.data.name;

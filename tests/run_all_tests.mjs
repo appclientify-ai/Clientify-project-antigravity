@@ -2382,4 +2382,394 @@ assert.equal(revRes.body.needsReauth, true);
 
 if (prevEnvSecret !== undefined) process.env.GOOGLE_OAUTH_CLIENT_SECRET = prevEnvSecret;
 
+// 24) Transaction Alert Challan Paid -> oldest pending return inference (Monthly Oct-before-Nov & QRMP Quarterly) + Remove/Clear/Auto-Hide/Notifications
+const { resolveTargetChallanPeriodForClient } = await import('../shared/gstPortalParser.js');
+
+const challanStore = [
+  {
+    _id: 'c_mon_1',
+    name: 'client',
+    createdBy: 'u_chal',
+    data: {
+      id: 'c_mon_1',
+      tradeName: 'Jai Ganesh Monthly',
+      gstProfile: { gstin: '09INUPS4805J1Z0', regType: 'Regular', filingFreq: 'Monthly', regDate: '2023-01-01' },
+    },
+  },
+  {
+    _id: 'c_qtr_1',
+    name: 'client',
+    createdBy: 'u_chal',
+    data: {
+      id: 'c_qtr_1',
+      tradeName: 'Raj Trading QRMP',
+      gstProfile: { gstin: '09ABJPK6785A1ZG', regType: 'Regular', filingFreq: 'Quarterly', regDate: '2023-01-01' },
+    },
+  },
+  {
+    _id: 'app_mon',
+    name: 'app_data_clientify_monthly_filing_v3',
+    createdBy: 'u_chal',
+    data: {
+      '2025-26_December': { c_mon_1: { r1: true, r3b: 'Filed' } },
+      '2025-26_January': { c_mon_1: { r1: true, r3b: 'Filed' } },
+      '2025-26_February': { c_mon_1: { r1: true, r3b: 'Filed' } },
+      '2025-26_March': { c_mon_1: { r1: true, r3b: 'Filed' } },
+      '2026-27_April': { c_mon_1: { r1: true, r3b: 'Filed' } },
+      '2026-27_May': { c_mon_1: { r1: true, r3b: 'Filed' } },
+      '2026-27_June': { c_mon_1: { r1: true, r3b: 'Filed' } },
+      '2026-27_July': { c_mon_1: { r1: true, r3b: 'Filed' } },
+      '2026-27_August': { c_mon_1: { r1: true, r3b: 'Filed' } },
+      '2026-27_September': { c_mon_1: { r1: true, r3b: 'Filed' } },
+      // October & November both Pending -> Dec 15 Challan must pick October first!
+    },
+  },
+  {
+    _id: 'app_qtr',
+    name: 'app_data_clientify_quarterly_filing_v3',
+    data: {
+      '2025-26_March': { c_qtr_1: { r1: true, r3b: 'Filed' } },
+      '2026-27_June': { c_qtr_1: { r1: true, r3b: 'Filed' } },
+      '2026-27_September': { c_qtr_1: { r1: true, r3b: 'Filed' } },
+      // Q3 (December key) still Pending -> Dec 15 Challan must pick December (Q3)!
+    },
+    createdBy: 'u_chal',
+  },
+];
+
+const challanColl = {
+  find(query) {
+    const names = query?.name ? [query.name] : [];
+    const uids = query?.createdBy?.$in || [];
+    const matched = challanStore.filter(d => names.includes(d.name) && uids.some(u => String(u) === String(d.createdBy)));
+    return { async toArray() { return matched; } };
+  },
+  async findOne(query) {
+    const arr = await this.find(query).toArray();
+    return arr[0] || null;
+  },
+  async findOneAndUpdate(filter, update) {
+    const doc = challanStore.find(d => (filter._id ? d._id === filter._id : d.name === filter.name));
+    if (doc && update?.$set) {
+      for (const [k, v] of Object.entries(update.$set)) {
+        if (k === 'updatedAt') { doc.updatedAt = v; continue; }
+        if (k.startsWith('data.')) {
+          const parts = k.slice(5).split('.');
+          let cur = doc.data;
+          for (let i = 0; i < parts.length - 1; i++) {
+            cur[parts[i]] = cur[parts[i]] || {};
+            cur = cur[parts[i]];
+          }
+          cur[parts[parts.length - 1]] = v;
+        } else {
+          doc[k] = v;
+        }
+      }
+      return { value: doc };
+    }
+    return { value: null };
+  },
+  async insertOne(doc) {
+    const item = { _id: `ch_${challanStore.length + 1}`, ...doc };
+    challanStore.push(item);
+    return { insertedId: item._id };
+  },
+};
+
+const freshClientPick = resolveTargetChallanPeriodForClient({
+  client: { id: 'c_fresh', gstProfile: { gstin: '09FRESH1234F1Z5', regType: 'Regular', filingFreq: 'Monthly', regDate: '2020-01-01' } },
+  parsed: { gstin: '09FRESH1234F1Z5' },
+  paymentDateInput: Date.UTC(2026, 11, 15, 10, 0, 0),
+  monthlyExisting: {},
+  quarterlyExisting: {},
+  compExisting: {},
+});
+assert.equal(freshClientPick?.monthName, 'November', 'Fresh client with zero Filed history must pick running filing month (November) on Dec 15 payment');
+
+const directPick = resolveTargetChallanPeriodForClient({
+  client: challanStore[0].data,
+  parsed: { gstin: '09INUPS4805J1Z0' },
+  paymentDateInput: Date.UTC(2026, 11, 15, 10, 0, 0),
+  monthlyExisting: challanStore[2].data,
+  quarterlyExisting: challanStore[3].data,
+  compExisting: {},
+});
+assert.equal(directPick?.mode, 'monthly');
+assert.equal(directPick?.fy, '2026-27');
+assert.equal(directPick?.monthName, 'October', 'When October is still Pending while November is active, Dec Challan must mark October first');
+
+const emittedEvents = [];
+const mockIo = { to: () => ({ emit: (ev, payload) => emittedEvents.push({ ev, payload }) }) };
+
+const chalWebhookRes = await processWebhookMessagesForTenant({
+  itemsColl: challanColl,
+  userMatches: ['u_chal'],
+  creatorId: 'u_chal',
+  creatorName: 'tester',
+  io: mockIo,
+  messages: [
+    {
+      id: 'm_chal_oct',
+      subject: 'Transaction Alert: GSTIN/ Temporary ID: 09INUPS4805J1Z0',
+      bodyText: 'Payment against CPIN 26120900193714 successful on 15/12/2026.',
+      internalDate: Date.UTC(2026, 11, 15, 10, 0, 0),
+      attachments: [],
+    },
+    {
+      id: 'm_chal_nov',
+      subject: 'Transaction Alert: GSTIN/ Temporary ID: 09INUPS4805J1Z0',
+      bodyText: 'Payment against CPIN 26120900199998 successful on 16/12/2026.',
+      internalDate: Date.UTC(2026, 11, 16, 10, 0, 0),
+      attachments: [],
+    },
+    {
+      id: 'm_chal_qtr',
+      subject: 'Transaction Alert: GSTIN/ Temporary ID: 09ABJPK6785A1ZG',
+      bodyText: 'Payment against CPIN 26120900152289 successful on 15/12/2026.',
+      internalDate: Date.UTC(2026, 11, 15, 11, 0, 0),
+      attachments: [],
+    },
+  ],
+});
+
+assert.equal(chalWebhookRes.challansLogged, 3);
+assert.equal(challanStore[2].data['2026-27_October']?.c_mon_1?.r3b, 'Challan Paid', 'First challan must mark pending October GSTR-3B as Challan Paid');
+assert.equal(challanStore[2].data['2026-27_November']?.c_mon_1?.r3b, 'Challan Paid', 'Second challan in same batch must advance to November GSTR-3B Challan Paid');
+assert.equal(challanStore[3].data['2026-27_December']?.c_qtr_1?.r3b, 'Challan Paid', 'Quarterly QRMP challan must update Q3 (December key) to Challan Paid');
+assert.equal(emittedEvents.length, 1, 'Webhook must emit socket notification event with entries');
+assert.equal(emittedEvents[0].payload?.entries?.length, 3);
+
+const inboxV2Src = fs.readFileSync(path.join(process.cwd(), 'pages/LitigationSuite/NoticeMailInbox.tsx'), 'utf8');
+assert.ok(
+  inboxV2Src.includes('handleRemoveReturnLog') &&
+  inboxV2Src.includes('handleClearAllReturnLogs') &&
+  inboxV2Src.includes('autoHideFiledChallans') &&
+  inboxV2Src.includes('Hide Filed Challans') &&
+  inboxV2Src.includes('handleApplyChallanToReturn'),
+  'NoticeMailInbox must expose Remove, Clear Log, Hide Filed Challans toggle, and Mark Return action'
+);
+
+// 25. Regression tests for live Dec 2026 GSTN GSTR-1 & HTML GSTR-3B Return Filed emails (AB... ARNs & wording)
+console.log('Running live GSTN GSTR-1 / GSTR-3B AB-prefix ARN & HTML Table regression tests...');
+
+// 25a. Live GSTN GSTR-1 plain-text email (CAR POINT, AB0911263038934, Tax period :112026)
+const liveGstr1CarPoint = parseGstEmailMessage({
+  subject: 'Intimation of ARN generated on submission of Return of Outward Supplies - GSTR1',
+  snippet: 'Acknowledgement Reference Number(ARN) AB0911263038934',
+  bodyText: [
+    'Dear Taxpayer,',
+    '',
+    'You have filed the Return/ Statement successfully at the GST Common Portal. Details of the Return/ Statement filed are below:',
+    '',
+    'GSTIN :09ACYPT0867G1ZR',
+    'Trade Name, if any :CAR POINT',
+    'Form No. :GSTR1',
+    'Form Description :formDesc',
+    'Tax period :112026',
+    'Date and Time of filing :15/12/2026 20:29',
+    'Acknowledgement Reference Number(ARN) AB0911263038934',
+  ].join('\n'),
+  internalDate: Date.UTC(2026, 11, 15, 14, 59, 0),
+});
+assert.equal(liveGstr1CarPoint.emailType, 'RETURN_FILED', 'Live GSTN GSTR-1 with AB ARN must classify as RETURN_FILED');
+assert.equal(liveGstr1CarPoint.gstin, '09ACYPT0867G1ZR');
+assert.equal(liveGstr1CarPoint.tradeName, 'CAR POINT');
+assert.equal(liveGstr1CarPoint.arn, 'AB0911263038934');
+assert.equal(liveGstr1CarPoint.returnType, 'GSTR-1');
+assert.equal(liveGstr1CarPoint.fy, '2026-27');
+assert.equal(liveGstr1CarPoint.monthName, 'November');
+assert.equal(liveGstr1CarPoint.eventDate, '2026-12-15');
+
+// 25b. Forwarded GSTR-1 email (must still extract Tax period :112026, not Forwarded header Dec 2026 date)
+const liveFwdGstr1 = parseGstEmailMessage({
+  subject: 'Fwd: Intimation of ARN generated on submission of Return of Outward Supplies - GSTR1',
+  bodyText: [
+    '---------- Forwarded message ---------',
+    'From: <donotreply@gst.gov.in>',
+    'Date: Mon, Dec 14, 2026 at 10:15 AM',
+    'Subject: Intimation of ARN generated on submission of Return of Outward Supplies - GSTR1',
+    '',
+    'You have filed the Return/ Statement successfully at the GST Common Portal.',
+    'GSTIN :09BBCPT1122G1Z9',
+    'Trade Name, if any :TANISHKA ENTERPRISES',
+    'Form No. :GSTR1',
+    'Tax period :112026',
+    'Date and Time of filing :11/12/2026 17:42',
+    'Acknowledgement Reference Number(ARN) AB0911262100456',
+  ].join('\n'),
+  internalDate: Date.UTC(2026, 11, 14, 4, 45, 0),
+});
+assert.equal(liveFwdGstr1.emailType, 'RETURN_FILED');
+assert.equal(liveFwdGstr1.arn, 'AB0911262100456');
+assert.equal(liveFwdGstr1.monthName, 'November', 'Labeled Tax period :112026 must override forwarded header date');
+assert.equal(liveFwdGstr1.fy, '2026-27');
+
+// 25c. HTML-only GSTR-3B table email (JAI GANESH ENTERPRISES, boilerplate text/plain + HTML table)
+const liveHtmlGstr3b = parseGstEmailMessage({
+  subject: 'Acknowledgment (ARN) on filing of GSTR-3B',
+  bodyText: 'Dear Taxpayer, Your return summary is enclosed in the HTML table.',
+  bodyHtml: `
+    <div>
+      <p>Dear Sir/Madam,</p>
+      <table>
+        <tr><td>GSTIN</td><td>: 09INUPS4805J1Z0</td></tr>
+        <tr><td>Trade Name</td><td>: JAI GANESH ENTERPRISES</td></tr>
+        <tr><td>Form</td><td>: GSTR-3B</td></tr>
+        <tr><td>Form Description</td><td>: Monthly</td></tr>
+        <tr><td>Return Period</td><td>: 112026</td></tr>
+        <tr><td>Financial Year</td><td>: 2026-27</td></tr>
+        <tr><td>ARN</td><td>: AB0911263046672</td></tr>
+      </table>
+    </div>
+  `,
+  internalDate: Date.UTC(2026, 11, 15, 16, 10, 0),
+});
+assert.equal(liveHtmlGstr3b.emailType, 'RETURN_FILED', 'HTML table GSTR-3B with AB ARN must classify as RETURN_FILED');
+assert.equal(liveHtmlGstr3b.gstin, '09INUPS4805J1Z0');
+assert.equal(liveHtmlGstr3b.tradeName, 'JAI GANESH ENTERPRISES');
+assert.equal(liveHtmlGstr3b.arn, 'AB0911263046672');
+assert.equal(liveHtmlGstr3b.returnType, 'GSTR-3B');
+assert.equal(liveHtmlGstr3b.fy, '2026-27');
+assert.equal(liveHtmlGstr3b.monthName, 'November');
+
+// 25d. Defaulter notice (FORM GST GSTR-3A) mentioning GSTR-3B non-filing must NOT mark RETURN_FILED
+const gstr3aDefaulter = parseGstEmailMessage({
+  subject: 'Notice to Return Defaulter u/s 46 - FORM GST GSTR-3A',
+  bodyText: 'GSTIN: 09ACYPT0867G1ZR. Reference No: ZD0912260099111. You have not filed GSTR-3B for Return Period : 112026. Please file within 15 days.',
+});
+assert.equal(gstr3aDefaulter.emailType, 'NOTICE_ISSUED', 'GSTR-3A defaulter notice must classify as NOTICE_ISSUED, never RETURN_FILED');
+
+// 25e. Quarter label in Tax Period must resolve quarter cleanly without mistaking Oct as monthly October
+const qtrPeriodRes = extractGstEmailPeriod('Form No. :GSTR1\nTax period : Oct-Dec 2026\nFinancial Year : 2026-27');
+assert.equal(qtrPeriodRes.quarterLabel, 'October-December (Q3)');
+assert.equal(qtrPeriodRes.quarterEndMonth, 'December');
+assert.equal(qtrPeriodRes.fy, '2026-27');
+
+// 25f. End-to-end webhook sync marks CAR POINT r1=true and JAI GANESH r3b='Filed' for 2026-27_November
+const g1SyncStore = [
+  {
+    _id: 'g1_c1',
+    name: 'client',
+    createdBy: 'u_g1',
+    data: { id: 'cli_car', tradeName: 'CAR POINT', legalName: 'CAR POINT', gstProfile: { gstin: '09ACYPT0867G1ZR', regType: 'Regular', filingFreq: 'Monthly', regDate: '2020-01-01' } },
+  },
+  {
+    _id: 'g1_c2',
+    name: 'client',
+    createdBy: 'u_g1',
+    data: { id: 'cli_jai', tradeName: 'JAI GANESH ENTERPRISES', legalName: 'JAI GANESH ENTERPRISES', gstProfile: { gstin: '09INUPS4805J1Z0', regType: 'Regular', filingFreq: 'Monthly', regDate: '2020-01-01' } },
+  },
+  {
+    _id: 'g1_mon',
+    name: 'app_data_clientify_monthly_filing_v3',
+    createdBy: 'u_g1',
+    data: {},
+  },
+  {
+    _id: 'g1_log',
+    name: 'app_data_clientify_gst_challan_return_mail_log_v1',
+    createdBy: 'u_g1',
+    data: [],
+  },
+];
+const g1Coll = {
+  find(query) {
+    const matched = g1SyncStore.filter(d => (!query.name || d.name === query.name) && (!query.createdBy?.$in || query.createdBy.$in.includes(d.createdBy)));
+    return { async toArray() { return matched; } };
+  },
+  async findOne(query) {
+    const arr = await this.find(query).toArray();
+    return arr[0] || null;
+  },
+  async findOneAndUpdate(filter, update) {
+    const doc = g1SyncStore.find(d => (filter._id ? d._id === filter._id : d.name === filter.name));
+    if (doc && update?.$set) {
+      for (const [k, v] of Object.entries(update.$set)) {
+        if (k === 'updatedAt') { doc.updatedAt = v; continue; }
+        if (k.startsWith('data.')) {
+          const parts = k.slice(5).split('.');
+          let cur = doc.data;
+          for (let i = 0; i < parts.length - 1; i++) {
+            cur[parts[i]] = cur[parts[i]] || {};
+            cur = cur[parts[i]];
+          }
+          cur[parts[parts.length - 1]] = v;
+        } else {
+          doc[k] = v;
+        }
+      }
+      return { value: doc };
+    }
+    return { value: null };
+  },
+  async insertOne(doc) {
+    const item = { _id: `g1_${g1SyncStore.length + 1}`, ...doc };
+    g1SyncStore.push(item);
+    return { insertedId: item._id };
+  },
+};
+
+const g1WebhookRes = await processWebhookMessagesForTenant({
+  itemsColl: g1Coll,
+  userMatches: ['u_g1'],
+  creatorId: 'u_g1',
+  creatorName: 'tester',
+  messages: [
+    {
+      id: 'm_car_g1',
+      subject: 'Intimation of ARN generated on submission of Return of Outward Supplies - GSTR1',
+      bodyText: 'You have filed the Return/ Statement successfully at the GST Common Portal.\nGSTIN :09ACYPT0867G1ZR\nTrade Name, if any :CAR POINT\nForm No. :GSTR1\nTax period :112026\nDate and Time of filing :15/12/2026 20:29\nAcknowledgement Reference Number(ARN) AB0911263038934',
+      internalDate: Date.UTC(2026, 11, 15, 14, 59, 0),
+      attachments: [],
+    },
+    {
+      id: 'm_jai_3b',
+      subject: 'Acknowledgment (ARN) on filing of GSTR-3B',
+      bodyText: '',
+      bodyHtml: '<table><tr><td>GSTIN</td><td>: 09INUPS4805J1Z0</td></tr><tr><td>Form</td><td>: GSTR-3B</td></tr><tr><td>Return Period</td><td>: 112026</td></tr><tr><td>Financial Year</td><td>: 2026-27</td></tr><tr><td>ARN</td><td>: AB0911263046672</td></tr></table>',
+      internalDate: Date.UTC(2026, 11, 15, 16, 10, 0),
+      attachments: [],
+    },
+  ],
+});
+assert.equal(g1WebhookRes.returnsUpdated, 2, 'Both GSTR-1 and HTML GSTR-3B AB-ARN mails must auto-update returnsUpdated=2');
+assert.equal(g1SyncStore[2].data['2026-27_November']?.cli_car?.r1, true, 'CAR POINT GSTR-1 (r1) for Nov 2026-27 must be marked true');
+assert.equal(g1SyncStore[2].data['2026-27_November']?.cli_jai?.r3b, 'Filed', 'JAI GANESH GSTR-3B (r3b) for Nov 2026-27 must be marked Filed');
+
+// 25g. Verify Gmail query & Apps Script template exclude EVC OTP spam, Income Tax mails & quota-burn IDs, and cap up to 500 mails
+const gwSrc = fs.readFileSync(path.join(process.cwd(), 'services/googleWorkspace.ts'), 'utf8');
+assert.ok(
+  gwSrc.includes('-"One Time Password"') &&
+  gwSrc.includes('-"EVC signature"') &&
+  gwSrc.includes('-from:incometax.gov.in') &&
+  gwSrc.includes('Math.min(500,') &&
+  gwSrc.includes('skipIds'),
+  'fetchGstGmailMessages/queryGmailMessages must exclude EVC OTP + Income Tax mails, skip processed IDs, and support 500 mails'
+);
+const appsScriptSrc2 = buildGoogleAppsScriptSource({
+  webhookUrl: 'https://api.example.com/webhook',
+  webhookToken: 'tok_123',
+});
+assert.ok(
+  appsScriptSrc2.includes('-\\"One Time Password\\"') &&
+  appsScriptSrc2.includes('-\\"EVC signature\\"') &&
+  appsScriptSrc2.includes('-from:incometax.gov.in') &&
+  appsScriptSrc2.includes('GmailApp.search(GMAIL_QUERY, 0, 50)'),
+  'Apps Script cloud watcher must exclude OTP + Income Tax mails and search up to 50 threads'
+);
+
+// 25h. Income Tax / TDS mails must be ignored safely by parseGstEmailMessage even if forwarded
+const itIntimationMail = parseGstEmailMessage({
+  from: 'intimation@cpc.incometax.gov.in',
+  subject: 'Intimation u/s 143(1) for PAN ABCDE1234F AY 2026-27',
+  bodyText: 'CPC, Bengaluru: Income Tax Return ITR-V acknowledgement with payment Challan 280 Rs. 15,000.',
+});
+assert.equal(itIntimationMail.emailType, 'OTHER', 'Income Tax 143(1)/ITR-V/Challan 280 mail must be skipped by GST parser');
+
+const inboxV3Src = fs.readFileSync(path.join(process.cwd(), 'pages/LitigationSuite/NoticeMailInbox.tsx'), 'utf8');
+assert.ok(
+  inboxV3Src.includes('value={180}') && inboxV3Src.includes('value={365}'),
+  'NoticeMailInbox lookback dropdown must expose 180 and 365 day options'
+);
+
 console.log('ALL_CLIENTIFY_TESTS_PASSED');

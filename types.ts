@@ -493,6 +493,7 @@ export interface GoogleVaultSettings {
   autoSyncReturnMails?: boolean;
   autoDownloadMailPdfs?: boolean;
   autoBackgroundMailWatch?: boolean;
+  autoHideFiledChallans?: boolean;
   mailWebhookToken?: string;
   lastWebhookSyncAt?: string;
   lastWebhookSummary?: string;

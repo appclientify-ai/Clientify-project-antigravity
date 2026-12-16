@@ -77,6 +77,7 @@ export const DEFAULT_GOOGLE_VAULT_SETTINGS: GoogleVaultSettings = {
   autoSyncReturnMails: true,
   autoDownloadMailPdfs: true,
   autoBackgroundMailWatch: true,
+  autoHideFiledChallans: true,
 };
 
 const autoRefreshTimers: Partial<Record<GoogleAuthSlot, number>> = {};
@@ -1424,7 +1425,7 @@ function extractGmailParts(
 
 async function queryGmailMessages(
   q: string,
-  options?: { maxResults?: number; interactive?: boolean }
+  options?: { maxResults?: number; interactive?: boolean; skipIds?: Set<string> }
 ): Promise<RawGmailMessage[]> {
   await ensureFreshGoogleSlot('primary');
   let accessToken = getGoogleAccessToken();
@@ -1441,30 +1442,68 @@ async function queryGmailMessages(
     accessToken = auth.accessToken;
   }
 
-  const maxResults = Math.min(100, options?.maxResults || 50);
-  const listRes = await fetch(
-    `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${encodeURIComponent(q)}&maxResults=${maxResults}`,
-    { headers: { Authorization: `Bearer ${accessToken}` } }
-  );
-  if (!listRes.ok) {
-    const err = await listRes.json().catch(() => ({}));
-    handleGoogleApiError(listRes.status, err, 'Gmail API');
+  const maxTotal = Math.min(500, Math.max(1, options?.maxResults || 150));
+  const refs: Array<{ id: string }> = [];
+  let pageToken = '';
+
+  while (refs.length < maxTotal) {
+    const pageLimit = Math.min(100, maxTotal - refs.length);
+    const url =
+      `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${encodeURIComponent(q)}&maxResults=${pageLimit}` +
+      (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '');
+    const listRes = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+    if (!listRes.ok) {
+      const err = await listRes.json().catch(() => ({}));
+      handleGoogleApiError(listRes.status, err, 'Gmail API');
+    }
+    const listData = await listRes.json();
+    const pageMsgs: Array<{ id: string }> = Array.isArray(listData.messages) ? listData.messages : [];
+    for (const m of pageMsgs) {
+      if (m?.id) refs.push(m);
+    }
+    pageToken = listData.nextPageToken || '';
+    if (!pageToken || pageMsgs.length === 0) break;
   }
-  const listData = await listRes.json();
-  const refs: Array<{ id: string }> = Array.isArray(listData.messages) ? listData.messages : [];
+
   if (refs.length === 0) return [];
 
+  const targetRefs = options?.skipIds
+    ? refs.filter(r => !options.skipIds!.has(r.id))
+    : refs;
+  if (targetRefs.length === 0) return [];
+
   const results: RawGmailMessage[] = [];
-  const batchSize = 8;
-  for (let i = 0; i < refs.length; i += batchSize) {
-    const chunk = refs.slice(i, i + batchSize);
+  const batchSize = 5;
+  const paceDelayMs = targetRefs.length > 25 ? 150 : 0;
+  let rateLimitFailure: { status: number; err: any } | null = null;
+
+  const fetchFullMsg = async (refId: string, allowRetry = true): Promise<Response> => {
+    const res = await fetch(
+      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(refId)}?format=full`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if ((res.status === 429 || res.status === 403) && allowRetry) {
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      return fetchFullMsg(refId, false);
+    }
+    return res;
+  };
+
+  for (let i = 0; i < targetRefs.length; i += batchSize) {
+    if (i > 0 && paceDelayMs > 0) {
+      await new Promise(resolve => setTimeout(resolve, paceDelayMs));
+    }
+    const chunk = targetRefs.slice(i, i + batchSize);
     const fetched = await Promise.all(
       chunk.map(async ref => {
-        const msgRes = await fetch(
-          `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(ref.id)}?format=full`,
-          { headers: { Authorization: `Bearer ${accessToken}` } }
-        );
-        if (!msgRes.ok) return null;
+        const msgRes = await fetchFullMsg(ref.id);
+        if (!msgRes.ok) {
+          if (msgRes.status === 401 || msgRes.status === 403 || msgRes.status === 429) {
+            const errBody = await msgRes.json().catch(() => ({}));
+            if (!rateLimitFailure) rateLimitFailure = { status: msgRes.status, err: errBody };
+          }
+          return null;
+        }
         const msg = await msgRes.json();
         const headers: Array<{ name: string; value: string }> = msg?.payload?.headers || [];
         const getHeader = (name: string) =>
@@ -1492,6 +1531,12 @@ async function queryGmailMessages(
     for (const item of fetched) {
       if (item) results.push(item);
     }
+    if (rateLimitFailure) break;
+  }
+
+  if (results.length === 0 && rateLimitFailure) {
+    const f = rateLimitFailure as { status: number; err: any };
+    handleGoogleApiError(f.status, f.err, 'Gmail API');
   }
 
   return results.sort((a, b) => b.internalDate - a.internalDate);
@@ -1503,6 +1548,7 @@ export async function fetchGstGmailMessages(options?: {
   maxResults?: number;
   includeAllMail?: boolean;
   interactive?: boolean;
+  skipIds?: Set<string>;
 }): Promise<RawGmailMessage[]> {
   const settings = getGoogleVaultSettingsLocal();
   const lookback = Math.max(1, Math.min(365, options?.lookbackDays ?? settings.monitorLookbackDays ?? 45));
@@ -1516,16 +1562,21 @@ export async function fetchGstGmailMessages(options?: {
       ? `(${rawSenders.map(s => `from:${s}`).join(' OR ')})`
       : '';
 
+  // Exclude EVC OTP spam and Income Tax / TDS mails so GST scans only inspect GST traffic
+  const gstNoiseExclusions =
+    '-"One Time Password" -"OTP for" -"EVC signature" -"bank account validation" -from:incometax.gov.in -from:efilingmail.incometax.gov.in -from:cpc.incometax.gov.in -from:tdscpc.gov.in -from:traces.gov.in -"ITR-V" -"Income Tax Return" -"143(1)"';
+
   const gstKeywords =
-    '(subject:(GSTR OR DRC OR ASMT OR APL OR SCN OR ARN OR "Notice" OR "Order" OR "Challan" OR "Return" OR "GSTIN" OR "PMT"))';
+    '(subject:(GSTR OR DRC OR ASMT OR APL OR SCN OR ARN OR "Notice" OR "Order" OR "Challan" OR "Return" OR "GSTIN" OR "PMT" OR "Intimation" OR "Acknowledgment" OR "Acknowledgement"))';
 
   const q = options?.includeAllMail
-    ? `newer_than:${lookback}d ${gstKeywords}`
-    : `newer_than:${lookback}d (${[senderExpr, gstKeywords].filter(Boolean).join(' OR ')})`;
+    ? `newer_than:${lookback}d ${gstKeywords} ${gstNoiseExclusions}`
+    : `newer_than:${lookback}d (${[senderExpr, gstKeywords].filter(Boolean).join(' OR ')}) ${gstNoiseExclusions}`;
 
   return queryGmailMessages(q, {
-    maxResults: options?.maxResults,
+    maxResults: options?.maxResults ?? 500,
     interactive: options?.interactive,
+    skipIds: options?.skipIds,
   });
 }
 

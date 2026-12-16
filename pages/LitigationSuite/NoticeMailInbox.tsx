@@ -14,15 +14,22 @@ import {
   hasServerRefreshToken,
   loadGoogleVaultSettings,
   markGstMailIdsProcessed,
+  saveGoogleVaultSettings,
 } from '../../services/googleWorkspace';
 import {
+  applyChallanLogToPendingReturn,
   ChallanReturnMailLogItem,
   CHALLAN_AND_RETURN_MAIL_LOG_KEY,
+  clearReturnMailLogEntries,
   GstMailQueueItem,
   loadCloudMailQueueItems,
+  notifyMailSyncUpdates,
+  removeReturnMailLogEntry,
   scanGstMailboxAndSyncReturns,
   syncLitigationEmailItem,
 } from '../../services/gstMailSyncService';
+import { getStatusLabel } from '../Compliance/GSTReturn/filinglogic/MonthlyFilingLogic';
+import { getQuarterMetaForMonth } from '../../shared/gstPortalParser';
 import { syncDeadlineToGoogleCalendar } from '../../services/googleCalendar';
 import { formatDate } from '../../dateUtils';
 import { toast } from 'sonner';
@@ -113,7 +120,16 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
   const [isScanning, setIsScanning] = useState(false);
   const [isFetchingAll, setIsFetchingAll] = useState(false);
   const [syncingMailId, setSyncingMailId] = useState<string | null>(null);
+  const [applyingLogId, setApplyingLogId] = useState<string | null>(null);
   const [calendarSyncingId, setCalendarSyncingId] = useState<string | null>(null);
+  const [autoHideFiledChallans, setAutoHideFiledChallans] = useState<boolean>(
+    getGoogleVaultSettingsLocal().autoHideFiledChallans ?? true
+  );
+  const [filingMaps, setFilingMaps] = useState<{
+    monthly: Record<string, Record<string, any>>;
+    quarterly: Record<string, Record<string, any>>;
+    composition: Record<string, Record<string, any>>;
+  }>({ monthly: {}, quarterly: {}, composition: {} });
   const [scanSummary, setScanSummary] = useState<{
     returnsUpdated: number;
     challansLogged: number;
@@ -145,16 +161,25 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
   }, []);
 
   const loadBaseData = useCallback(async () => {
-    const [cList, lList, logs] = await Promise.all([
+    const [cList, lList, logs, monthlyRes, quarterlyRes, compRes] = await Promise.all([
       api.getClients().catch(() => []),
       api.getLitigationRecords().catch(() => []),
       api.getAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY).catch(() => []),
+      api.getAppData('clientify_monthly_filing_v3').catch(() => ({})),
+      api.getAppData('clientify_quarterly_filing_v3').catch(() => ({})),
+      api.getAppData('clientify_composition_filing_v3').catch(() => ({})),
     ]);
     setClients(cList || []);
     setLitigation(lList || []);
+    setFilingMaps({
+      monthly: monthlyRes && typeof monthlyRes === 'object' ? monthlyRes : {},
+      quarterly: quarterlyRes && typeof quarterlyRes === 'object' ? quarterlyRes : {},
+      composition: compRes && typeof compRes === 'object' ? compRes : {},
+    });
     if (Array.isArray(logs)) setRecentLogs(logs.filter(Boolean));
     const loadedVault = await loadGoogleVaultSettings();
     setVaultSettings(loadedVault);
+    setAutoHideFiledChallans(loadedVault.autoHideFiledChallans ?? true);
     if (loadedVault.monitorLookbackDays) {
       setLookbackDays(loadedVault.monitorLookbackDays);
     }
@@ -183,10 +208,21 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
           lookbackDays,
           includeAllMail,
           autoApplyReturns: vaultSettings.autoSyncReturnMails ?? true,
+          includeProcessed: showProcessed,
         });
 
         setQueueItems(res.queueItems);
         setRecentLogs(Array.isArray(res.recentLogs) ? res.recentLogs.filter(Boolean) : []);
+        const [mMap, qMap, cMap] = await Promise.all([
+          api.getAppData('clientify_monthly_filing_v3').catch(() => ({})),
+          api.getAppData('clientify_quarterly_filing_v3').catch(() => ({})),
+          api.getAppData('clientify_composition_filing_v3').catch(() => ({})),
+        ]);
+        setFilingMaps({
+          monthly: mMap && typeof mMap === 'object' ? mMap : {},
+          quarterly: qMap && typeof qMap === 'object' ? qMap : {},
+          composition: cMap && typeof cMap === 'object' ? cMap : {},
+        });
         setScanSummary({
           returnsUpdated: res.returnsUpdated,
           challansLogged: res.challansLogged,
@@ -219,6 +255,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
       loadBaseData,
       lookbackDays,
       includeAllMail,
+      showProcessed,
       vaultSettings.autoSyncReturnMails,
       queryClient,
     ]
@@ -372,6 +409,61 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
     await handleScanMailbox(false);
   };
 
+  const handleToggleAutoHideFiledChallans = async (nextVal: boolean) => {
+    setAutoHideFiledChallans(nextVal);
+    await saveGoogleVaultSettings({ autoHideFiledChallans: nextVal }).catch(() => {});
+  };
+
+  const handleRemoveReturnLog = async (log: ChallanReturnMailLogItem) => {
+    try {
+      const next = await removeReturnMailLogEntry(log);
+      setRecentLogs(next);
+      toast.info(`Removed ${log.clientName || 'entry'} from Auto-Synced list`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to remove entry');
+    }
+  };
+
+  const handleClearAllReturnLogs = async () => {
+    if (!window.confirm('Clear all entries from Auto-Synced Returns & Challans history?')) return;
+    try {
+      await clearReturnMailLogEntries();
+      setRecentLogs([]);
+      toast.info('Cleared Auto-Synced Returns & Challans log');
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to clear log');
+    }
+  };
+
+  const handleApplyChallanToReturn = async (log: ChallanReturnMailLogItem) => {
+    setApplyingLogId(log.id || log.mailId);
+    try {
+      const res = await applyChallanLogToPendingReturn(log, clients);
+      setRecentLogs(prev =>
+        prev.map(x =>
+          (x.id && x.id === log.id) || (x.mailId && x.mailId === log.mailId) ? res.updated : x
+        )
+      );
+      const [mMap, qMap, cMap] = await Promise.all([
+        api.getAppData('clientify_monthly_filing_v3').catch(() => ({})),
+        api.getAppData('clientify_quarterly_filing_v3').catch(() => ({})),
+        api.getAppData('clientify_composition_filing_v3').catch(() => ({})),
+      ]);
+      setFilingMaps({
+        monthly: mMap && typeof mMap === 'object' ? mMap : {},
+        quarterly: qMap && typeof qMap === 'object' ? qMap : {},
+        composition: cMap && typeof cMap === 'object' ? cMap : {},
+      });
+      notifyMailSyncUpdates([res.updated]);
+      queryClient.invalidateQueries();
+      toast.success(`Marked Challan Paid in ${res.appliedToModule}!`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not match pending return period');
+    } finally {
+      setApplyingLogId(null);
+    }
+  };
+
   const openWhatsAppOrCopy = (rawPhone: string | undefined, message: string, label: string) => {
     const digits = (rawPhone || '').replace(/\D/g, '');
     if (digits.length >= 10) {
@@ -481,11 +573,70 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
     });
   }, [activeQueue, search]);
 
-  const filteredLogs = useMemo(() => {
+  const filedPeriodKeysFromLogs = useMemo(() => {
+    const keys = new Set<string>();
+    for (const l of (Array.isArray(recentLogs) ? recentLogs : [])) {
+      if (!l || l.emailType !== 'RETURN_FILED') continue;
+      if (!['GSTR-3B', 'CMP-08', 'GSTR-4'].includes(String(l.returnType || ''))) continue;
+      const cid = l.clientId || l.gstin || '';
+      if (cid && l.periodKey) keys.add(`${cid}|${l.periodKey}`);
+      if (cid && l.fy && l.periodLabel) keys.add(`${cid}|${l.fy}_${l.periodLabel}`);
+    }
+    return keys;
+  }, [recentLogs]);
+
+  const isChallanLogFiled = useCallback(
+    (log: ChallanReturnMailLogItem): boolean => {
+      if (log?.emailType !== 'CHALLAN_PAID') return false;
+      const cid = log.clientId || '';
+      const pKey =
+        log.periodKey ||
+        (log.fy && log.periodLabel
+          ? `${log.fy}_${
+              log.targetModule === 'quarterly'
+                ? getQuarterMetaForMonth(log.periodLabel)?.r3bMonth || log.periodLabel
+                : log.periodLabel
+            }`
+          : '');
+      if (cid && pKey) {
+        if (filedPeriodKeysFromLogs.has(`${cid}|${pKey}`)) return true;
+        if (log.fy && log.periodLabel && filedPeriodKeysFromLogs.has(`${cid}|${log.fy}_${log.periodLabel}`)) {
+          return true;
+        }
+        if (log.targetModule === 'composition' || String(log.appliedToModule || '').includes('CMP-08')) {
+          if (getStatusLabel(filingMaps.composition?.[pKey]?.[cid]?.cmp08) === 'Filed') return true;
+        }
+        if (log.targetModule === 'quarterly') {
+          if (getStatusLabel(filingMaps.quarterly?.[pKey]?.[cid]?.r3b) === 'Filed') return true;
+        }
+        if (log.targetModule === 'monthly' || !log.targetModule) {
+          if (getStatusLabel(filingMaps.monthly?.[pKey]?.[cid]?.r3b) === 'Filed') return true;
+          const qMeta = log.periodLabel ? getQuarterMetaForMonth(log.periodLabel) : null;
+          if (qMeta && log.fy && getStatusLabel(filingMaps.quarterly?.[`${log.fy}_${qMeta.r3bMonth}`]?.[cid]?.r3b) === 'Filed') {
+            return true;
+          }
+        }
+      }
+      return false;
+    },
+    [filingMaps, filedPeriodKeysFromLogs]
+  );
+
+  const visibleLogsBase = useMemo(() => {
     const safeList = (Array.isArray(recentLogs) ? recentLogs : []).filter(Boolean);
+    if (!autoHideFiledChallans) return safeList;
+    return safeList.filter(l => !isChallanLogFiled(l));
+  }, [recentLogs, autoHideFiledChallans, isChallanLogFiled]);
+
+  const hiddenFiledChallanCount = useMemo(() => {
+    const safeList = (Array.isArray(recentLogs) ? recentLogs : []).filter(Boolean);
+    return Math.max(0, safeList.length - visibleLogsBase.length);
+  }, [recentLogs, visibleLogsBase]);
+
+  const filteredLogs = useMemo(() => {
     const s = search.toLowerCase().trim();
-    if (!s) return safeList;
-    return safeList.filter(l => {
+    if (!s) return visibleLogsBase;
+    return visibleLogsBase.filter(l => {
       const logDt = formatMailDateTime({
         internalDate: l.internalDate,
         dateHeader: l.mailDate,
@@ -501,7 +652,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
         logDt.toLowerCase().includes(s)
       );
     });
-  }, [recentLogs, search]);
+  }, [visibleLogsBase, search]);
 
   const pendingCount = useMemo(() => queueItems.filter(q => !q.isProcessed).length, [queueItems]);
 
@@ -564,6 +715,8 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
               <option value={30}>Last 30 Days</option>
               <option value={45}>Last 45 Days</option>
               <option value={90}>Last 90 Days</option>
+              <option value={180}>Last 180 Days (6M)</option>
+              <option value={365}>Last 365 Days (1Y)</option>
             </select>
 
             <label className="h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
@@ -633,7 +786,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
               }`}
             >
-              ✅ Auto-Synced Returns &amp; Challans ({recentLogs.length})
+              ✅ Auto-Synced Returns &amp; Challans ({visibleLogsBase.length}{hiddenFiledChallanCount > 0 ? ` • ${hiddenFiledChallanCount} hidden` : ''})
             </button>
 
             {scanSummary?.scannedAt && (
@@ -682,6 +835,34 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                     className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer disabled:opacity-50"
                   >
                     {isFetchingAll ? 'Fetching All...' : '⚡ Fetch All Matched'}
+                  </button>
+                )}
+              </>
+            )}
+            {activeTab === 'returns' && (
+              <>
+                <label
+                  className="h-9 px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center gap-2 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  title="Automatically hide Challan Paid rows once GSTR-3B / CMP-08 is Filed for that period"
+                >
+                  <input
+                    type="checkbox"
+                    checked={autoHideFiledChallans}
+                    onChange={e => handleToggleAutoHideFiledChallans(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600"
+                  />
+                  <span>
+                    Hide Filed Challans{hiddenFiledChallanCount > 0 ? ` (${hiddenFiledChallanCount})` : ''}
+                  </span>
+                </label>
+                {recentLogs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearAllReturnLogs}
+                    className="h-9 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11px] font-bold cursor-pointer"
+                    title="Clear all Auto-Synced Returns & Challans rows"
+                  >
+                    Clear Log
                   </button>
                 )}
               </>
@@ -1060,6 +1241,18 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
+                            {log.emailType === 'CHALLAN_PAID' &&
+                              (!log.targetModule || log.appliedToModule === 'Challan Paid Log') && (
+                                <button
+                                  type="button"
+                                  disabled={applyingLogId === (log.id || log.mailId)}
+                                  onClick={() => handleApplyChallanToReturn(log)}
+                                  className="px-2.5 py-1 rounded-lg bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-200 font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                                  title="Mark oldest pending GSTR-3B / CMP-08 return period as Challan Paid"
+                                >
+                                  {applyingLogId === (log.id || log.mailId) ? 'Marking...' : 'Mark Return'}
+                                </button>
+                              )}
                             <button
                               type="button"
                               onClick={() => handleNotifyReturnLogClient(log)}
@@ -1078,6 +1271,14 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                                 Gmail ↗
                               </a>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveReturnLog(log)}
+                              className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[11px] cursor-pointer"
+                              title="Remove / Dismiss from Auto-Synced list"
+                            >
+                              Remove
+                            </button>
                           </div>
                         </td>
                       </tr>

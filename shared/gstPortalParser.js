@@ -117,7 +117,7 @@ export function stripHtmlToLines(raw) {
 
   return text
     .split(/\r?\n/)
-    .map(l => l.replace(/\t+/g, '  |  ').replace(/\u00a0/g, ' ').trim())
+    .map(l => l.replace(/\t+/g, '  |  ').replace(/\u00a0/g, ' ').replace(/^[\s|]+|[\s|]+$/g, '').trim())
     .filter(Boolean);
 }
 
@@ -1161,6 +1161,11 @@ export function normalizeGstFinancialYear(raw) {
   return '';
 }
 
+const GST_ARN_LABELED_RE =
+  /(?:Acknowledgement\s*Reference\s*Number\s*\(?ARN\)?|Application\s*Reference\s*Number\s*\(?ARN\)?|Acknowledgment\s*(?:\(?\s*ARN\s*\)?|No\.?)|Reply\s*(?:Ref(?:erence)?\s*No\.?|ARN)|APL-?01\s*ARN|\bA\.?R\.?N\.?)\s*(?:is|no\.?|number)?\s*[\s:|\-]+\s*([A-Z]{2}[0-9A-Z]{10,18})/i;
+const GST_ARN_TOKEN_RE =
+  /\b((?:[Aa][Aa]|[Aa][Bb]|[Mm][Aa]|[Mm][Bb])[0-9A-Za-z]{10,18}|(?!ZD\d)[A-Z]{2}\d{6}[0-9A-Z]{5,11})\b/;
+
 /**
  * Extracts structured GST Notice / Appeal / Adjudication Order fields from
  * downloaded PDF text or copied GST Portal "Additional Notices & Orders" / "Appeals" text.
@@ -1219,7 +1224,7 @@ export function parseLitigationDocumentText(rawInput, categoryHint = 'Notice') {
   const labeledArn = readLabeled([
     /^(?:ARN|A\.R\.N\.?|Application\s+Reference\s+Number|Reply\s+(?:Ref(?:erence)?\s*No\.?|ARN)|APL-?01\s*ARN|Acknowledgment\s*No\.?)\s*[:|\-]?\s*(.*)$/i,
   ]);
-  const arnTokenMatch = flat.match(/\b((?:AA|MA)[0-9A-Z]{10,18})\b/i);
+  const arnTokenMatch = flat.match(GST_ARN_TOKEN_RE);
   const arn = (labeledArn ? cleanLine(labeledArn.split('|')[0]) : '') || (arnTokenMatch?.[1]?.toUpperCase() || '');
 
   // DIN / RFN
@@ -1368,7 +1373,7 @@ export function parseLitigationDocumentText(rawInput, categoryHint = 'Notice') {
   for (const m of flat.matchAll(/\b(ZD\d{2}[0-9A-Z]{8,16})\b/gi)) {
     refSet.add(m[1].toUpperCase());
   }
-  for (const m of flat.matchAll(/\b((?:AA|MA)[0-9A-Z]{10,18})\b/gi)) {
+  for (const m of flat.matchAll(new RegExp(GST_ARN_TOKEN_RE.source, 'g'))) {
     refSet.add(m[1].toUpperCase());
   }
   for (const m of joined.matchAll(/(?:SCN|Show\s+Cause\s+Notice|Notice|Intimation|ASMT-?10|DRC-?01A?|Impugned\s+Order)\s*(?:Ref(?:erence)?\s*)?(?:No\.?|ID)\s*[:|\-]?\s*([A-Z0-9/-]{6,28})/gi)) {
@@ -1460,8 +1465,106 @@ function computeIndianFy(monthIndex1To12, calendarYear) {
 /**
  * Extracts FY, Month Name, and Quarter Label from GST portal emails.
  */
+function parsePeriodSnippet(rawSnippet, explicitFy) {
+  const snippetClean = cleanLine(rawSnippet)
+    .replace(/\b\d{1,2}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*20\d{2}\b/g, ' ')
+    .replace(/\b\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+20\d{2}\b/gi, ' ');
+
+  // 0. Quarter range inside explicit Tax/Return Period e.g. "Oct-Dec 2026" or "Q3"
+  const qMap = {
+    q1: { quarterLabel: 'April-June (Q1)', quarterEndMonth: 'June' },
+    q2: { quarterLabel: 'July-September (Q2)', quarterEndMonth: 'September' },
+    q3: { quarterLabel: 'October-December (Q3)', quarterEndMonth: 'December' },
+    q4: { quarterLabel: 'January-March (Q4)', quarterEndMonth: 'March' },
+  };
+  let snippetQ = '';
+  if (/\bQ1\b|Apr(?:il)?\s*[-–to]+\s*Jun(?:e)?/i.test(snippetClean)) snippetQ = 'q1';
+  else if (/\bQ2\b|Jul(?:y)?\s*[-–to]+\s*Sep(?:t(?:ember)?)?/i.test(snippetClean)) snippetQ = 'q2';
+  else if (/\bQ3\b|Oct(?:ober)?\s*[-–to]+\s*Dec(?:ember)?/i.test(snippetClean)) snippetQ = 'q3';
+  else if (/\bQ4\b|Jan(?:uary)?\s*[-–to]+\s*Mar(?:ch)?/i.test(snippetClean)) snippetQ = 'q4';
+  if (snippetQ) {
+    let fy = explicitFy;
+    if (!fy) {
+      const yrMatch = snippetClean.match(/\b(20\d{2})\b/);
+      if (yrMatch) {
+        const y = Number(yrMatch[1]);
+        fy = snippetQ === 'q4' ? `${y - 1}-${String(y).slice(-2)}` : `${y}-${String(y + 1).slice(-2)}`;
+      }
+    }
+    return {
+      fy,
+      monthName: '',
+      quarterLabel: qMap[snippetQ].quarterLabel,
+      quarterEndMonth: qMap[snippetQ].quarterEndMonth,
+    };
+  }
+
+  // 1. Numeric MMYYYY or MM/YYYY or MM-YYYY e.g. "112026", "(012026)" or "03/2026"
+  const numPeriodMatch = snippetClean.match(/\b(0[1-9]|1[0-2])\s*[/.-]?\s*(20\d{2})\b/);
+  if (numPeriodMatch) {
+    const mIdx = Number(numPeriodMatch[1]);
+    const calYear = Number(numPeriodMatch[2]);
+    const monthName = FULL_MONTH_LIST[mIdx - 1];
+    if (monthName && calYear >= 2017) {
+      const fy = explicitFy || computeIndianFy(mIdx, calYear);
+      const qMeta = MONTH_TO_QUARTER_META[monthName];
+      return {
+        fy,
+        monthName,
+        quarterLabel: qMeta?.quarterLabel || '',
+        quarterEndMonth: qMeta?.quarterEndMonth || '',
+      };
+    }
+  }
+
+  // 2. Month + Year e.g. "January 2026", "Jan-2026", "Jan, 26"
+  const monthYrMatch = snippetClean.match(
+    /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s*[,./-]?\s*(20\d{2}|\d{2})\b/i
+  );
+  if (monthYrMatch) {
+    const key = monthYrMatch[1].toLowerCase().replace(/[^a-z]/g, '');
+    const monthName = SHORT_TO_FULL_MONTH[key] || '';
+    const yrRaw = monthYrMatch[2];
+    const calYear = yrRaw.length === 2 ? 2000 + Number(yrRaw) : Number(yrRaw);
+    if (monthName && calYear >= 2017 && calYear <= 2099) {
+      const mIdx = FULL_MONTH_LIST.indexOf(monthName) + 1;
+      const fy = explicitFy || computeIndianFy(mIdx, calYear);
+      const qMeta = MONTH_TO_QUARTER_META[monthName];
+      return {
+        fy,
+        monthName,
+        quarterLabel: qMeta?.quarterLabel || '',
+        quarterEndMonth: qMeta?.quarterEndMonth || '',
+      };
+    }
+  }
+
+  // 3. Standalone Month Name paired with an explicit Financial Year (e.g. "Return Period: November" + "Financial Year: 2026-27")
+  if (explicitFy) {
+    const monthOnlyMatch = snippetClean.match(
+      /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b/i
+    );
+    if (monthOnlyMatch) {
+      const key = monthOnlyMatch[1].toLowerCase().replace(/[^a-z]/g, '');
+      const monthName = SHORT_TO_FULL_MONTH[key] || '';
+      if (monthName) {
+        const qMeta = MONTH_TO_QUARTER_META[monthName];
+        return {
+          fy: explicitFy,
+          monthName,
+          quarterLabel: qMeta?.quarterLabel || '',
+          quarterEndMonth: qMeta?.quarterEndMonth || '',
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
 export function extractGstEmailPeriod(text) {
-  const clean = cleanLine(text);
+  const rawText = String(text || '');
+  const clean = cleanLine(rawText);
 
   // Explicit FY e.g. 2025-26 or 2025-2026
   const fyRegexMatch = clean.match(/\b(?:FY\s*)?(20\d{2})\s*[-–]\s*(\d{2,4})\b/i);
@@ -1479,6 +1582,12 @@ export function extractGstEmailPeriod(text) {
       quarterLabel: '',
       quarterEndMonth: '',
     };
+  }
+
+  // 0. Prioritize explicit Tax Period / Return Period labeled line first so filing/header dates never override it
+  for (const m of rawText.matchAll(/(?:Tax\s*Period|Return\s*Period)\s*[\s:|\-]+\s*([^\r\n]{1,64})/gi)) {
+    const fromLabel = parsePeriodSnippet(m[1], explicitFy);
+    if (fromLabel) return fromLabel;
   }
 
   // Strip full DD/MM/YYYY and DD Month YYYY filing/issue dates so they never pose as a tax period
@@ -1571,24 +1680,72 @@ export function extractGstEmailPeriod(text) {
 export function parseGstEmailMessage(input) {
   const subject = cleanLine(input?.subject || '');
   const snippet = cleanLine(input?.snippet || '');
-  const bodyLines = stripHtmlToLines(input?.bodyText || input?.bodyHtml || '');
+  const textLines = stripHtmlToLines(input?.bodyText || '');
+  const htmlLines = stripHtmlToLines(input?.bodyHtml || '');
+  const seenBodyLines = new Set(textLines.map(l => l.toLowerCase()));
+  const bodyLines = [
+    ...textLines,
+    ...htmlLines.filter(l => {
+      const k = l.toLowerCase();
+      if (seenBodyLines.has(k)) return false;
+      seenBodyLines.add(k);
+      return true;
+    }),
+  ];
   const combinedText = [subject, ...bodyLines, snippet].filter(Boolean).join('\n');
   const flat = cleanLine(combinedText);
+
+  const fromLine = cleanLine(input?.from || '');
+  const hasExplicitGstMarker = Boolean(
+    /\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/i.test(flat) ||
+    /\b(?:GSTR-?(?:1|3B|4|9|9C|3A)|CMP-?08|PMT-?06|DRC-?0|ASMT-?1|APL-?0|REG-?(?:06|17|31)|GST\s+Common\s+Portal|gst\.gov\.in)\b/i.test(
+      `${fromLine} ${flat}`
+    )
+  );
+  const isIncomeTaxOrTdsMail = Boolean(
+    /(?:incometax\.gov\.in|tdscpc\.gov\.in|traces\.gov\.in|\bITR-?[1-7V]\b|\bIncome\s+Tax\s+(?:Return|Department|Intimation|Notice|Order)\b|\b(?:u\/s|section)\s*14(?:3\([1-3]\)|4|7|8A?)\b|\bChallan\s*(?:No\.?\s*)?280\b|\bITNS\s*280\b|\bCPC\s*,?\s*Bengaluru\b|\bCentralized\s+Processing\s+Cell\b)/i.test(
+      `${fromLine} ${flat}`
+    )
+  );
+  if (isIncomeTaxOrTdsMail && !hasExplicitGstMarker) {
+    return {
+      emailType: 'OTHER',
+      gstin: '',
+      tradeName: '',
+      arn: '',
+      cpin: '',
+      returnType: '',
+      fy: '',
+      monthName: '',
+      quarterLabel: '',
+      quarterEndMonth: '',
+      eventDate: '',
+      challanAmount: undefined,
+      litigationData: undefined,
+    };
+  }
 
   const gstinMatch = flat.match(/\b([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b/i);
   const gstin = gstinMatch ? gstinMatch[1].toUpperCase() : '';
 
   let tradeName = '';
   const dearMsMatch = flat.match(/\bDear\s+(?:M\/s\.?\s+)?([A-Z][A-Z0-9\s&.,()-]{2,70}?)(?:\s*,|\s+Your\b|\s+GSTIN\b)/i);
-  const labeledName = combinedText.match(/^(?:Trade\s*Name|Legal\s*Name|Taxpayer\s*Name|Name\s+of\s+Taxpayer)\s*[:|\-]?\s*(.+)$/im);
-  if (labeledName?.[1] && !/^(sir|madam|taxpayer)$/i.test(cleanLine(labeledName[1]))) {
-    tradeName = cleanLine(labeledName[1]);
-  } else if (dearMsMatch?.[1] && !/^(taxpayer|sir|madam)$/i.test(cleanLine(dearMsMatch[1]))) {
+  const labeledName = combinedText.match(
+    /^(?:\|\s*)?(?:Trade\s*Name(?:\s*,?\s*if\s+any)?|Legal\s*Name|Taxpayer\s*Name|Name\s+of\s+(?:the\s+)?Taxpayer)\s*[\s:|\-]+\s*(.+)$/im
+  );
+  if (labeledName?.[1]) {
+    const cleanedLabelName = cleanLine(labeledName[1].replace(/^[\s:|\-]+/, ''));
+    if (cleanedLabelName && !/^(sir|madam|taxpayer|na|nil|-)$/i.test(cleanedLabelName)) {
+      tradeName = cleanedLabelName;
+    }
+  }
+  if (!tradeName && dearMsMatch?.[1] && !/^(taxpayer|sir|madam)$/i.test(cleanLine(dearMsMatch[1]))) {
     tradeName = cleanLine(dearMsMatch[1]);
   }
 
-  const arnMatch = flat.match(/\b((?:AA|MA)[0-9A-Z]{10,18})\b/i);
-  const arn = arnMatch ? arnMatch[1].toUpperCase() : '';
+  const labeledArnMatch = flat.match(GST_ARN_LABELED_RE);
+  const arnTokenMatch = flat.match(GST_ARN_TOKEN_RE);
+  const arn = (labeledArnMatch?.[1] || arnTokenMatch?.[1] || '').toUpperCase();
 
   const cpinMatch = flat.match(/\bCPIN\s*[:|\-#]?\s*(\d{12,16})\b/i);
   const cpin = cpinMatch ? cpinMatch[1] : '';
@@ -1606,7 +1763,7 @@ export function parseGstEmailMessage(input) {
   const period = extractGstEmailPeriod(combinedText);
 
   const dateInBody = flat.match(
-    /(?:filed\s+on|dated|on\s+date|date\s+of\s+(?:filing|payment|issue|order))\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2})/i
+    /(?:filed\s+on|dated|on\s+date|date\s+(?:and\s+time\s+)?of\s+(?:filing|payment|issue|order|submission))\s*[\s:|\-]+\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2})/i
   )?.[1];
   let eventDate = dateInBody ? normalizeGstDateToISO(dateInBody) : '';
   if (!eventDate && input?.internalDate) {
@@ -1621,7 +1778,13 @@ export function parseGstEmailMessage(input) {
 
   // Email Intent Classification
   const hasReturnForm = Boolean(returnType);
-  const isReturnFiledText = /\b(?:successfully\s+filed|has\s+been\s+filed|return\s+filed|filing\s+confirmation)\b/i.test(flat);
+  const isNonFilingNotice = /\b(?:not\s+(?:been\s+)?filed|non[-\s]?filing|failed\s+to\s+file|default(?:er)?\s+in\s+filing)\b/i.test(flat);
+  const isReturnFiledText = Boolean(
+    !isNonFilingNotice &&
+    /\b(?:successfully\s+(?:filed|submitted)|(?:has\s+been|have)\s+(?:successfully\s+)?(?:filed|submitted)|filed\b[^.\n]{0,40}\bsuccessfully|return(?:\/?\s*statement)?\s+filed|filing\s+confirmation|arn\s+generated\s+on\s+submission|acknowledg(?:e)?ment\s*(?:\(\s*arn\s*\))?\s+on\s+filing)\b/i.test(
+      flat
+    )
+  );
   const isOrderMail = Boolean(
     /\b(?:FORM\s*(?:GST\s*)?(?:DRC-07|ASMT-12|DRC-05|APL-04))\b/i.test(flat) ||
     /\b(?:Order[-\s]+in[-\s]+(?:Original|Appeal)|Summary\s+of\s+(?:the\s+)?Order|Adjudication\s+Order|Appellate\s+Order|Order\s+has\s+been\s+(?:passed|issued)|Proceedings\s+Dropped|Demand\s+Order)\b/i.test(flat)
@@ -1631,8 +1794,8 @@ export function parseGstEmailMessage(input) {
     /\b(?:reply\s+(?:to\s+(?:notice|scn)|has\s+been\s+(?:filed|submitted))|appeal\s+(?:has\s+been\s+)?(?:filed|submitted))\b/i.test(flat)
   );
   const isNoticeMail = Boolean(
-    /\b(?:FORM\s*(?:GST\s*)?(?:DRC-01A|DRC-01|ASMT-10|REG-17|REG-31|ADT-01|MOV-07))\b/i.test(flat) ||
-    /\b(?:Show\s+Cause\s+Notice|\bSCN\b|Intimation\s+of\s+tax|Notice\s+(?:u\/s|under\s+section|has\s+been\s+issued|issued)|Additional\s+Notice|Personal\s+Hearing\s+Notice)\b/i.test(flat)
+    /\b(?:FORM\s*(?:GST\s*)?(?:DRC-01A|DRC-01|ASMT-10|REG-17|REG-31|ADT-01|MOV-07|GSTR-?3A))\b/i.test(flat) ||
+    /\b(?:Show\s+Cause\s+Notice|\bSCN\b|Intimation\s+of\s+tax|Notice\s+(?:u\/s|under\s+section|has\s+been\s+issued|issued|to\s+return\s+defaulter)|Additional\s+Notice|Personal\s+Hearing\s+Notice)\b/i.test(flat)
   );
   const isChallanMail = Boolean(
     /\b(?:PMT-06|DRC-03|CPIN)\b/i.test(flat) ||
@@ -1760,4 +1923,316 @@ export function resolveGstClientSchemeForPeriod(client, selectedYear, selectedMo
     ? { regType: latest.regType || defaultScheme.regType, filingFreq: latest.filingFreq || defaultScheme.filingFreq }
     : defaultScheme;
 }
+
+const FY_MONTHS_ORDER = [
+  'April', 'May', 'June', 'July', 'August', 'September',
+  'October', 'November', 'December', 'January', 'February', 'March',
+];
+
+export const GST_QUARTER_META = [
+  { key: 'Q1', quarterLabel: 'April-June (Q1)', r3bMonth: 'June', months: ['April', 'May', 'June'] },
+  { key: 'Q2', quarterLabel: 'July-September (Q2)', r3bMonth: 'September', months: ['July', 'August', 'September'] },
+  { key: 'Q3', quarterLabel: 'October-December (Q3)', r3bMonth: 'December', months: ['October', 'November', 'December'] },
+  { key: 'Q4', quarterLabel: 'January-March (Q4)', r3bMonth: 'March', months: ['January', 'February', 'March'] },
+];
+
+export function getQuarterMetaForMonth(monthName) {
+  const clean = String(monthName || '').trim().toLowerCase();
+  return (
+    GST_QUARTER_META.find(
+      (q) =>
+        q.quarterLabel.toLowerCase() === clean ||
+        q.key.toLowerCase() === clean ||
+        q.months.some((m) => m.toLowerCase() === clean)
+    ) || null
+  );
+}
+
+export function getFyAndMonthFromDateParts(year, monthIndex0) {
+  const d = new Date(year, monthIndex0, 1);
+  const y = d.getFullYear();
+  const m = d.getMonth();
+  const fy = m >= 3 ? `${y}-${String(y + 1).slice(-2)}` : `${y - 1}-${String(y).slice(-2)}`;
+  return {
+    fy,
+    monthName: GST_MONTH_NAMES[m],
+    year: y,
+    monthIndex0: m,
+    monthDate: new Date(y, m, 1),
+  };
+}
+
+function toIndiaCalendarParts(input) {
+  if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}/.test(input.trim())) {
+    const [y, m, d] = input.trim().slice(0, 10).split('-').map(Number);
+    if (y && m && d) return { year: y, monthIndex0: m - 1, day: d };
+  }
+  const num = Number(input);
+  if (Number.isFinite(num) && num > 0) {
+    // Shift UTC ms by IST (+05:30) so cloud servers running in UTC match Indian GST payment calendar dates
+    const ist = new Date(num + 5.5 * 60 * 60 * 1000);
+    if (!isNaN(ist.getTime())) {
+      return {
+        year: ist.getUTCFullYear(),
+        monthIndex0: ist.getUTCMonth(),
+        day: ist.getUTCDate(),
+      };
+    }
+  }
+  const nowIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+  return {
+    year: nowIst.getUTCFullYear(),
+    monthIndex0: nowIst.getUTCMonth(),
+    day: nowIst.getUTCDate(),
+  };
+}
+
+function normalizeChallanReturnStatus(val) {
+  if (val === true || val === 'Filed' || val === 2) return 'Filed';
+  if (val === 'Challan Paid' || val === 1) return 'Challan Paid';
+  if (val === 'Challan') return 'Challan';
+  return 'Pending';
+}
+
+/**
+ * Resolves which GST return period a Challan Paid email should update:
+ * - If the email explicitly specifies FY + month/quarter, targets that period.
+ * - Otherwise infers the running filing month from payment date (1-25 => previous month; 26-31 => current month)
+ *   and scans chronologically back up to 12 months (respecting regDate/cancelDate) to mark the
+ *   earliest Pending / Pending Challan return first (e.g., if Oct is still Pending while Nov is active, marks Oct).
+ */
+export function resolveTargetChallanPeriodForClient({
+  client,
+  parsed,
+  paymentDateInput,
+  monthlyExisting = {},
+  quarterlyExisting = {},
+  compExisting = {},
+}) {
+  const clientId = String(client?.id || client?._id || '').trim();
+  if (!clientId) return null;
+
+  const explicitFy = String(parsed?.fy || '').trim();
+  const explicitMonth = String(parsed?.monthName || parsed?.quarterEndMonth || '').trim();
+  const explicitQuarter = parsed?.quarterLabel ? getQuarterMetaForMonth(parsed.quarterLabel) : null;
+
+  if (explicitFy && (explicitMonth || explicitQuarter)) {
+    const targetMonth = explicitMonth || explicitQuarter.r3bMonth;
+    const scheme = resolveGstClientSchemeForPeriod(client, explicitFy, targetMonth);
+    if (scheme.regType === 'Composition') {
+      const q = explicitQuarter || getQuarterMetaForMonth(targetMonth) || GST_QUARTER_META[3];
+      const pKey = `${explicitFy}_${q.quarterLabel}`;
+      const curLabel = normalizeChallanReturnStatus(compExisting?.[pKey]?.[clientId]?.cmp08);
+      if (curLabel === 'Filed') {
+        return {
+          mode: 'none',
+          fy: explicitFy,
+          monthName: q.r3bMonth,
+          quarterLabel: q.quarterLabel,
+          periodLabel: q.quarterLabel,
+          pKey,
+          appliedToModule: 'Challan Paid Log',
+        };
+      }
+      return {
+        mode: 'composition',
+        fy: explicitFy,
+        monthName: q.r3bMonth,
+        quarterLabel: q.quarterLabel,
+        periodLabel: q.quarterLabel,
+        pKey,
+        appliedToModule: `CMP-08 Challan Paid (${pKey})`,
+      };
+    }
+    if (scheme.regType === 'Regular' && scheme.filingFreq === 'Quarterly') {
+      const q = explicitQuarter || getQuarterMetaForMonth(targetMonth) || GST_QUARTER_META[3];
+      const pKey = `${explicitFy}_${q.r3bMonth}`;
+      const curLabel = normalizeChallanReturnStatus(quarterlyExisting?.[pKey]?.[clientId]?.r3b);
+      if (curLabel === 'Filed') {
+        return {
+          mode: 'none',
+          fy: explicitFy,
+          monthName: q.r3bMonth,
+          quarterLabel: q.quarterLabel,
+          periodLabel: q.quarterLabel,
+          pKey,
+          appliedToModule: 'Challan Paid Log',
+        };
+      }
+      return {
+        mode: 'quarterly',
+        fy: explicitFy,
+        monthName: q.r3bMonth,
+        quarterLabel: q.quarterLabel,
+        periodLabel: q.quarterLabel,
+        pKey,
+        appliedToModule: `GSTR-3B Challan Paid (${q.quarterLabel}, ${explicitFy})`,
+      };
+    }
+    const pKey = `${explicitFy}_${targetMonth}`;
+    const curLabel = normalizeChallanReturnStatus(monthlyExisting?.[pKey]?.[clientId]?.r3b);
+    if (curLabel === 'Filed') {
+      return {
+        mode: 'none',
+        fy: explicitFy,
+        monthName: targetMonth,
+        periodLabel: targetMonth,
+        pKey,
+        appliedToModule: 'Challan Paid Log',
+      };
+    }
+    return {
+      mode: 'monthly',
+      fy: explicitFy,
+      monthName: targetMonth,
+      periodLabel: targetMonth,
+      pKey,
+      appliedToModule: `GSTR-3B Challan Paid (${pKey})`,
+    };
+  }
+
+  const payParts = toIndiaCalendarParts(parsed?.eventDate || paymentDateInput);
+  // 1-25 of month M typically settles Month M-1 (Nov paid by 20 Dec); 26-31 can settle Month M or prior backlog
+  const capOffset = payParts.day <= 25 ? -1 : 0;
+  const capInfo = getFyAndMonthFromDateParts(payParts.year, payParts.monthIndex0 + capOffset);
+
+  const regParsed = parseHistoryDate(client?.gstProfile?.regDate);
+  const regFloor = regParsed ? new Date(regParsed.getFullYear(), regParsed.getMonth(), 1) : null;
+  const cancelParsed = parseHistoryDate(client?.gstProfile?.cancelDate);
+  const cancelCeil = cancelParsed ? new Date(cancelParsed.getFullYear(), cancelParsed.getMonth(), 1) : null;
+
+  const effectiveCap =
+    cancelCeil && cancelCeil < capInfo.monthDate
+      ? getFyAndMonthFromDateParts(cancelCeil.getFullYear(), cancelCeil.getMonth())
+      : capInfo;
+
+  let minMonthDate = new Date(effectiveCap.year, effectiveCap.monthIndex0 - 11, 1);
+  if (regFloor && regFloor > minMonthDate) {
+    minMonthDate = regFloor;
+  }
+  if (minMonthDate > effectiveCap.monthDate) {
+    minMonthDate = effectiveCap.monthDate;
+  }
+
+  const candidates = [];
+  const cursor = new Date(minMonthDate.getFullYear(), minMonthDate.getMonth(), 1);
+  while (cursor <= effectiveCap.monthDate && candidates.length < 18) {
+    candidates.push(getFyAndMonthFromDateParts(cursor.getFullYear(), cursor.getMonth()));
+    cursor.setMonth(cursor.getMonth() + 1);
+  }
+  if (candidates.length === 0) {
+    candidates.push(effectiveCap);
+  }
+
+  const seenPeriodKeys = new Set();
+  const orderedPeriods = [];
+
+  for (const cand of candidates) {
+    const scheme = resolveGstClientSchemeForPeriod(client, cand.fy, cand.monthName);
+
+    if (scheme.regType === 'Composition') {
+      const q = getQuarterMetaForMonth(cand.monthName);
+      if (!q) continue;
+      const pKey = `${cand.fy}_${q.quarterLabel}`;
+      if (seenPeriodKeys.has(`comp:${pKey}`)) continue;
+      seenPeriodKeys.add(`comp:${pKey}`);
+
+      const curLabel = normalizeChallanReturnStatus(compExisting?.[pKey]?.[clientId]?.cmp08);
+      orderedPeriods.push({
+        mode: 'composition',
+        fy: cand.fy,
+        monthName: q.r3bMonth,
+        quarterLabel: q.quarterLabel,
+        periodLabel: q.quarterLabel,
+        pKey,
+        curLabel,
+        appliedToModule: `CMP-08 Challan Paid (${pKey})`,
+      });
+    } else if (scheme.regType === 'Regular' && scheme.filingFreq === 'Quarterly') {
+      const q = getQuarterMetaForMonth(cand.monthName);
+      if (!q) continue;
+      const pKey = `${cand.fy}_${q.r3bMonth}`;
+      if (seenPeriodKeys.has(`qtr:${pKey}`)) continue;
+      seenPeriodKeys.add(`qtr:${pKey}`);
+
+      const curLabel = normalizeChallanReturnStatus(quarterlyExisting?.[pKey]?.[clientId]?.r3b);
+      orderedPeriods.push({
+        mode: 'quarterly',
+        fy: cand.fy,
+        monthName: q.r3bMonth,
+        quarterLabel: q.quarterLabel,
+        periodLabel: q.quarterLabel,
+        pKey,
+        curLabel,
+        appliedToModule: `GSTR-3B Challan Paid (${q.quarterLabel}, ${cand.fy})`,
+      });
+    } else {
+      const pKey = `${cand.fy}_${cand.monthName}`;
+      if (seenPeriodKeys.has(`mon:${pKey}`)) continue;
+      seenPeriodKeys.add(`mon:${pKey}`);
+
+      const curLabel = normalizeChallanReturnStatus(monthlyExisting?.[pKey]?.[clientId]?.r3b);
+      orderedPeriods.push({
+        mode: 'monthly',
+        fy: cand.fy,
+        monthName: cand.monthName,
+        periodLabel: cand.monthName,
+        pKey,
+        curLabel,
+        appliedToModule: `GSTR-3B Challan Paid (${pKey})`,
+      });
+    }
+  }
+
+  // Anchor scan right after the most recent Filed (or Challan Paid) period so newly onboarded
+  // clients don't accidentally backfill untouched months from 12 months ago, while still picking
+  // any pending gap right after the last Filed return (e.g., Sep Filed, Oct Pending, Nov running => picks Oct).
+  let lastKnownIdx = -1;
+  for (let i = orderedPeriods.length - 1; i >= 0; i--) {
+    if (orderedPeriods[i].curLabel === 'Filed' || orderedPeriods[i].curLabel === 'Challan Paid') {
+      lastKnownIdx = i;
+      break;
+    }
+  }
+  // If we stopped on Challan Paid, walk back slightly to catch any earlier Filed anchor if present
+  if (lastKnownIdx >= 0 && orderedPeriods[lastKnownIdx].curLabel === 'Challan Paid') {
+    let lastFiledIdx = -1;
+    for (let i = orderedPeriods.length - 1; i >= 0; i--) {
+      if (orderedPeriods[i].curLabel === 'Filed') {
+        lastFiledIdx = i;
+        break;
+      }
+    }
+    if (lastFiledIdx >= 0) lastKnownIdx = lastFiledIdx;
+  }
+
+  const searchSlice =
+    lastKnownIdx >= 0
+      ? orderedPeriods.slice(lastKnownIdx + 1)
+      : orderedPeriods.length > 0
+        ? [orderedPeriods[orderedPeriods.length - 1]]
+        : [];
+
+  for (const item of searchSlice) {
+    if (item.curLabel === 'Pending' || item.curLabel === 'Challan') {
+      return item;
+    }
+  }
+
+  // If latest known period wasn't after any pending gap, allow falling back to the running period if not Filed
+  const runningItem = orderedPeriods[orderedPeriods.length - 1];
+  if (runningItem && runningItem.curLabel !== 'Filed') {
+    return runningItem;
+  }
+
+  return {
+    mode: 'none',
+    fy: effectiveCap.fy,
+    monthName: effectiveCap.monthName,
+    periodLabel: effectiveCap.monthName,
+    pKey: `${effectiveCap.fy}_${effectiveCap.monthName}`,
+    appliedToModule: 'Challan Paid Log',
+  };
+}
+
 

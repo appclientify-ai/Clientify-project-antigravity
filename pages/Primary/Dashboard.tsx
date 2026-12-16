@@ -23,7 +23,12 @@ import {
   getGoogleVaultSettingsLocal,
   hasGoogleScope,
 } from '../../services/googleWorkspace.ts';
-import { scanGstMailboxAndSyncReturns } from '../../services/gstMailSyncService.ts';
+import {
+  CHALLAN_AND_RETURN_MAIL_LOG_KEY,
+  notifyMailSyncUpdates,
+  scanGstMailboxAndSyncReturns,
+} from '../../services/gstMailSyncService.ts';
+import { triggerInAppNotification } from '../../components/NotificationCenter.tsx';
 
 import Sidebar, { NavItem } from '../../components/Sidebar.tsx';
 import MobileBottomNav from '../../components/MobileBottomNav.tsx';
@@ -186,6 +191,23 @@ const Dashboard: React.FC = () => {
 
     const runBackgroundWatch = async () => {
       if (cancelled) return;
+      try {
+        // Surface recent 24x7 webhook Return / Challan syncs in Bell Notification Center if not alerted yet
+        const recentLogs = await api.getAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY).catch(() => []);
+        if (Array.isArray(recentLogs) && recentLogs.length > 0) {
+          const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+          const fresh24h = recentLogs.filter((l: any) => {
+            const ts = new Date(l?.syncedAt || 0).getTime();
+            return Number.isFinite(ts) && ts >= cutoff;
+          });
+          if (fresh24h.length > 0) {
+            notifyMailSyncUpdates(fresh24h);
+          }
+        }
+      } catch {
+        // ignore catch-up notification check errors
+      }
+
       const settings = getGoogleVaultSettingsLocal();
       if (settings.autoBackgroundMailWatch === false) return;
       await ensureFreshGoogleSlot('primary');
@@ -224,6 +246,13 @@ const Dashboard: React.FC = () => {
           if (freshUnalerted.length > 0) {
             freshUnalerted.forEach(q => alertedSet.add(q.mail.id));
             sessionStorage.setItem(ALERTED_MAILS_KEY, JSON.stringify(Array.from(alertedSet).slice(-500)));
+            triggerInAppNotification(
+              `📩 ${freshUnalerted.length} Naya GST Notice / Order Mail`,
+              `Pending review in Notice & Mail Inbox (${pendingMails.length} total).`,
+              'info',
+              '/lit-notice-mail',
+              'system'
+            );
             toast.info(
               `Gmail Watcher: ${freshUnalerted.length} naya GST Notice / Order mail mila hai (${pendingMails.length} pending review).`,
               {

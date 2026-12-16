@@ -3,7 +3,6 @@ import { api } from './api';
 import {
   FY_QUARTERS,
   getClientSchemeForPeriod,
-  getStatusLabel,
   MONTHS,
 } from '../pages/Compliance/GSTReturn/filinglogic/MonthlyFilingLogic';
 import {
@@ -21,10 +20,17 @@ import {
   markGstMailIdsProcessed,
   RawGmailMessage,
 } from './googleWorkspace';
-import { ParsedGstEmail, parseGstEmailMessage } from '../shared/gstPortalParser';
+import {
+  getQuarterMetaForMonth,
+  ParsedGstEmail,
+  parseGstEmailMessage,
+  resolveTargetChallanPeriodForClient,
+} from '../shared/gstPortalParser';
+import { triggerInAppNotification } from '../components/NotificationCenter';
 
 export const CHALLAN_AND_RETURN_MAIL_LOG_KEY = 'clientify_gst_challan_return_mail_log_v1';
 export const CLOUD_MAIL_QUEUE_KEY = 'clientify_cloud_mail_queue_v1';
+const NOTIFIED_MAIL_SYNC_IDS_KEY = 'clientify_notified_mail_sync_ids_v1';
 
 export interface ChallanReturnMailLogItem {
   id: string;
@@ -36,6 +42,8 @@ export interface ChallanReturnMailLogItem {
   returnType?: string;
   fy?: string;
   periodLabel?: string;
+  targetModule?: 'monthly' | 'quarterly' | 'composition' | 'annual' | '';
+  periodKey?: string;
   arn?: string;
   cpin?: string;
   amount?: number;
@@ -512,7 +520,11 @@ export async function applyReturnAndChallanEmailsToAppData(
   let returnsUpdated = 0;
   let challansLogged = 0;
 
-  for (const { mail, parsed, client } of candidateItems) {
+  const orderedCandidates = [...candidateItems].sort(
+    (a, b) => Number(a.mail?.internalDate || 0) - Number(b.mail?.internalDate || 0)
+  );
+
+  for (const { mail, parsed, client } of orderedCandidates) {
     const fy = parsed.fy;
     const clientId = client.id;
     const clientName = client.tradeName || client.legalName;
@@ -523,60 +535,92 @@ export async function applyReturnAndChallanEmailsToAppData(
         : 'Gmail Sync';
 
     let appliedToModule = '';
+    let resolvedFy = parsed.fy || '';
+    let resolvedPeriodLabel = parsed.monthName || parsed.quarterLabel || parsed.fy || '';
+    let resolvedTargetModule: ChallanReturnMailLogItem['targetModule'] = '';
+    let resolvedPeriodKey = '';
 
     if (parsed.emailType === 'RETURN_FILED' && fy) {
       const rt = parsed.returnType;
       if (rt === 'GSTR-4') {
         const cur = gstr4Existing?.[fy]?.[clientId] || {};
-        gstr4Patch[`data.${fy}.${clientId}`] = {
+        const nextEntry = {
           ...cur,
           filed: true,
           date: parsed.eventDate || cur.date || new Date().toISOString().split('T')[0],
           remark: cur.remark || refNote,
         };
+        gstr4Patch[`data.${fy}.${clientId}`] = nextEntry;
+        if (!gstr4Existing[fy]) gstr4Existing[fy] = {};
+        gstr4Existing[fy][clientId] = nextEntry;
         needGstr4 = true;
         returnsUpdated++;
         appliedToModule = `GSTR-4 (${fy})`;
+        resolvedTargetModule = 'composition';
+        resolvedPeriodKey = fy;
       } else if (rt === 'GSTR-9' || rt === 'GSTR-9C') {
         const cur = gstr9Existing?.[fy]?.[clientId] || { gstr9: false, gstr9c: false };
         const field = rt === 'GSTR-9C' ? 'gstr9c' : 'gstr9';
         const dField = rt === 'GSTR-9C' ? 'gstr9cDate' : 'gstr9Date';
-        gstr9Patch[`data.${fy}.${clientId}`] = {
+        const nextEntry = {
           ...cur,
           [field]: true,
           [dField]: parsed.eventDate || cur[dField] || new Date().toISOString().split('T')[0],
           remark: cur.remark || refNote,
         };
+        gstr9Patch[`data.${fy}.${clientId}`] = nextEntry;
+        if (!gstr9Existing[fy]) gstr9Existing[fy] = {};
+        gstr9Existing[fy][clientId] = nextEntry;
         needGstr9 = true;
         returnsUpdated++;
         appliedToModule = `${rt} (${fy})`;
+        resolvedTargetModule = 'annual';
+        resolvedPeriodKey = fy;
       } else if (rt === 'CMP-08') {
-        const qLabel = parsed.quarterLabel || (parsed.monthName ? '' : FY_QUARTERS[3]);
+        const qLabel = parsed.quarterLabel || (parsed.monthName ? getQuarterMetaForMonth(parsed.monthName)?.quarterLabel : FY_QUARTERS[3]);
         if (qLabel) {
           const pKey = `${fy}_${qLabel}`;
           compPatch[`data.${pKey}.${clientId}.cmp08`] = 'Filed';
           compPatch[`data.${pKey}.${clientId}.remark`] =
             compExisting?.[pKey]?.[clientId]?.remark || refNote;
+          if (!compExisting[pKey]) compExisting[pKey] = {};
+          compExisting[pKey][clientId] = { ...(compExisting[pKey][clientId] || {}), cmp08: 'Filed' };
           needComp = true;
           returnsUpdated++;
           appliedToModule = `CMP-08 (${pKey})`;
+          resolvedTargetModule = 'composition';
+          resolvedPeriodKey = pKey;
+          resolvedPeriodLabel = qLabel;
         }
       } else if (rt === 'GSTR-1' || rt === 'GSTR-3B' || rt === 'IFF') {
-        const targetMonth = parsed.monthName || parsed.quarterEndMonth;
-        if (targetMonth) {
-          const pKey = `${fy}_${targetMonth}`;
-          const scheme = getClientSchemeForPeriod(client, fy, targetMonth);
+        const initialMonth = parsed.monthName || parsed.quarterEndMonth;
+        if (initialMonth) {
+          const scheme = getClientSchemeForPeriod(client, fy, initialMonth);
           const isQuarterly = scheme.regType === 'Regular' && scheme.filingFreq === 'Quarterly';
+          const qMeta = isQuarterly ? getQuarterMetaForMonth(parsed.quarterLabel || initialMonth) : null;
+          const targetMonth = isQuarterly && rt === 'GSTR-3B' && qMeta ? qMeta.r3bMonth : initialMonth;
+          const pKey = `${fy}_${targetMonth}`;
           const store = isQuarterly ? quarterlyExisting : monthlyExisting;
           const patch = isQuarterly ? quarterlyPatch : monthlyPatch;
           const cur = store?.[pKey]?.[clientId] || { r1: false, r3b: 'Pending' };
 
+          if (!store[pKey]) store[pKey] = {};
+          store[pKey][clientId] = { ...cur };
+
           if (rt === 'GSTR-1' || rt === 'IFF') {
             patch[`data.${pKey}.${clientId}.r1`] = true;
-            if (!cur.r3b) patch[`data.${pKey}.${clientId}.r3b`] = 'Pending';
+            store[pKey][clientId].r1 = true;
+            if (!cur.r3b) {
+              patch[`data.${pKey}.${clientId}.r3b`] = 'Pending';
+              store[pKey][clientId].r3b = 'Pending';
+            }
           } else {
             patch[`data.${pKey}.${clientId}.r3b`] = 'Filed';
-            if (cur.r1 === undefined) patch[`data.${pKey}.${clientId}.r1`] = false;
+            store[pKey][clientId].r3b = 'Filed';
+            if (cur.r1 === undefined) {
+              patch[`data.${pKey}.${clientId}.r1`] = false;
+              store[pKey][clientId].r1 = false;
+            }
           }
           if (!cur.remark && refNote) {
             patch[`data.${pKey}.${clientId}.remark`] = refNote;
@@ -584,38 +628,64 @@ export async function applyReturnAndChallanEmailsToAppData(
           if (isQuarterly) needQuarterly = true;
           else needMonthly = true;
           returnsUpdated++;
-          appliedToModule = `${rt} (${pKey})`;
+          appliedToModule = isQuarterly && rt === 'GSTR-3B' && qMeta
+            ? `${rt} (${qMeta.quarterLabel}, ${fy})`
+            : `${rt} (${pKey})`;
+          resolvedTargetModule = isQuarterly ? 'quarterly' : 'monthly';
+          resolvedPeriodKey = pKey;
+          resolvedPeriodLabel = isQuarterly && rt === 'GSTR-3B' && qMeta ? qMeta.quarterLabel : targetMonth;
         }
       }
     } else if (parsed.emailType === 'CHALLAN_PAID') {
       challansLogged++;
-      if (fy) {
-        const targetMonth = parsed.monthName || parsed.quarterEndMonth || MONTHS[new Date().getMonth()];
-        const scheme = getClientSchemeForPeriod(client, fy, targetMonth);
-        if (scheme.regType === 'Composition' && parsed.quarterLabel) {
-          const pKey = `${fy}_${parsed.quarterLabel}`;
-          const curLabel = getStatusLabel(compExisting?.[pKey]?.[clientId]?.cmp08);
-          if (curLabel !== 'Filed') {
-            compPatch[`data.${pKey}.${clientId}.cmp08`] = 'Challan Paid';
-            compPatch[`data.${pKey}.${clientId}.remark`] =
-              compExisting?.[pKey]?.[clientId]?.remark || refNote;
-            needComp = true;
-            appliedToModule = `CMP-08 Challan Paid (${pKey})`;
-          }
-        } else if (scheme.regType === 'Regular' && targetMonth) {
-          const pKey = `${fy}_${targetMonth}`;
-          const isQuarterly = scheme.filingFreq === 'Quarterly';
-          const store = isQuarterly ? quarterlyExisting : monthlyExisting;
-          const patch = isQuarterly ? quarterlyPatch : monthlyPatch;
-          const cur = store?.[pKey]?.[clientId] || { r1: false, r3b: 'Pending' };
-          if (getStatusLabel(cur.r3b) !== 'Filed') {
-            patch[`data.${pKey}.${clientId}.r3b`] = 'Challan Paid';
-            if (cur.r1 === undefined) patch[`data.${pKey}.${clientId}.r1`] = false;
-            if (!cur.remark) patch[`data.${pKey}.${clientId}.remark`] = refNote;
-            if (isQuarterly) needQuarterly = true;
-            else needMonthly = true;
-            appliedToModule = `GSTR-3B Challan Paid (${pKey})`;
-          }
+      const resolved = resolveTargetChallanPeriodForClient({
+        client,
+        parsed,
+        paymentDateInput: mail.internalDate,
+        monthlyExisting,
+        quarterlyExisting,
+        compExisting,
+      });
+
+      if (resolved) {
+        resolvedFy = resolved.fy || resolvedFy;
+        resolvedPeriodLabel = resolved.periodLabel || resolvedPeriodLabel;
+        resolvedPeriodKey = resolved.pKey || '';
+
+        if (resolved.mode === 'composition' && resolved.pKey) {
+          compPatch[`data.${resolved.pKey}.${clientId}.cmp08`] = 'Challan Paid';
+          compPatch[`data.${resolved.pKey}.${clientId}.remark`] =
+            compExisting?.[resolved.pKey]?.[clientId]?.remark || refNote;
+          if (!compExisting[resolved.pKey]) compExisting[resolved.pKey] = {};
+          compExisting[resolved.pKey][clientId] = {
+            ...(compExisting[resolved.pKey][clientId] || {}),
+            cmp08: 'Challan Paid',
+          };
+          needComp = true;
+          appliedToModule = resolved.appliedToModule;
+          resolvedTargetModule = 'composition';
+        } else if (resolved.mode === 'quarterly' && resolved.pKey) {
+          const cur = quarterlyExisting?.[resolved.pKey]?.[clientId] || { r1: false, r3b: 'Pending' };
+          quarterlyPatch[`data.${resolved.pKey}.${clientId}.r3b`] = 'Challan Paid';
+          if (cur.r1 === undefined) quarterlyPatch[`data.${resolved.pKey}.${clientId}.r1`] = false;
+          if (!cur.remark) quarterlyPatch[`data.${resolved.pKey}.${clientId}.remark`] = refNote;
+          if (!quarterlyExisting[resolved.pKey]) quarterlyExisting[resolved.pKey] = {};
+          quarterlyExisting[resolved.pKey][clientId] = { ...cur, r3b: 'Challan Paid' };
+          needQuarterly = true;
+          appliedToModule = resolved.appliedToModule;
+          resolvedTargetModule = 'quarterly';
+        } else if (resolved.mode === 'monthly' && resolved.pKey) {
+          const cur = monthlyExisting?.[resolved.pKey]?.[clientId] || { r1: false, r3b: 'Pending' };
+          monthlyPatch[`data.${resolved.pKey}.${clientId}.r3b`] = 'Challan Paid';
+          if (cur.r1 === undefined) monthlyPatch[`data.${resolved.pKey}.${clientId}.r1`] = false;
+          if (!cur.remark) monthlyPatch[`data.${resolved.pKey}.${clientId}.remark`] = refNote;
+          if (!monthlyExisting[resolved.pKey]) monthlyExisting[resolved.pKey] = {};
+          monthlyExisting[resolved.pKey][clientId] = { ...cur, r3b: 'Challan Paid' };
+          needMonthly = true;
+          appliedToModule = resolved.appliedToModule;
+          resolvedTargetModule = 'monthly';
+        } else {
+          appliedToModule = resolved.appliedToModule || 'Challan Paid Log';
         }
       }
       if (!appliedToModule) appliedToModule = 'Challan Paid Log';
@@ -631,8 +701,10 @@ export async function applyReturnAndChallanEmailsToAppData(
         clientId: client.id,
         clientName,
         ...(parsed.returnType ? { returnType: parsed.returnType } : {}),
-        ...(parsed.fy ? { fy: parsed.fy } : {}),
-        periodLabel: parsed.monthName || parsed.quarterLabel || parsed.fy || '',
+        ...(resolvedFy ? { fy: resolvedFy } : {}),
+        periodLabel: resolvedPeriodLabel,
+        ...(resolvedTargetModule ? { targetModule: resolvedTargetModule } : {}),
+        ...(resolvedPeriodKey ? { periodKey: resolvedPeriodKey } : {}),
         ...(parsed.arn ? { arn: parsed.arn } : {}),
         ...(parsed.cpin ? { cpin: parsed.cpin } : {}),
         ...(typeof parsed.challanAmount === 'number' && Number.isFinite(parsed.challanAmount)
@@ -669,6 +741,7 @@ export async function applyReturnAndChallanEmailsToAppData(
 
   if (appliedMailIds.length > 0) {
     await markGstMailIdsProcessed(appliedMailIds);
+    notifyMailSyncUpdates(newLogEntries);
     window.dispatchEvent(new Event('clientify_db_change'));
   }
 
@@ -678,6 +751,158 @@ export async function applyReturnAndChallanEmailsToAppData(
     processedReturnMailIds: appliedMailIds,
     newLogEntries,
   };
+}
+
+/**
+ * Emits deduplicated in-app notification banners & bell alerts whenever Return or Challan mails auto-update.
+ */
+export function notifyMailSyncUpdates(entries: Array<Partial<ChallanReturnMailLogItem>>): void {
+  if (typeof window === 'undefined' || !Array.isArray(entries) || entries.length === 0) return;
+
+  let seenSet = new Set<string>();
+  try {
+    const raw = localStorage.getItem(NOTIFIED_MAIL_SYNC_IDS_KEY);
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) seenSet = new Set(arr);
+    }
+  } catch {
+    seenSet = new Set();
+  }
+
+  const fresh = entries.filter(e => e?.mailId && !seenSet.has(e.mailId));
+  if (fresh.length === 0) return;
+
+  fresh.forEach(e => {
+    if (e.mailId) seenSet.add(e.mailId);
+  });
+  try {
+    localStorage.setItem(NOTIFIED_MAIL_SYNC_IDS_KEY, JSON.stringify(Array.from(seenSet).slice(-500)));
+  } catch {
+    // ignore storage quota errors
+  }
+
+  const challans = fresh.filter(e => e.emailType === 'CHALLAN_PAID');
+  const returns = fresh.filter(e => e.emailType === 'RETURN_FILED');
+  const firstMod = fresh.find(e => e.targetModule)?.targetModule;
+  const route =
+    firstMod === 'quarterly'
+      ? '/compliance-quarterly'
+      : firstMod === 'composition'
+        ? '/compliance-composition'
+        : '/compliance-monthly';
+
+  const summaryItems = fresh
+    .slice(0, 3)
+    .map(e => `${e.clientName || e.gstin || 'Client'} (${e.appliedToModule || e.periodLabel || 'Updated'})`)
+    .join(' • ');
+  const moreSuffix = fresh.length > 3 ? ` +${fresh.length - 3} more` : '';
+
+  const title =
+    challans.length > 0 && returns.length === 0
+      ? `💳 Challan Paid Auto-Updated (${challans.length})`
+      : returns.length > 0 && challans.length === 0
+        ? `✅ GST Return Filed Auto-Updated (${returns.length})`
+        : `⚡ Gmail Auto-Sync: ${returns.length} Return(s), ${challans.length} Challan(s)`;
+
+  triggerInAppNotification(title, `${summaryItems}${moreSuffix}`, 'success', route, 'system');
+}
+
+/**
+ * Re-applies an existing Challan Paid log row (e.g. legacy "Challan Paid Log") onto the client's oldest pending Return period.
+ */
+export async function applyChallanLogToPendingReturn(
+  log: ChallanReturnMailLogItem,
+  clients: Client[]
+): Promise<{ updated: ChallanReturnMailLogItem; appliedToModule: string }> {
+  const client =
+    clients.find(c => c.id === log.clientId) ||
+    clients.find(c => (c.gstProfile?.gstin || '').trim().toUpperCase() === (log.gstin || '').trim().toUpperCase());
+  if (!client) {
+    throw new Error('Matching GST Client record not found in Portfolio.');
+  }
+
+  const [monthlyExisting, quarterlyExisting, compExisting, existingLogRaw] = await Promise.all([
+    api.getAppData('clientify_monthly_filing_v3').catch(() => ({})),
+    api.getAppData('clientify_quarterly_filing_v3').catch(() => ({})),
+    api.getAppData('clientify_composition_filing_v3').catch(() => ({})),
+    api.getAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY).catch(() => []),
+  ]);
+
+  const resolved = resolveTargetChallanPeriodForClient({
+    client,
+    parsed: {
+      gstin: log.gstin,
+      fy: log.fy,
+      monthName: log.periodLabel,
+      eventDate: log.eventDate,
+    },
+    paymentDateInput: log.internalDate || log.mailDate || log.syncedAt,
+    monthlyExisting: monthlyExisting || {},
+    quarterlyExisting: quarterlyExisting || {},
+    compExisting: compExisting || {},
+  });
+
+  if (!resolved || resolved.mode === 'none' || !resolved.pKey) {
+    throw new Error('No pending or unfiled GSTR-3B / CMP-08 return period found for this payment date.');
+  }
+
+  const refNote = log.cpin ? `Challan CPIN ${log.cpin}` : 'Challan Mail Sync';
+  if (resolved.mode === 'composition') {
+    await api.patchAppData('clientify_composition_filing_v3', {
+      [`data.${resolved.pKey}.${client.id}.cmp08`]: 'Challan Paid',
+      [`data.${resolved.pKey}.${client.id}.remark`]:
+        compExisting?.[resolved.pKey]?.[client.id]?.remark || refNote,
+    });
+  } else if (resolved.mode === 'quarterly') {
+    const cur = quarterlyExisting?.[resolved.pKey]?.[client.id] || { r1: false, r3b: 'Pending' };
+    await api.patchAppData('clientify_quarterly_filing_v3', {
+      [`data.${resolved.pKey}.${client.id}.r3b`]: 'Challan Paid',
+      ...(cur.r1 === undefined ? { [`data.${resolved.pKey}.${client.id}.r1`]: false } : {}),
+      ...(!cur.remark ? { [`data.${resolved.pKey}.${client.id}.remark`]: refNote } : {}),
+    });
+  } else {
+    const cur = monthlyExisting?.[resolved.pKey]?.[client.id] || { r1: false, r3b: 'Pending' };
+    await api.patchAppData('clientify_monthly_filing_v3', {
+      [`data.${resolved.pKey}.${client.id}.r3b`]: 'Challan Paid',
+      ...(cur.r1 === undefined ? { [`data.${resolved.pKey}.${client.id}.r1`]: false } : {}),
+      ...(!cur.remark ? { [`data.${resolved.pKey}.${client.id}.remark`]: refNote } : {}),
+    });
+  }
+
+  const updatedLog: ChallanReturnMailLogItem = {
+    ...log,
+    fy: resolved.fy || log.fy,
+    periodLabel: resolved.periodLabel || log.periodLabel,
+    targetModule: resolved.mode,
+    periodKey: resolved.pKey,
+    appliedToModule: resolved.appliedToModule,
+  };
+
+  const prevArr: ChallanReturnMailLogItem[] = Array.isArray(existingLogRaw) ? existingLogRaw.filter(Boolean) : [];
+  const nextArr = prevArr.map(item =>
+    (item.id && item.id === log.id) || (item.mailId && item.mailId === log.mailId) ? updatedLog : item
+  );
+  await api.saveAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY, nextArr);
+  window.dispatchEvent(new Event('clientify_db_change'));
+
+  return { updated: updatedLog, appliedToModule: resolved.appliedToModule };
+}
+
+export async function removeReturnMailLogEntry(
+  log: Pick<ChallanReturnMailLogItem, 'id' | 'mailId'>
+): Promise<ChallanReturnMailLogItem[]> {
+  const raw = await api.getAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY).catch(() => []);
+  const list: ChallanReturnMailLogItem[] = Array.isArray(raw) ? raw.filter(Boolean) : [];
+  const next = list.filter(
+    item => !(log.id && item.id === log.id) && !(log.mailId && item.mailId === log.mailId)
+  );
+  await api.saveAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY, next);
+  return next;
+}
+
+export async function clearReturnMailLogEntries(): Promise<void> {
+  await api.saveAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY, []);
 }
 
 /**
@@ -714,27 +939,38 @@ export async function scanGstMailboxAndSyncReturns(options?: {
   lookbackDays?: number;
   includeAllMail?: boolean;
   autoApplyReturns?: boolean;
+  includeProcessed?: boolean;
 }): Promise<{
   queueItems: GstMailQueueItem[];
   returnsUpdated: number;
   challansLogged: number;
   recentLogs: ChallanReturnMailLogItem[];
 }> {
-  if (!getGoogleAccessToken() || !hasGoogleScope('gmail.readonly')) {
-    const raw = await fetchGstGmailMessages({
-      lookbackDays: options?.lookbackDays,
-      includeAllMail: options?.includeAllMail,
-      interactive: true,
-    });
-    return buildQueueFromMessages(raw, options);
-  }
+  const processedIds = await loadProcessedGstMailIds();
+  const skipIds = options?.includeProcessed ? undefined : processedIds;
+  const interactive = !getGoogleAccessToken() || !hasGoogleScope('gmail.readonly');
 
   const raw = await fetchGstGmailMessages({
     lookbackDays: options?.lookbackDays,
     includeAllMail: options?.includeAllMail,
-    interactive: false,
+    maxResults: 500,
+    interactive,
+    skipIds,
   });
-  return buildQueueFromMessages(raw, options);
+
+  // Coordinate scan cooldown with Dashboard background watcher so opening Notice & Mail Inbox doesn't trigger a duplicate scan
+  try {
+    localStorage.setItem('clientify_bg_mail_watch_last_ts', String(Date.now()));
+  } catch {
+    // ignore storage errors
+  }
+
+  return buildQueueFromMessages(raw, {
+    ...options,
+    clients: options?.clients || [],
+    litigation: options?.litigation || [],
+    processedIdsOverride: processedIds,
+  });
 }
 
 async function buildQueueFromMessages(
