@@ -6,10 +6,12 @@ import {
   clearProcessedGstMailIds,
   connectGoogleWithScopes,
   ALL_GOOGLE_SCOPES,
+  ensureFreshGoogleSlot,
   getGoogleAccessToken,
   getGoogleAccountEmail,
   getGoogleVaultSettingsLocal,
   hasGoogleScope,
+  hasServerRefreshToken,
   loadGoogleVaultSettings,
   markGstMailIdsProcessed,
 } from '../../services/googleWorkspace';
@@ -22,6 +24,7 @@ import {
   syncLitigationEmailItem,
 } from '../../services/gstMailSyncService';
 import { syncDeadlineToGoogleCalendar } from '../../services/googleCalendar';
+import { formatDate } from '../../dateUtils';
 import { toast } from 'sonner';
 
 interface NoticeMailInboxProps {
@@ -38,6 +41,57 @@ function formatInrAmount(val: unknown): string | null {
     if (Number.isFinite(num)) return num.toLocaleString('en-IN');
   }
   return null;
+}
+
+/** Formats a mail's received date & time cleanly for display in tables and cards. */
+function formatMailDateTime(params: {
+  internalDate?: number | string | null;
+  dateHeader?: string | null;
+  fallbackDate?: string | null;
+  syncedAt?: string | null;
+}): { dateText: string; timeText: string } {
+  const epoch = Number(params.internalDate);
+  if (Number.isFinite(epoch) && epoch > 0) {
+    const d = new Date(epoch);
+    if (!isNaN(d.getTime())) {
+      return {
+        dateText: formatDate(d),
+        timeText: d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      };
+    }
+  }
+  if (params.dateHeader) {
+    const d = new Date(params.dateHeader);
+    if (!isNaN(d.getTime())) {
+      return {
+        dateText: formatDate(d),
+        timeText: d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      };
+    }
+  }
+  if (params.fallbackDate) {
+    const formatted = formatDate(params.fallbackDate);
+    if (formatted !== '---') {
+      let timeText = '';
+      if (params.syncedAt) {
+        const sd = new Date(params.syncedAt);
+        if (!isNaN(sd.getTime())) {
+          timeText = sd.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        }
+      }
+      return { dateText: formatted, timeText };
+    }
+  }
+  if (params.syncedAt) {
+    const d = new Date(params.syncedAt);
+    if (!isNaN(d.getTime())) {
+      return {
+        dateText: formatDate(d),
+        timeText: d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      };
+    }
+  }
+  return { dateText: '—', timeText: '' };
 }
 
 export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }) => {
@@ -79,8 +133,16 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
   >({});
 
   const [vaultSettings, setVaultSettings] = useState(getGoogleVaultSettingsLocal());
+  const [, setAuthRevision] = useState(0);
   const isGoogleConnected = Boolean(getGoogleAccessToken());
   const hasReadScope = hasGoogleScope('gmail.readonly');
+  const hasPrimaryAutoRefresh = hasServerRefreshToken('primary');
+
+  useEffect(() => {
+    const onSessionChange = () => setAuthRevision(r => r + 1);
+    window.addEventListener('clientify_google_session_changed', onSessionChange);
+    return () => window.removeEventListener('clientify_google_session_changed', onSessionChange);
+  }, []);
 
   const loadBaseData = useCallback(async () => {
     const [cList, lList, logs] = await Promise.all([
@@ -164,7 +226,11 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
 
   useEffect(() => {
     let cancelled = false;
-    loadBaseData().then(({ cList, lList }) => {
+    loadBaseData().then(async ({ cList, lList }) => {
+      if (cancelled) return;
+      if (!getGoogleAccessToken()) {
+        await ensureFreshGoogleSlot('primary').catch(() => null);
+      }
       if (cancelled) return;
       if (getGoogleAccessToken() && hasGoogleScope('gmail.readonly')) {
         scanGstMailboxAndSyncReturns({
@@ -398,10 +464,16 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
     if (!s) return activeQueue;
     return activeQueue.filter(item => {
       const cname = item.matchedClient?.tradeName || item.matchedClient?.legalName || '';
+      const mailDt = formatMailDateTime({
+        internalDate: item.mail?.internalDate,
+        dateHeader: item.mail?.dateHeader,
+        fallbackDate: item.parsed?.eventDate,
+      }).dateText;
       return (
         (item.mail?.subject || '').toLowerCase().includes(s) ||
         (item.parsed?.gstin || '').toLowerCase().includes(s) ||
         cname.toLowerCase().includes(s) ||
+        mailDt.toLowerCase().includes(s) ||
         (item.parsed?.litigationData?.referenceNo || '').toLowerCase().includes(s) ||
         (item.parsed?.litigationData?.formType || '').toLowerCase().includes(s) ||
         (item.parsed?.arn || '').toLowerCase().includes(s)
@@ -413,14 +485,22 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
     const safeList = (Array.isArray(recentLogs) ? recentLogs : []).filter(Boolean);
     const s = search.toLowerCase().trim();
     if (!s) return safeList;
-    return safeList.filter(
-      l =>
+    return safeList.filter(l => {
+      const logDt = formatMailDateTime({
+        internalDate: l.internalDate,
+        dateHeader: l.mailDate,
+        fallbackDate: l.eventDate,
+        syncedAt: l.syncedAt,
+      }).dateText;
+      return (
         (l.clientName || '').toLowerCase().includes(s) ||
         (l.gstin || '').toLowerCase().includes(s) ||
         (l.returnType || '').toLowerCase().includes(s) ||
         (l.arn || '').toLowerCase().includes(s) ||
-        (l.cpin || '').toLowerCase().includes(s)
-    );
+        (l.cpin || '').toLowerCase().includes(s) ||
+        logDt.toLowerCase().includes(s)
+      );
+    });
   }, [recentLogs, search]);
 
   const pendingCount = useMemo(() => queueItems.filter(q => !q.isProcessed).length, [queueItems]);
@@ -439,12 +519,16 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                 className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
                   isGoogleConnected && hasReadScope
                     ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                    : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                    : hasPrimaryAutoRefresh
+                      ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300'
+                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
                 }`}
               >
                 {isGoogleConnected && hasReadScope
-                  ? `Monitoring: ${getGoogleAccountEmail() || vaultSettings.monitoredEmail || 'Active'}`
-                  : 'Gmail Inbox Permission Required'}
+                  ? `Monitoring: ${getGoogleAccountEmail() || vaultSettings.monitoredEmail || 'Active'}${hasPrimaryAutoRefresh ? ' (Auto-Refresh ✓)' : ''}`
+                  : hasPrimaryAutoRefresh
+                    ? 'Refreshing Gmail Session...'
+                    : 'Gmail Inbox Permission Required'}
               </span>
               {vaultSettings.lastWebhookSyncAt && (
                 <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300">
@@ -636,6 +720,11 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
               const pdfAtt = item.mail.attachments.find(a =>
                 a.filename.toLowerCase().endsWith('.pdf')
               );
+              const mailDateInfo = formatMailDateTime({
+                internalDate: item.mail?.internalDate,
+                dateHeader: item.mail?.dateHeader,
+                fallbackDate: item.parsed?.eventDate,
+              });
 
               const typeBadgeClass =
                 item.parsed.emailType === 'ORDER_PASSED'
@@ -674,9 +763,13 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                             {lit.formType}
                           </span>
                         )}
-                        <span className="text-[11px] font-mono text-slate-400">
-                          {item.parsed.eventDate ||
-                            new Date(item.mail.internalDate).toISOString().split('T')[0]}
+                        <span
+                          className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[11px] font-bold"
+                          title={item.mail?.dateHeader || ''}
+                        >
+                          <i className="far fa-calendar-alt mr-1 text-indigo-500"></i>
+                          Mail Date: {mailDateInfo.dateText}
+                          {mailDateInfo.timeText ? ` • ${mailDateInfo.timeText}` : ''}
                         </span>
                         {pdfAtt && (
                           <span className="px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">
@@ -726,7 +819,16 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                   </div>
 
                   {/* Extracted Particulars Grid */}
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 bg-slate-50 dark:bg-slate-800/50 p-3 rounded-xl border border-slate-100 dark:border-slate-800 text-[11px]">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-7 gap-3 bg-slate-50 dark:bg-slate-800/50 p-3 rounded-xl border border-slate-100 dark:border-slate-800 text-[11px]">
+                    <div>
+                      <span className="text-[10px] text-slate-400 block uppercase font-bold">Mail Date</span>
+                      <span className="font-bold text-slate-900 dark:text-white block" title={item.mail?.dateHeader || ''}>
+                        {mailDateInfo.dateText}
+                      </span>
+                      {mailDateInfo.timeText && (
+                        <span className="text-[10px] font-mono text-slate-500 block">{mailDateInfo.timeText}</span>
+                      )}
+                    </div>
                     <div>
                       <span className="text-[10px] text-slate-400 block uppercase font-bold">GSTIN</span>
                       <span className="font-mono font-black text-indigo-700 dark:text-indigo-300">
@@ -902,6 +1004,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-[11px] uppercase font-bold text-slate-500">
                     <tr>
+                      <th className="px-4 py-3 whitespace-nowrap">Mail Date</th>
                       <th className="px-4 py-3">Client / GSTIN</th>
                       <th className="px-4 py-3">Type</th>
                       <th className="px-4 py-3">Period / FY</th>
@@ -913,8 +1016,20 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {filteredLogs.map((log, idx) => {
                       const amtText = formatInrAmount(log.amount);
+                      const logDate = formatMailDateTime({
+                        internalDate: log.internalDate,
+                        dateHeader: log.mailDate,
+                        fallbackDate: log.eventDate,
+                        syncedAt: log.syncedAt,
+                      });
                       return (
                       <tr key={log.id || log.mailId || idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="px-4 py-3 whitespace-nowrap" title={log.mailDate || log.syncedAt || ''}>
+                          <div className="font-bold text-slate-900 dark:text-white">{logDate.dateText}</div>
+                          {logDate.timeText && (
+                            <div className="text-[10px] font-mono text-slate-500">{logDate.timeText}</div>
+                          )}
+                        </td>
                         <td className="px-4 py-3">
                           <div className="font-bold text-slate-900 dark:text-white">{log.clientName || 'Client'}</div>
                           <div className="font-mono text-[11px] text-slate-500">{log.gstin || '—'}</div>

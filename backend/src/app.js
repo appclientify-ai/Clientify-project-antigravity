@@ -10,6 +10,7 @@ import miscRoutes from './routes/miscellaneous.routes.js';
 import litigationRoutes from './routes/litigation.routes.js';
 import gstRoutes from './routes/gst.routes.js';
 import itRoutes from './routes/it.routes.js';
+import googleOAuthRoutes from './routes/googleOAuth.routes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -30,6 +31,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/items', itemRoutes);
 app.use('/api/gst', gstRoutes);
 app.use('/api/it', itRoutes);
+app.use('/api/google-oauth', googleOAuthRoutes);
 app.use('/api', miscRoutes);
 app.use('/api', litigationRoutes);
 

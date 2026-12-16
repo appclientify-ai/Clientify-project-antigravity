@@ -5,9 +5,11 @@ import { api } from '../services/api';
 import {
   ALL_GOOGLE_SCOPES,
   connectGoogleWithScopes,
+  ensureFreshGoogleSlot,
   getGoogleAccessToken,
   getGoogleVaultSettingsLocal,
   hasGoogleScope,
+  hasServerRefreshToken,
 } from '../services/googleWorkspace';
 import { scanGstMailboxAndSyncReturns } from '../services/gstMailSyncService';
 import { toast } from 'sonner';
@@ -75,13 +77,18 @@ export const ReturnMailSyncButton: React.FC<ReturnMailSyncButtonProps> = ({
     if (clients.length === 0) return;
     const settings = getGoogleVaultSettingsLocal();
     if (!(settings.autoSyncReturnMails ?? true)) return;
-    if (!getGoogleAccessToken() || !hasGoogleScope('gmail.readonly')) return;
 
     const lastTs = Number(sessionStorage.getItem(LAST_AUTO_MAIL_SYNC_KEY) || 0);
     if (Date.now() - lastTs < AUTO_SYNC_COOLDOWN_MS) return;
 
-    sessionStorage.setItem(LAST_AUTO_MAIL_SYNC_KEY, String(Date.now()));
-    runSync(false);
+    (async () => {
+      if (!getGoogleAccessToken() && hasServerRefreshToken('primary')) {
+        await ensureFreshGoogleSlot('primary');
+      }
+      if (!getGoogleAccessToken() || !hasGoogleScope('gmail.readonly')) return;
+      sessionStorage.setItem(LAST_AUTO_MAIL_SYNC_KEY, String(Date.now()));
+      runSync(false);
+    })();
   }, [clients.length]);
 
   if (silentOnly) {

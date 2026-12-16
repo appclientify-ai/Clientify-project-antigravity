@@ -19,6 +19,7 @@ import { useOffline } from './hooks/useOffline.ts';
 import { Toaster } from 'sonner';
 import { socketService } from './services/socket.ts';
 import { SocketProvider } from './components/SocketProvider.tsx';
+import { hydrateGoogleSessionsFromServer } from './services/googleWorkspace.ts';
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -47,6 +48,7 @@ const AppContent: React.FC = () => {
   useEffect(() => {
     if (isAuthenticated) {
       socketService.connect();
+      hydrateGoogleSessionsFromServer().catch(() => {});
     } else {
       socketService.disconnect();
     }

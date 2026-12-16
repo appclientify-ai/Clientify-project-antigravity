@@ -40,6 +40,8 @@ export interface ChallanReturnMailLogItem {
   cpin?: string;
   amount?: number;
   eventDate?: string;
+  mailDate?: string;
+  internalDate?: number;
   subject: string;
   gmailUrl: string;
   appliedToModule?: string;
@@ -637,6 +639,10 @@ export async function applyReturnAndChallanEmailsToAppData(
           ? { amount: parsed.challanAmount }
           : {}),
         ...(parsed.eventDate ? { eventDate: parsed.eventDate } : {}),
+        ...(mail.dateHeader ? { mailDate: mail.dateHeader } : {}),
+        ...(typeof mail.internalDate === 'number' && Number.isFinite(mail.internalDate) && mail.internalDate > 0
+          ? { internalDate: mail.internalDate }
+          : {}),
         subject: mail.subject,
         gmailUrl: mail.gmailUrl,
         appliedToModule,

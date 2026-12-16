@@ -9,11 +9,15 @@ import {
   getGoogleAccountEmail,
   getGoogleDriveAccessToken,
   getGoogleDriveAccountEmail,
+  getGoogleOAuthServerStatus,
   getGoogleVaultSettingsLocal,
   GOOGLE_CLIENT_ID,
   hasGoogleDriveScope,
   hasGoogleScope,
+  hasServerRefreshToken,
+  hydrateGoogleSessionsFromServer,
   loadGoogleVaultSettings,
+  saveGoogleOAuthClientSecret,
   saveGoogleVaultSettings,
 } from '../services/googleWorkspace';
 import { api } from '../services/api';
@@ -34,6 +38,11 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
   const [hasDriveScope, setHasDriveScope] = useState<boolean>(hasGoogleDriveScope('drive.file'));
   const [hasGmailScope, setHasGmailScope] = useState<boolean>(hasGoogleScope('gmail.send'));
   const [hasGmailReadScope, setHasGmailReadScope] = useState<boolean>(hasGoogleScope('gmail.readonly'));
+  const [hasPrimaryRefresh, setHasPrimaryRefresh] = useState<boolean>(hasServerRefreshToken('primary'));
+  const [hasDriveRefresh, setHasDriveRefresh] = useState<boolean>(hasServerRefreshToken('drive'));
+  const [serverStatus, setServerStatus] = useState<Awaited<ReturnType<typeof getGoogleOAuthServerStatus>>>(null);
+  const [clientSecretInput, setClientSecretInput] = useState('');
+  const [isSavingSecret, setIsSavingSecret] = useState(false);
   const [connectingRole, setConnectingRole] = useState<'primary' | 'drive' | null>(null);
   const isConnecting = connectingRole !== null;
   const [oauthError, setOauthError] = useState<string | null>(null);
@@ -58,15 +67,46 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
     setHasDriveScope(hasGoogleDriveScope('drive.file'));
     setHasGmailScope(hasGoogleScope('gmail.send'));
     setHasGmailReadScope(hasGoogleScope('gmail.readonly'));
+    setHasPrimaryRefresh(hasServerRefreshToken('primary'));
+    setHasDriveRefresh(hasServerRefreshToken('drive'));
   };
 
   useEffect(() => {
     refreshAuthStatus();
+    const onSessionChange = () => refreshAuthStatus();
+    window.addEventListener('clientify_google_session_changed', onSessionChange);
+    hydrateGoogleSessionsFromServer()
+      .then(() => getGoogleOAuthServerStatus())
+      .then(st => {
+        if (st) setServerStatus(st);
+        refreshAuthStatus();
+      });
     loadGoogleVaultSettings().then(loaded => {
       setSettings(loaded);
       refreshAuthStatus();
     });
+    return () => window.removeEventListener('clientify_google_session_changed', onSessionChange);
   }, []);
+
+  const handleSaveClientSecret = async () => {
+    const trimmed = clientSecretInput.trim();
+    if (!trimmed || trimmed.length < 12) {
+      toast.error('Please enter valid Google OAuth Client Secret (GOCSPX-...).');
+      return;
+    }
+    setIsSavingSecret(true);
+    try {
+      await saveGoogleOAuthClientSecret(trimmed);
+      setClientSecretInput('');
+      const st = await getGoogleOAuthServerStatus();
+      if (st) setServerStatus(st);
+      toast.success('Permanent Auto-Refresh Client Secret saved securely on server!');
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to save Client Secret.');
+    } finally {
+      setIsSavingSecret(false);
+    }
+  };
 
   const handleConnect = async (preferredEmail?: string) => {
     setConnectingRole('primary');
@@ -82,6 +122,7 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
         archiveEmail: settings.archiveEmail || settings.driveEmail || auth.email || '',
       });
       setSettings(updated);
+      getGoogleOAuthServerStatus().then(st => { if (st) setServerStatus(st); });
       refreshAuthStatus();
       toast.success(nextEmail ? `Connected Gmail Inbox Watcher: ${nextEmail}` : 'Gmail account connected!');
       onShowMessage?.({ type: 'success', text: `Gmail Inbox Watcher linked (${nextEmail || 'Active OAuth'})` });
@@ -109,6 +150,7 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
         archiveEmail: auth.email || settings.archiveEmail || '',
       });
       setSettings(updated);
+      getGoogleOAuthServerStatus().then(st => { if (st) setServerStatus(st); });
       refreshAuthStatus();
       toast.success(
         nextDriveEmail
@@ -252,16 +294,22 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
                   className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
                     isConnected && hasGmailReadScope
                       ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200'
-                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                      : hasPrimaryRefresh
+                        ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900 dark:text-indigo-200'
+                        : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
                   }`}
                 >
                   {isConnected
                     ? hasGmailReadScope
-                      ? 'Connected'
+                      ? hasPrimaryRefresh
+                        ? 'Connected • Auto-Refresh ✓'
+                        : 'Connected (1-Hr Token)'
                       : 'Re-auth Needed'
-                    : connectedEmail
-                      ? 'Expired'
-                      : 'Not Linked'}
+                    : hasPrimaryRefresh
+                      ? 'Auto-Refreshing...'
+                      : connectedEmail
+                        ? 'Expired — Re-Link for Permanent'
+                        : 'Not Linked'}
                 </span>
               </div>
               <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 break-all">
@@ -273,6 +321,9 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
                 </span>
                 <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${isConnected && hasGmailScope ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' : 'bg-slate-50 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700'}`}>
                   {isConnected && hasGmailScope ? '✓ Gmail Send' : 'Gmail Send'}
+                </span>
+                <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${hasPrimaryRefresh ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>
+                  {hasPrimaryRefresh ? '✓ Server Refresh Token' : '1-Hr Browser Only'}
                 </span>
               </div>
             </div>
@@ -310,16 +361,22 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
                   className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
                     isDriveConnected && hasDriveScope
                       ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200'
-                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                      : hasDriveRefresh
+                        ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900 dark:text-indigo-200'
+                        : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
                   }`}
                 >
                   {isDriveConnected
                     ? hasDriveScope
-                      ? 'Connected'
+                      ? hasDriveRefresh
+                        ? 'Connected • Auto-Refresh ✓'
+                        : 'Connected (1-Hr Token)'
                       : 'Drive Scope Needed'
-                    : driveConnectedEmail || settings.driveEmail
-                      ? 'Link Needed'
-                      : 'Not Linked'}
+                    : hasDriveRefresh
+                      ? 'Auto-Refreshing...'
+                      : driveConnectedEmail || settings.driveEmail
+                        ? 'Link Needed'
+                        : 'Not Linked'}
                 </span>
               </div>
               <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 break-all">
@@ -328,6 +385,9 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
               <div className="flex flex-wrap gap-1.5">
                 <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${isDriveConnected && hasDriveScope ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' : 'bg-slate-50 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700'}`}>
                   {isDriveConnected && hasDriveScope ? '✓ Google Drive PDF Vault' : 'Google Drive PDF Vault'}
+                </span>
+                <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${hasDriveRefresh ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>
+                  {hasDriveRefresh ? '✓ Server Refresh Token' : '1-Hr Browser Only'}
                 </span>
               </div>
             </div>
@@ -354,6 +414,43 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
             </div>
           </div>
         </div>
+
+        {serverStatus?.hasClientSecret ? (
+          <div className="px-3.5 py-2.5 rounded-2xl bg-emerald-100/70 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px] text-emerald-900 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>Permanent Offline Auto-Refresh Active:</strong> Ek baar <strong>Link Mail Read Account</strong> / <strong>Link Drive Account</strong> karne par tokens har 1 ghante me server se automatic renew honge.
+            </span>
+            <span className="text-[10px] font-mono opacity-80">
+              Secret: {serverStatus.clientSecretSource === 'env' ? 'Server Env' : 'Encrypted Vault'}
+            </span>
+          </div>
+        ) : serverStatus && !serverStatus.hasClientSecret ? (
+          <div className="p-3.5 rounded-2xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2">
+            <div className="text-xs font-bold text-amber-900 dark:text-amber-200">
+              Permanent Auto-Refresh Enable Karne Ke Liye OAuth Client Secret Save Karein (1 Baar)
+            </div>
+            <div className="text-[11px] text-amber-800 dark:text-amber-300">
+              Render server par <code className="font-mono font-bold">GOOGLE_OAUTH_CLIENT_SECRET</code> set karein ya yahan paste karein (AES-256 encrypted save hoga):
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="password"
+                value={clientSecretInput}
+                onChange={e => setClientSecretInput(e.target.value)}
+                placeholder="GOCSPX-..."
+                className="flex-1 h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-xs font-mono outline-none"
+              />
+              <button
+                type="button"
+                disabled={isSavingSecret}
+                onClick={handleSaveClientSecret}
+                className="px-3.5 h-9 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {isSavingSecret ? 'Saving...' : 'Save Secret'}
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         {oauthError && (
           <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 space-y-1">

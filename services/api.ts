@@ -30,6 +30,10 @@ class ApiService {
     this.token = token;
   }
 
+  hasToken(): boolean {
+    return Boolean(this.token);
+  }
+
   public invalidateCache(category?: string) {
     if (category) {
       this.categoryCacheMap.delete(category);
@@ -1748,6 +1752,58 @@ class ApiService {
       },
       'Failed to generate 10-min Gmail Watcher script'
     );
+  }
+
+  async getGoogleOAuthStatus(): Promise<{
+    clientIdConfigured: boolean;
+    hasClientSecret: boolean;
+    clientSecretSource: 'env' | 'vault' | 'none';
+    primary: {
+      connected: boolean;
+      email: string;
+      scopes: string[];
+      expiresAt: number;
+      hasRefreshToken: boolean;
+      lastRefreshedAt?: string;
+      needsReauth: boolean;
+      reauthReason?: string;
+    };
+    drive: {
+      connected: boolean;
+      email: string;
+      scopes: string[];
+      expiresAt: number;
+      hasRefreshToken: boolean;
+      lastRefreshedAt?: string;
+      needsReauth: boolean;
+      reauthReason?: string;
+    };
+  }> {
+    return this.get('/google-oauth/status');
+  }
+
+  async saveGoogleOAuthClientConfig(clientSecret: string): Promise<{
+    hasClientSecret: boolean;
+    clientSecretSource: string;
+  }> {
+    return this.post('/google-oauth/client-config', { clientSecret });
+  }
+
+  async startGoogleOAuth(params: {
+    slot: 'primary' | 'drive';
+    scopes: string[];
+    loginHint?: string;
+    frontendOrigin: string;
+  }): Promise<{ authUrl: string; redirectUri: string }> {
+    return this.post('/google-oauth/start', params);
+  }
+
+  async refreshGoogleOAuth(slot: 'primary' | 'drive' | 'all' = 'all', force = false): Promise<any> {
+    return this.post('/google-oauth/refresh', { slot, force });
+  }
+
+  async disconnectGoogleOAuth(slot: 'primary' | 'drive'): Promise<{ ok: boolean; slot: string }> {
+    return this.post('/google-oauth/disconnect', { slot });
   }
 
 }

@@ -2137,16 +2137,19 @@ assert.ok(
   'Generated Google Apps Script must configure 10-minute trigger and separate Drive folders'
 );
 
-// 22) Null-safe Returns & Challans log handling in NoticeMailInbox (regression test for null amount crash)
+// 22) Null-safe Returns & Challans log handling in NoticeMailInbox (regression test for null amount crash + Mail Date column)
 const noticeMailInboxSrc = fs.readFileSync(path.join(process.cwd(), 'pages/LitigationSuite/NoticeMailInbox.tsx'), 'utf8');
 assert.ok(
   noticeMailInboxSrc.includes('function formatInrAmount') &&
+  noticeMailInboxSrc.includes('function formatMailDateTime') &&
+  noticeMailInboxSrc.includes('>Mail Date<') &&
   noticeMailInboxSrc.includes("Number.isFinite") &&
   !noticeMailInboxSrc.includes('log.amount.toLocaleString') &&
   !noticeMailInboxSrc.includes('lit.totalDemandAmount.toLocaleString'),
-  'NoticeMailInbox must safely format nullable amount/demand numbers via formatInrAmount instead of calling .toLocaleString on null'
+  'NoticeMailInbox must safely format nullable amount/demand numbers via formatInrAmount and render Mail Date columns in both tabs'
 );
 
+const sampleChallanEpoch = Date.UTC(2026, 11, 15, 18, 30, 0);
 const challanOnlyRes = await processWebhookMessagesForTenant({
   itemsColl: mockItemsColl,
   userMatches: ['u1'],
@@ -2157,7 +2160,8 @@ const challanOnlyRes = await processWebhookMessagesForTenant({
       id: 'mail_challan_no_amt',
       subject: 'Transaction Alert: GSTIN/ Temporary ID: 09AABCS1234F1Z5',
       bodyText: 'Payment against CPIN 26120900199999 recorded for GSTIN 09AABCS1234F1Z5.',
-      internalDate: Date.now(),
+      dateHeader: 'Tue, 15 Dec 2026 18:30:00 +0000',
+      internalDate: sampleChallanEpoch,
       attachments: [],
     },
   ],
@@ -2167,5 +2171,215 @@ const challanLogDoc = mockItemsStore.find(d => d.name === 'app_data_clientify_gs
 const savedChallanEntry = (challanLogDoc?.data || []).find(x => x?.mailId === 'mail_challan_no_amt');
 assert.ok(savedChallanEntry, 'Challan log entry must be saved');
 assert.equal('amount' in savedChallanEntry, false, 'Challan log entry without parsed amount must omit null amount key');
+assert.equal(savedChallanEntry.internalDate, sampleChallanEpoch, 'Challan log entry must store mail internalDate');
+assert.ok(savedChallanEntry.mailDate, 'Challan log entry must store mailDate header when provided');
+
+// 23) Permanent server-side Google OAuth refresh_token encryption, callback, dual slots & invalid_grant handling
+const {
+  createGoogleOAuthHandlers,
+  GOOGLE_OAUTH_TOKENS_KEY,
+  GOOGLE_OAUTH_CLIENT_CONFIG_KEY,
+  encryptSecret,
+  decryptSecret,
+} = await import('../backend/src/controllers/googleOAuth.controller.js');
+
+const cipherSample = encryptSecret('GOCSPX-sample-secret-123');
+assert.ok(cipherSample.startsWith('enc:v1:') && !cipherSample.includes('GOCSPX-sample'), 'Client secrets & refresh tokens must be AES-256-GCM encrypted');
+assert.equal(decryptSecret(cipherSample), 'GOCSPX-sample-secret-123');
+
+const oauthStore = [];
+const oauthColl = {
+  async findOne(query) {
+    const names = query?.name ? [query.name] : [];
+    const uids = query?.createdBy?.$in || [];
+    return oauthStore.find(d => names.includes(d.name) && uids.some(u => String(u) === String(d.createdBy))) || null;
+  },
+  async findOneAndUpdate(filter, update) {
+    const idx = oauthStore.findIndex(d => d._id === filter._id);
+    if (idx >= 0 && update.$set) {
+      oauthStore[idx] = { ...oauthStore[idx], ...update.$set };
+      return { value: oauthStore[idx] };
+    }
+    return { value: null };
+  },
+  async insertOne(doc) {
+    const entry = { _id: `oauth_${oauthStore.length + 1}`, ...doc };
+    oauthStore.push(entry);
+    return { insertedId: entry._id };
+  },
+};
+
+function makeMockRes() {
+  const res = {
+    statusCode: 200,
+    headers: {},
+    body: null,
+    contentType: '',
+    status(c) { this.statusCode = c; return this; },
+    type(t) { this.contentType = t; return this; },
+    json(j) { this.body = j; return this; },
+    send(s) { this.body = s; return this; },
+  };
+  return res;
+}
+
+let mockGoogleMode = 'normal';
+let tokenFetchCalls = 0;
+const oauthHandlers = createGoogleOAuthHandlers({
+  getCollectionFn: () => oauthColl,
+  getClientIdFn: () => 'test-client-id.apps.googleusercontent.com',
+  fetchFn: async (url) => {
+    if (String(url).includes('oauth2.googleapis.com/token')) {
+      tokenFetchCalls++;
+      if (mockGoogleMode === 'invalid_grant') {
+        return {
+          ok: false,
+          status: 400,
+          json: async () => ({ error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }),
+        };
+      }
+      if (mockGoogleMode === 'exchange_drive') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            access_token: 'drive-access-1',
+            refresh_token: 'drive-refresh-1',
+            expires_in: 3600,
+            scope: 'https://www.googleapis.com/auth/drive.file',
+          }),
+        };
+      }
+      if (mockGoogleMode === 'refresh_primary') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            access_token: 'primary-access-refreshed-2',
+            expires_in: 3600,
+            scope: 'https://www.googleapis.com/auth/gmail.readonly',
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          access_token: 'primary-access-1',
+          refresh_token: 'primary-refresh-1',
+          expires_in: 3600,
+          scope: 'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send',
+        }),
+      };
+    }
+    if (String(url).includes('userinfo')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          email: mockGoogleMode === 'exchange_drive' ? 'clientifyoffice@gmail.com' : 'narendrarsrivastava@gmail.com',
+        }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  },
+});
+
+const prevEnvSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+delete process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+
+const saveSecRes = makeMockRes();
+await oauthHandlers.saveGoogleOAuthClientConfig(
+  { user: { _id: 'u_oauth', username: 'tester' }, body: { clientSecret: 'GOCSPX-vault-secret-xyz' } },
+  saveSecRes
+);
+assert.equal(saveSecRes.statusCode, 200);
+assert.equal(saveSecRes.body.hasClientSecret, true);
+
+const statusBeforeRes = makeMockRes();
+await oauthHandlers.getGoogleOAuthStatus({ user: { _id: 'u_oauth', username: 'tester' } }, statusBeforeRes);
+assert.equal(statusBeforeRes.body.hasClientSecret, true);
+assert.equal(JSON.stringify(statusBeforeRes.body).includes('GOCSPX-vault-secret-xyz'), false, 'Status endpoint must never leak raw clientSecret');
+assert.ok(oauthStore.find(d => d.name === `app_data_${GOOGLE_OAUTH_CLIENT_CONFIG_KEY}`)?.data?.clientSecretEnc?.startsWith('enc:v1:'));
+
+// Start + callback for primary (narendrarsrivastava@gmail.com)
+const startPrimRes = makeMockRes();
+await oauthHandlers.startGoogleOAuth(
+  {
+    user: { _id: 'u_oauth', username: 'tester' },
+    headers: { host: 'clientifyoffice.onrender.com', 'x-forwarded-proto': 'https' },
+    body: {
+      slot: 'primary',
+      scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+      loginHint: 'narendrarsrivastava@gmail.com',
+      frontendOrigin: 'https://clientifyoffice.netlify.app',
+    },
+  },
+  startPrimRes
+);
+assert.equal(startPrimRes.statusCode, 200);
+const primUrl = new URL(startPrimRes.body.authUrl);
+assert.equal(primUrl.searchParams.get('access_type'), 'offline');
+assert.equal(primUrl.searchParams.get('prompt'), 'consent');
+assert.equal(primUrl.searchParams.get('redirect_uri'), 'https://clientifyoffice.onrender.com/api/google-oauth/callback');
+const primState = primUrl.searchParams.get('state');
+
+const cbPrimRes = makeMockRes();
+await oauthHandlers.handleGoogleOAuthCallback({ query: { code: 'auth_code_prim', state: primState } }, cbPrimRes);
+assert.equal(cbPrimRes.statusCode, 200);
+assert.ok(String(cbPrimRes.body).includes('narendrarsrivastava@gmail.com') && String(cbPrimRes.body).includes('primary-access-1'));
+
+// Start + callback for drive slot (clientifyoffice@gmail.com)
+mockGoogleMode = 'exchange_drive';
+const startDriveRes = makeMockRes();
+await oauthHandlers.startGoogleOAuth(
+  {
+    user: { _id: 'u_oauth', username: 'tester' },
+    headers: { host: 'localhost:3000' },
+    body: {
+      slot: 'drive',
+      scopes: ['https://www.googleapis.com/auth/drive.file'],
+      loginHint: 'clientifyoffice@gmail.com',
+      frontendOrigin: 'http://localhost:3000',
+    },
+  },
+  startDriveRes
+);
+const driveState = new URL(startDriveRes.body.authUrl).searchParams.get('state');
+const cbDriveRes = makeMockRes();
+await oauthHandlers.handleGoogleOAuthCallback({ query: { code: 'auth_code_drive', state: driveState } }, cbDriveRes);
+assert.equal(cbDriveRes.statusCode, 200);
+assert.ok(String(cbDriveRes.body).includes('clientifyoffice@gmail.com') && String(cbDriveRes.body).includes('drive-access-1'));
+
+// Simulate expiry of primary slot -> auto-refresh fetches brand-new token silently without touching drive slot
+const tokensDoc = oauthStore.find(d => d.name === `app_data_${GOOGLE_OAUTH_TOKENS_KEY}`);
+tokensDoc.data.primary.expiresAt = Date.now() - 10_000;
+mockGoogleMode = 'refresh_primary';
+const callsBeforeRefresh = tokenFetchCalls;
+const refreshRes = makeMockRes();
+await oauthHandlers.refreshGoogleOAuthTokens(
+  { user: { _id: 'u_oauth', username: 'tester' }, body: { slot: 'all' } },
+  refreshRes
+);
+assert.equal(refreshRes.statusCode, 200);
+assert.equal(refreshRes.body.primary.ok, true);
+assert.equal(refreshRes.body.primary.accessToken, 'primary-access-refreshed-2');
+assert.equal(refreshRes.body.drive.ok, true);
+assert.equal(refreshRes.body.drive.accessToken, 'drive-access-1', 'Drive slot must stay valid without redundant refresh');
+assert.equal(tokenFetchCalls - callsBeforeRefresh, 1, 'Only expired slot should hit Google token endpoint');
+
+// Invalid grant marks needsReauth without throwing HTTP 401
+tokensDoc.data.primary.expiresAt = Date.now() - 10_000;
+mockGoogleMode = 'invalid_grant';
+const revRes = makeMockRes();
+await oauthHandlers.refreshGoogleOAuthTokens(
+  { user: { _id: 'u_oauth', username: 'tester' }, body: { slot: 'primary', force: true } },
+  revRes
+);
+assert.equal(revRes.statusCode, 200);
+assert.equal(revRes.body.ok, false);
+assert.equal(revRes.body.needsReauth, true);
+
+if (prevEnvSecret !== undefined) process.env.GOOGLE_OAUTH_CLIENT_SECRET = prevEnvSecret;
 
 console.log('ALL_CLIENTIFY_TESTS_PASSED');

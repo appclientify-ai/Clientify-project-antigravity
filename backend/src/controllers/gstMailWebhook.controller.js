@@ -361,6 +361,10 @@ export async function processWebhookMessagesForTenant({
             ? { amount: parsed.challanAmount }
             : {}),
           ...(parsed.eventDate ? { eventDate: parsed.eventDate } : {}),
+          ...(mail.dateHeader ? { mailDate: String(mail.dateHeader) } : {}),
+          ...(Number.isFinite(Number(mail.internalDate)) && Number(mail.internalDate) > 0
+            ? { internalDate: Number(mail.internalDate) }
+            : {}),
           subject: String(mail.subject || ''),
           gmailUrl: String(mail.gmailUrl || `https://mail.google.com/mail/u/0/#all/${mailId}`),
           appliedToModule,

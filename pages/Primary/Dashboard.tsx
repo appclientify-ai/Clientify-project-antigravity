@@ -18,6 +18,7 @@ import { api } from '../../services/api.ts';
 import { socketService } from '../../services/socket.ts';
 import { toast } from 'sonner';
 import {
+  ensureFreshGoogleSlot,
   getGoogleAccessToken,
   getGoogleVaultSettingsLocal,
   hasGoogleScope,
@@ -187,6 +188,7 @@ const Dashboard: React.FC = () => {
       if (cancelled) return;
       const settings = getGoogleVaultSettingsLocal();
       if (settings.autoBackgroundMailWatch === false) return;
+      await ensureFreshGoogleSlot('primary');
       if (!getGoogleAccessToken() || !hasGoogleScope('gmail.readonly')) return;
 
       const lastTs = Number(localStorage.getItem(LAST_SCAN_KEY) || 0);

@@ -13,12 +13,15 @@ export const GOOGLE_TOKEN_STORAGE_KEY = 'clientify_google_access_token';
 export const GOOGLE_TOKEN_EXPIRY_KEY = 'clientify_google_token_expires_at';
 export const GOOGLE_ACCOUNT_EMAIL_KEY = 'clientify_google_account_email';
 export const GOOGLE_GRANTED_SCOPES_KEY = 'clientify_google_granted_scopes';
+export const GOOGLE_HAS_REFRESH_KEY = 'clientify_google_has_refresh';
 
 export const GOOGLE_DRIVE_TOKEN_STORAGE_KEY = 'clientify_google_drive_access_token';
 export const GOOGLE_DRIVE_TOKEN_EXPIRY_KEY = 'clientify_google_drive_token_expires_at';
 export const GOOGLE_DRIVE_ACCOUNT_EMAIL_KEY = 'clientify_google_drive_account_email';
 export const GOOGLE_DRIVE_GRANTED_SCOPES_KEY = 'clientify_google_drive_granted_scopes';
+export const GOOGLE_DRIVE_HAS_REFRESH_KEY = 'clientify_google_drive_has_refresh';
 
+export const SERVER_CLIENT_SECRET_CACHE_KEY = 'clientify_google_oauth_has_secret';
 export const GOOGLE_VAULT_SETTINGS_KEY = 'clientify_google_vault_settings_v1';
 
 const SLOT_KEYS = {
@@ -27,12 +30,14 @@ const SLOT_KEYS = {
     expiry: GOOGLE_TOKEN_EXPIRY_KEY,
     email: GOOGLE_ACCOUNT_EMAIL_KEY,
     scopes: GOOGLE_GRANTED_SCOPES_KEY,
+    hasRefresh: GOOGLE_HAS_REFRESH_KEY,
   },
   drive: {
     token: GOOGLE_DRIVE_TOKEN_STORAGE_KEY,
     expiry: GOOGLE_DRIVE_TOKEN_EXPIRY_KEY,
     email: GOOGLE_DRIVE_ACCOUNT_EMAIL_KEY,
     scopes: GOOGLE_DRIVE_GRANTED_SCOPES_KEY,
+    hasRefresh: GOOGLE_DRIVE_HAS_REFRESH_KEY,
   },
 } as const;
 
@@ -74,6 +79,64 @@ export const DEFAULT_GOOGLE_VAULT_SETTINGS: GoogleVaultSettings = {
   autoBackgroundMailWatch: true,
 };
 
+const autoRefreshTimers: Partial<Record<GoogleAuthSlot, number>> = {};
+const inflightSlotRefreshes: Partial<Record<GoogleAuthSlot, Promise<string | null>>> = {};
+let inflightHydrationPromise: Promise<void> | null = null;
+
+function notifyGoogleSessionChanged(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('clientify_google_session_changed'));
+  }
+}
+
+export function hasServerRefreshToken(slot: GoogleAuthSlot = 'primary'): boolean {
+  return localStorage.getItem(SLOT_KEYS[slot].hasRefresh) === '1';
+}
+
+function scheduleSlotAutoRefresh(slot: GoogleAuthSlot, expiresAt: number): void {
+  if (typeof window === 'undefined' || !hasServerRefreshToken(slot)) return;
+  if (autoRefreshTimers[slot]) {
+    window.clearTimeout(autoRefreshTimers[slot]);
+  }
+  const delay = Math.max(15_000, Math.min(expiresAt - Date.now() - 240_000, 55 * 60_000));
+  autoRefreshTimers[slot] = window.setTimeout(() => {
+    refreshSlotFromServer(slot, true).catch(() => {});
+  }, delay);
+}
+
+function persistSlotSession(
+  slot: GoogleAuthSlot,
+  payload: {
+    accessToken: string;
+    expiresAt: number;
+    email?: string | null;
+    scopes?: string[];
+    hasRefreshToken?: boolean;
+  }
+): void {
+  const keys = SLOT_KEYS[slot];
+  sessionStorage.setItem(keys.token, payload.accessToken);
+  localStorage.setItem(keys.token, payload.accessToken);
+  localStorage.setItem(keys.expiry, String(payload.expiresAt));
+  if (Array.isArray(payload.scopes)) {
+    localStorage.setItem(keys.scopes, JSON.stringify(payload.scopes));
+  }
+  if (payload.email) {
+    localStorage.setItem(keys.email, payload.email);
+  }
+  if (payload.hasRefreshToken !== undefined) {
+    if (payload.hasRefreshToken) {
+      localStorage.setItem(keys.hasRefresh, '1');
+    } else {
+      localStorage.removeItem(keys.hasRefresh);
+    }
+  }
+  if (payload.hasRefreshToken || hasServerRefreshToken(slot)) {
+    scheduleSlotAutoRefresh(slot, payload.expiresAt);
+  }
+  notifyGoogleSessionChanged();
+}
+
 function clearExpiredSlotToken(slot: GoogleAuthSlot): void {
   const keys = SLOT_KEYS[slot];
   sessionStorage.removeItem(keys.token);
@@ -85,12 +148,20 @@ function clearExpiredSlotToken(slot: GoogleAuthSlot): void {
 function getSlotAccessToken(slot: GoogleAuthSlot): string | null {
   const keys = SLOT_KEYS[slot];
   const token = sessionStorage.getItem(keys.token) || localStorage.getItem(keys.token);
-  if (!token) return null;
+  if (!token) {
+    if (hasServerRefreshToken(slot) && api.hasToken()) {
+      void refreshSlotFromServer(slot, false);
+    }
+    return null;
+  }
   const expRaw = localStorage.getItem(keys.expiry);
   if (expRaw) {
     const exp = Number(expRaw);
     if (Number.isFinite(exp) && Date.now() > exp - 30_000) {
       clearExpiredSlotToken(slot);
+      if (hasServerRefreshToken(slot) && api.hasToken()) {
+        void refreshSlotFromServer(slot, true);
+      }
       return null;
     }
   }
@@ -119,6 +190,124 @@ function hasSlotScope(slot: GoogleAuthSlot, scopeSubstr: string): boolean {
 function clearSlotSession(slot: GoogleAuthSlot): void {
   clearExpiredSlotToken(slot);
   localStorage.removeItem(SLOT_KEYS[slot].email);
+  localStorage.removeItem(SLOT_KEYS[slot].hasRefresh);
+  if (typeof window !== 'undefined' && autoRefreshTimers[slot]) {
+    window.clearTimeout(autoRefreshTimers[slot]);
+    delete autoRefreshTimers[slot];
+  }
+  if (api.hasToken()) {
+    api.disconnectGoogleOAuth(slot).catch(() => {});
+  }
+  notifyGoogleSessionChanged();
+}
+
+export async function refreshSlotFromServer(
+  slot: GoogleAuthSlot,
+  force = false
+): Promise<string | null> {
+  if (!api.hasToken()) return null;
+  if (inflightSlotRefreshes[slot]) {
+    return inflightSlotRefreshes[slot]!;
+  }
+  const task = (async () => {
+    try {
+      const res = await api.refreshGoogleOAuth(slot, force);
+      if (typeof res?.hasClientSecret === 'boolean') {
+        localStorage.setItem(SERVER_CLIENT_SECRET_CACHE_KEY, res.hasClientSecret ? '1' : '0');
+      }
+      if (res?.ok && res?.accessToken) {
+        persistSlotSession(slot, {
+          accessToken: res.accessToken,
+          expiresAt: Number(res.expiresAt) || Date.now() + 3500_000,
+          email: res.email || undefined,
+          scopes: Array.isArray(res.scopes) ? res.scopes : undefined,
+          hasRefreshToken: Boolean(res.hasRefreshToken),
+        });
+        return String(res.accessToken);
+      }
+      if (res?.needsReauth) {
+        localStorage.removeItem(SLOT_KEYS[slot].hasRefresh);
+        clearExpiredSlotToken(slot);
+        notifyGoogleSessionChanged();
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      delete inflightSlotRefreshes[slot];
+    }
+  })();
+  inflightSlotRefreshes[slot] = task;
+  return task;
+}
+
+export async function ensureFreshGoogleSlot(slot: GoogleAuthSlot = 'primary'): Promise<string | null> {
+  const current = getSlotAccessToken(slot);
+  if (current) return current;
+  return refreshSlotFromServer(slot, true);
+}
+
+export async function hydrateGoogleSessionsFromServer(force = false): Promise<void> {
+  if (!api.hasToken()) return;
+  if (!force && inflightHydrationPromise) {
+    return inflightHydrationPromise;
+  }
+  inflightHydrationPromise = (async () => {
+    try {
+      const res = await api.refreshGoogleOAuth('all', force);
+      if (typeof res?.hasClientSecret === 'boolean') {
+        localStorage.setItem(SERVER_CLIENT_SECRET_CACHE_KEY, res.hasClientSecret ? '1' : '0');
+      }
+      for (const slot of ['primary', 'drive'] as const) {
+        const entry = res?.[slot];
+        if (entry?.ok && entry?.accessToken) {
+          persistSlotSession(slot, {
+            accessToken: entry.accessToken,
+            expiresAt: Number(entry.expiresAt) || Date.now() + 3500_000,
+            email: entry.email || undefined,
+            scopes: Array.isArray(entry.scopes) ? entry.scopes : undefined,
+            hasRefreshToken: Boolean(entry.hasRefreshToken),
+          });
+        } else if (entry?.needsReauth) {
+          localStorage.removeItem(SLOT_KEYS[slot].hasRefresh);
+          clearExpiredSlotToken(slot);
+        }
+      }
+      notifyGoogleSessionChanged();
+    } catch {
+      // Offline or older backend fallback: ignore silently
+    } finally {
+      inflightHydrationPromise = null;
+    }
+  })();
+  return inflightHydrationPromise;
+}
+
+export async function getGoogleOAuthServerStatus() {
+  if (!api.hasToken()) return null;
+  try {
+    const status = await api.getGoogleOAuthStatus();
+    if (typeof status?.hasClientSecret === 'boolean') {
+      localStorage.setItem(SERVER_CLIENT_SECRET_CACHE_KEY, status.hasClientSecret ? '1' : '0');
+    }
+    if (status?.primary?.hasRefreshToken) {
+      localStorage.setItem(SLOT_KEYS.primary.hasRefresh, '1');
+    }
+    if (status?.drive?.hasRefreshToken) {
+      localStorage.setItem(SLOT_KEYS.drive.hasRefresh, '1');
+    }
+    return status;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveGoogleOAuthClientSecret(clientSecret: string) {
+  const res = await api.saveGoogleOAuthClientConfig(clientSecret);
+  if (res?.hasClientSecret) {
+    localStorage.setItem(SERVER_CLIENT_SECRET_CACHE_KEY, '1');
+  }
+  return res;
 }
 
 export function clearExpiredGoogleToken(): void {
@@ -239,19 +428,169 @@ export function loadGsiScript(): Promise<void> {
   });
 }
 
+async function connectGoogleOfflineViaBackend(
+  scopes: string[],
+  loginHint: string | undefined,
+  targetSlot: GoogleAuthSlot
+): Promise<{ accessToken: string; email: string | null; scopes: string[]; hasRefreshToken: boolean }> {
+  const popupWidth = 520;
+  const popupHeight = 680;
+  const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - popupWidth) / 2));
+  const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - popupHeight) / 2));
+  const popup = window.open(
+    'about:blank',
+    'clientify_google_offline_oauth',
+    `width=${popupWidth},height=${popupHeight},left=${left},top=${top},resizable=yes,scrollbars=yes`
+  );
+
+  if (!popup) {
+    throw new Error('Google login popup was blocked by browser. Please allow popups for this site and retry.');
+  }
+
+  try {
+    popup.document.write(
+      '<html><body style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;color:#334155;"><p>Connecting securely to Google OAuth...</p></body></html>'
+    );
+  } catch {
+    // ignore cross-document write failure
+  }
+
+  let authUrl = '';
+  try {
+    const started = await api.startGoogleOAuth({
+      slot: targetSlot,
+      scopes,
+      loginHint,
+      frontendOrigin: window.location.origin,
+    });
+    authUrl = started.authUrl;
+  } catch (err: any) {
+    try {
+      popup.close();
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let pollClosedTimer: number | undefined;
+    let timeoutId: number | undefined;
+
+    const cleanup = () => {
+      window.removeEventListener('message', onMessage);
+      if (pollClosedTimer) window.clearInterval(pollClosedTimer);
+      if (timeoutId) window.clearTimeout(timeoutId);
+    };
+
+    const finishResolve = (val: {
+      accessToken: string;
+      email: string | null;
+      scopes: string[];
+      hasRefreshToken: boolean;
+    }) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(val);
+    };
+
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const onMessage = (event: MessageEvent) => {
+      const data = event?.data;
+      if (!data || data.type !== 'clientify_google_oauth_result') return;
+      if (data.slot && data.slot !== targetSlot) return;
+      if (!data.ok) {
+        finishReject(new Error(data.error || 'Google authentication failed or was cancelled.'));
+        return;
+      }
+      const accessToken = String(data.accessToken || '');
+      if (!accessToken) {
+        finishReject(new Error('No access token returned from server OAuth callback.'));
+        return;
+      }
+      const expiresAt = Number(data.expiresAt) || Date.now() + 3500_000;
+      const grantedScopes = Array.isArray(data.scopes) && data.scopes.length > 0 ? data.scopes : scopes;
+      const email = data.email ? String(data.email) : getSlotAccountEmail(targetSlot);
+      const hasRefreshToken = Boolean(data.hasRefreshToken);
+
+      persistSlotSession(targetSlot, {
+        accessToken,
+        expiresAt,
+        email,
+        scopes: grantedScopes,
+        hasRefreshToken,
+      });
+
+      finishResolve({ accessToken, email, scopes: grantedScopes, hasRefreshToken });
+    };
+
+    window.addEventListener('message', onMessage);
+
+    timeoutId = window.setTimeout(() => {
+      finishReject(new Error('Google Sign-In popup timed out before completion.'));
+    }, 180_000);
+
+    pollClosedTimer = window.setInterval(() => {
+      try {
+        if (popup.closed) {
+          // Wait briefly in case postMessage arrived just before popup closed
+          window.setTimeout(() => {
+            if (!settled) {
+              finishReject(new Error('Google Sign-In window was closed before completing authorization.'));
+            }
+          }, 450);
+        }
+      } catch {
+        // COOP or cross-origin edge
+      }
+    }, 500);
+
+    popup.location.href = authUrl;
+  });
+}
+
 export async function connectGoogleWithScopes(
   scopes: string[] = ALL_GOOGLE_SCOPES,
   promptMode: 'consent' | 'select_account' | '' = 'consent',
   loginHint?: string,
   targetSlot: GoogleAuthSlot = 'primary'
 ): Promise<{ accessToken: string; email: string | null; scopes: string[] }> {
+  const cachedHasSecret = localStorage.getItem(SERVER_CLIENT_SECRET_CACHE_KEY);
+  if (api.hasToken() && cachedHasSecret !== '0') {
+    try {
+      const offlineRes = await connectGoogleOfflineViaBackend(scopes, loginHint, targetSlot);
+      return {
+        accessToken: offlineRes.accessToken,
+        email: offlineRes.email,
+        scopes: offlineRes.scopes,
+      };
+    } catch (offlineErr: any) {
+      const msg = String(offlineErr?.message || '');
+      const isMissingSecret = /Client Secret is not configured/i.test(msg);
+      if (isMissingSecret) {
+        localStorage.setItem(SERVER_CLIENT_SECRET_CACHE_KEY, '0');
+        // Fall through cleanly to browser GIS popup when server secret is unavailable
+      } else if (/Connection Failed|404|Endpoint not found/i.test(msg)) {
+        // Older backend deployment fallback
+      } else {
+        throw offlineErr;
+      }
+    }
+  }
+
   await loadGsiScript();
 
   if (!(window as any).google?.accounts?.oauth2) {
     throw new Error('Google Identity Services script failed to initialize.');
   }
-
-  const slotKeys = SLOT_KEYS[targetSlot];
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -316,11 +655,6 @@ export async function connectGoogleWithScopes(
           ? response.scope.split(/\s+/).filter(Boolean)
           : scopes;
 
-        sessionStorage.setItem(slotKeys.token, accessToken);
-        localStorage.setItem(slotKeys.token, accessToken);
-        localStorage.setItem(slotKeys.expiry, String(Date.now() + expiresInSec * 1000));
-        localStorage.setItem(slotKeys.scopes, JSON.stringify(grantedScopes));
-
         let email: string | null = getSlotAccountEmail(targetSlot);
         try {
           const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
@@ -330,12 +664,18 @@ export async function connectGoogleWithScopes(
             const userData = await userRes.json();
             if (userData?.email) {
               email = userData.email;
-              localStorage.setItem(slotKeys.email, userData.email);
             }
           }
         } catch {
           // Non-fatal if userinfo fails
         }
+
+        persistSlotSession(targetSlot, {
+          accessToken,
+          expiresAt: Date.now() + expiresInSec * 1000,
+          email,
+          scopes: grantedScopes,
+        });
 
         finishResolve({ accessToken, email, scopes: grantedScopes });
       },
@@ -461,6 +801,7 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
 }
 
 async function ensureAuthorizedToken(requiredScope: string): Promise<string> {
+  await ensureFreshGoogleSlot('primary');
   const token = getGoogleAccessToken();
   if (token && hasGoogleScope(requiredScope)) {
     return token;
@@ -473,12 +814,14 @@ async function ensureAuthorizedToken(requiredScope: string): Promise<string> {
 async function ensureAuthorizedDriveToken(
   requiredScope = 'drive.file'
 ): Promise<{ accessToken: string; slot: GoogleAuthSlot }> {
+  const initialSource = getDriveAuthSource();
+  await ensureFreshGoogleSlot(initialSource.slot);
   const { token, slot } = getDriveAuthSource();
   if (token && hasGoogleDriveScope(requiredScope)) {
     return { accessToken: token, slot };
   }
   const settings = getGoogleVaultSettingsLocal();
-  if (settings.driveEmail || getSlotAccessToken('primary')) {
+  if (settings.driveEmail || getSlotAccountEmail('primary')) {
     const auth = await connectGoogleDriveAccount(settings.driveEmail || undefined);
     return { accessToken: auth.accessToken, slot: 'drive' };
   }
@@ -487,6 +830,8 @@ async function ensureAuthorizedDriveToken(
 }
 
 async function ensureAuthorizedGmailSendToken(): Promise<{ accessToken: string; slot: GoogleAuthSlot }> {
+  const initialSource = getGmailSendAuthSource();
+  await ensureFreshGoogleSlot(initialSource.slot);
   const { token, slot } = getGmailSendAuthSource();
   if (token) {
     return { accessToken: token, slot };
@@ -716,6 +1061,8 @@ export async function deleteFileFromDrive(
 ): Promise<{ deleted: boolean; warning?: string }> {
   if (!fileId) return { deleted: false };
   try {
+    const initialSource = getDriveAuthSource();
+    await ensureFreshGoogleSlot(initialSource.slot);
     let { token: accessToken } = getDriveAuthSource();
     if (!accessToken || !hasGoogleDriveScope('drive.file')) {
       if (options?.interactive) {
@@ -776,6 +1123,7 @@ async function archivePdfToGoogleVault(params: {
   disconnectedWarning: string;
   previousDriveFileIdToDelete?: string;
 }): Promise<VaultArchiveResult> {
+  await hydrateGoogleSessionsFromServer();
   const settings = await loadGoogleVaultSettings();
   const warnings: string[] = [];
   const driveToken = getGoogleDriveAccessToken();
@@ -1078,6 +1426,7 @@ async function queryGmailMessages(
   q: string,
   options?: { maxResults?: number; interactive?: boolean }
 ): Promise<RawGmailMessage[]> {
+  await ensureFreshGoogleSlot('primary');
   let accessToken = getGoogleAccessToken();
   if (!accessToken || !hasGoogleScope('gmail.readonly')) {
     if (options?.interactive === false) {
