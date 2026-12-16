@@ -11,9 +11,12 @@ function renderStatus(stateObj) {
 }
 
 function pollState() {
-  chrome.runtime.sendMessage({ action: 'GET_POPUP_STATE' }, (res) => {
-    if (res?.extSyncState) renderStatus(res.extSyncState);
-  });
+  try {
+    chrome.runtime.sendMessage({ action: 'GET_POPUP_STATE' }, (res) => {
+      if (chrome.runtime?.lastError) return;
+      if (res?.extSyncState) renderStatus(res.extSyncState);
+    });
+  } catch {}
 }
 
 pollState();
@@ -24,6 +27,11 @@ syncBtn.addEventListener('click', () => {
   syncBtn.disabled = true;
   renderStatus({ state: 'running', message: 'Starting sync from logged-in GST Portal tab...' });
   chrome.runtime.sendMessage({ action: 'START_GST_TAB_SYNC' }, (resp) => {
+    if (chrome.runtime?.lastError) {
+      syncBtn.disabled = false;
+      renderStatus({ state: 'error', message: chrome.runtime.lastError.message || 'Extension busy or inactive.' });
+      return;
+    }
     if (resp && resp.ok === false) {
       syncBtn.disabled = false;
       renderStatus({ state: 'error', message: resp.error });
@@ -34,6 +42,8 @@ syncBtn.addEventListener('click', () => {
 });
 
 openLoginBtn.addEventListener('click', () => {
-  chrome.runtime.sendMessage({ action: 'OPEN_GST_LOGIN' });
-  window.close();
+  chrome.runtime.sendMessage({ action: 'OPEN_GST_LOGIN' }, () => {
+    void chrome.runtime?.lastError;
+    window.close();
+  });
 });

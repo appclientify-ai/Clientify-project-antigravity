@@ -195,3 +195,8 @@ export function resolveTargetChallanPeriodForClient(params: {
   quarterlyExisting?: Record<string, Record<string, any>>;
   compExisting?: Record<string, Record<string, any>>;
 }): ChallanPeriodResolution | null;
+export function normalizeEmailSubjectForDedupe(subject?: string): string;
+export function buildGstMailSemanticKey(mail?: Record<string, any>, parsedInput?: ParsedGstEmail | null): string;
+export function buildReturnLogSemanticKey(log?: Record<string, any>): string;
+export function dedupeReturnChallanLogList<T extends Record<string, any>>(logs?: T[]): T[];
+

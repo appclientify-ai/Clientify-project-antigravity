@@ -116,6 +116,7 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
   >([]);
   const [autoFillOnOpen, setAutoFillOnOpen] = useState(true);
   const [autoBillOnSync, setAutoBillOnSync] = useState(true);
+  const [autoSaveBatchResults, setAutoSaveBatchResults] = useState(false);
   const [clearCookies, setClearCookies] = useState(false);
   const [forceFullResync, setForceFullResync] = useState(false);
   const [customFromDate, setCustomFromDate] = useState<string>('');
@@ -130,6 +131,7 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
   });
   const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'review' | 'saving' | 'completed' | 'error'>('idle');
   const savingLockRef = useRef(false);
+  const commitReviewedItemsRef = useRef<((itemsToSave: ReviewSyncItem[], ctx: NonNullable<typeof pendingContext>) => Promise<void>) | null>(null);
   const [stageMessage, setStageMessage] = useState('');
   const [errorText, setErrorText] = useState('');
 
@@ -259,6 +261,14 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
       autoLogoutAfterSync,
       scopeCategory: targetRecord?.category === 'Appeal' ? 'Appeal' : scopeCategory,
       lastNoticeSyncDate: cutoffToUse,
+      lastAppealSyncDate:
+        explicitCutoff !== undefined
+          ? explicitCutoff
+          : forceFullResync || targetRecord
+            ? ''
+            : customFromDate && scopeCategory === 'Appeal'
+              ? customFromDate
+              : client?.gstProfile?.lastAppealSyncDate || cutoffToUse,
       targetNotice: targetRecord
         ? {
             id: targetRecord.id,
@@ -269,6 +279,9 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
             oioRefNo: targetRecord.oioRefNo || '',
             demandId: targetRecord.demandId || '',
             issuedDate: targetRecord.issuedDate || '',
+            filedDate: targetRecord.filedDate || '',
+            hearingDate: targetRecord.hearingDate || '',
+            orderDate: targetRecord.orderDate || '',
             dueDate: targetRecord.dueDate || '',
             section: targetRecord.section || '',
             taxPeriod: targetRecord.taxPeriod || '',
@@ -287,11 +300,20 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
         filedDate: r.filedDate || '',
         orderDate: r.orderDate || '',
         status: r.status,
+        portalStatus: (r as any).portalStatus || '',
         section: r.section || '',
         taxPeriod: r.taxPeriod || '',
         hasNoticeDoc: Boolean(r.activeDocData || r.activeDocDriveId),
         hasReplyDoc: Boolean(r.replyDocData),
         hasOrderDoc: Boolean(r.orderDocData || (r.activeDocType === 'Order' && r.activeDocData)),
+        category: r.category,
+        hearingDate: r.hearingDate || '',
+        knownHearingRefs: Array.isArray(r.portalDocuments)
+          ? r.portalDocuments
+              .filter(d => d && /hearing|reminder/i.test(`${d.tab || ''} ${d.title || ''}`))
+              .map(d => String(d.refNo || d.date || d.fileName || '').trim().toUpperCase())
+              .filter(Boolean)
+          : [],
       })),
     };
   };
@@ -389,6 +411,27 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
         ? item.orderOutcome
         : (item.record.status || baseExisting?.status || 'Pending');
 
+      // Restore stripped base64 PDFs from baseExisting / linked parent record after lightweight server normalization
+      const basePortalDocMap = new Map<string, string>();
+      (Array.isArray(baseExisting?.portalDocuments) ? baseExisting.portalDocuments : []).forEach((d: any) => {
+        if (!d?.dataUrl) return;
+        const k1 = `${d.tab || 'Notice'}|${d.fileName || d.refNo || ''}`;
+        const k2 = `${d.tab || 'Notice'}|${d.refNo || ''}|${d.date || ''}`;
+        if (!basePortalDocMap.has(k1)) basePortalDocMap.set(k1, d.dataUrl);
+        if (!basePortalDocMap.has(k2)) basePortalDocMap.set(k2, d.dataUrl);
+      });
+
+      const rawCombinedPortalDocs = Array.isArray(item.record?.portalDocuments)
+        ? item.record.portalDocuments.map((d: any) => {
+            if (!d) return d;
+            const k1 = `${d.tab || 'Notice'}|${d.fileName || d.refNo || ''}`;
+            const k2 = `${d.tab || 'Notice'}|${d.refNo || ''}|${d.date || ''}`;
+            const restoredDataUrl = d.dataUrl || basePortalDocMap.get(k1) || basePortalDocMap.get(k2) || undefined;
+            const { _hasDataUrl: _drop, ...cleanDoc } = d;
+            return restoredDataUrl ? { ...cleanDoc, dataUrl: restoredDataUrl } : cleanDoc;
+          })
+        : baseExisting?.portalDocuments;
+
       const mergedRecord: Partial<LitigationRecord> = {
         ...(baseExisting || {}),
         ...item.record,
@@ -401,6 +444,7 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
               issuedDate: baseExisting.issuedDate || item.record.issuedDate,
             }
           : {}),
+        ...(rawCombinedPortalDocs ? { portalDocuments: rawCombinedPortalDocs } : {}),
         status: finalStatus,
         dueDate: item.dueDateValue || item.record.dueDate || baseExisting?.dueDate || '',
         taxPeriod: (item.taxPeriodValue || item.record.taxPeriod || baseExisting?.taxPeriod || '').trim() || undefined,
@@ -409,6 +453,67 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
         hearingDate: (item.hearingDateValue || item.record.hearingDate || baseExisting?.hearingDate || '') || undefined,
         orderDate: (item.orderDateValue || item.record.orderDate || baseExisting?.orderDate || '') || undefined,
       };
+      delete (mergedRecord as any)._hasActiveDoc;
+      delete (mergedRecord as any)._hasNoticeDoc;
+      delete (mergedRecord as any)._hasReplyDoc;
+      delete (mergedRecord as any)._hasOrderDoc;
+      delete (mergedRecord as any)._hasIntimationDoc;
+
+      // Re-attach parent Notice/OIO PDF if parent was stripped during normalize payload compaction
+      if (mergedRecord.category === 'Appeal' && (item.linkedNoticeSummary?.id || mergedRecord.previousNoticeRef)) {
+        const parentExisting = consolidatedRecords.find(
+          r =>
+            (item.linkedNoticeSummary?.id && r.id === item.linkedNoticeSummary.id) ||
+            (mergedRecord.previousNoticeRef &&
+              String(r.referenceNo || '').trim().toUpperCase() ===
+                String(mergedRecord.previousNoticeRef).trim().toUpperCase() &&
+              (r.category || 'Notice') === 'Notice')
+        );
+        if (parentExisting) {
+          if (!mergedRecord.noticeDocData && parentExisting.noticeDocData) {
+            mergedRecord.noticeDocData = parentExisting.noticeDocData;
+            mergedRecord.noticeDocName = mergedRecord.noticeDocName || parentExisting.noticeDocName;
+          }
+          const extras: any[] = [...(Array.isArray(parentExisting.portalDocuments) ? parentExisting.portalDocuments : [])];
+          if (parentExisting.noticeDocData) {
+            extras.push({
+              tab: 'Notice',
+              title: `Original Notice (${parentExisting.referenceNo || 'SCN'})`,
+              refNo: parentExisting.referenceNo,
+              date: parentExisting.issuedDate,
+              fileName: parentExisting.noticeDocName || `${parentExisting.referenceNo}_Notice.pdf`,
+              dataUrl: parentExisting.noticeDocData,
+            });
+          }
+          if (parentExisting.orderDocData) {
+            extras.push({
+              tab: 'Order',
+              title: `Impugned OIO (${parentExisting.oioRefNo || parentExisting.referenceNo || 'Order'})`,
+              refNo: parentExisting.oioRefNo || parentExisting.referenceNo,
+              date: parentExisting.orderDate,
+              fileName: parentExisting.orderDocName || `${parentExisting.oioRefNo || parentExisting.referenceNo}_OIO.pdf`,
+              dataUrl: parentExisting.orderDocData,
+            });
+          }
+          if (extras.length > 0) {
+            const curDocs = [...(Array.isArray(mergedRecord.portalDocuments) ? mergedRecord.portalDocuments : [])];
+            const seenKeys = new Set(curDocs.map((d: any) => `${d.tab || ''}|${d.refNo || ''}|${d.fileName || ''}`));
+            extras.forEach((ex: any) => {
+              const ek = `${ex.tab || ''}|${ex.refNo || ''}|${ex.fileName || ''}`;
+              if (!seenKeys.has(ek)) {
+                seenKeys.add(ek);
+                curDocs.push(ex);
+              } else {
+                const idx = curDocs.findIndex((d: any) => `${d.tab || ''}|${d.refNo || ''}|${d.fileName || ''}` === ek);
+                if (idx >= 0 && !curDocs[idx].dataUrl && ex.dataUrl) {
+                  curDocs[idx] = { ...curDocs[idx], dataUrl: ex.dataUrl };
+                }
+              }
+            });
+            mergedRecord.portalDocuments = curDocs;
+          }
+        }
+      }
 
       if (item.hasOrderStage && item.orderOutcome === 'Demand' && item.createAppealOnDemand && mergedRecord.category !== 'Appeal') {
         mergedRecord.oioRefNo = mergedRecord.oioRefNo || item.record.oioRefNo || item.record.referenceNo;
@@ -587,7 +692,8 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
     const totalSkipped = ctx.portalSkipped + ctx.backendSkipped;
     const summaryText = `${createdCount} new • ${updatedCount} linked/updated • ${totalSkipped} skipped`;
 
-    if (targetClient && targetClient.gstProfile) {
+    // Never shift client-wide lastNoticeSyncDate / lastAppealSyncDate when syncing one particular Notice or Appeal!
+    if (targetClient && targetClient.gstProfile && !targetRecord) {
       const hasNoticeSaved = savedBatchRecords.some(r => (r.category || 'Notice') === 'Notice') || scopeCategory === 'Notice';
       const hasAppealSaved = savedBatchRecords.some(r => r.category === 'Appeal') || scopeCategory === 'Appeal';
       const nextPatch: Record<string, string> = {};
@@ -601,10 +707,12 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
         nextPatch.lastAppealSyncAt = new Date().toISOString();
       }
 
+      const freshClients = await api.getClients(true).catch(() => [targetClient]);
+      const latestTarget = freshClients.find(c => c.id === targetClient.id) || targetClient;
       await api.saveClient({
-        ...targetClient,
+        ...latestTarget,
         gstProfile: {
-          ...targetClient.gstProfile,
+          ...latestTarget.gstProfile,
           ...nextPatch,
         },
       });
@@ -675,6 +783,9 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
     }
   };
 
+  // Keep ref pointing at latest commitReviewedItems closure for optional auto-save without stale state
+  commitReviewedItemsRef.current = commitReviewedItems;
+
   // Bridge listener for GST Notice Sync messages from Chrome/Edge Extension
   useEffect(() => {
     if (!isOpen) return;
@@ -704,6 +815,9 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
 
       if (msg.type === 'CLIENTIFY_EXTENSION_NOTICE_ERROR') {
         setSyncState('error');
+        if (msg.errorCode === 'INVALID_CREDENTIALS') {
+          setBatchRunning(false);
+        }
         const m = msg.error || 'GST Notice & Order sync failed.';
         setErrorText(m);
         toast.error(m);
@@ -728,8 +842,39 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
             ? consolidatedRecords.filter(r => r.clientId === targetClient.id)
             : consolidatedRecords;
 
+          // Strip heavy base64 PDF blobs from existingRecords before hitting /normalize-notices-sync
+          // while keeping boolean flags & portalDocuments metadata so server reconciliation stays exact and fast.
+          const compactExistingRecords = targetRecords.map((r: any) => {
+            const {
+              activeDocData,
+              noticeDocData,
+              replyDocData,
+              orderDocData,
+              intimationDocData,
+              portalDocuments,
+              ...rest
+            } = r || {};
+            return {
+              ...rest,
+              _hasActiveDoc: Boolean(activeDocData),
+              _hasNoticeDoc: Boolean(noticeDocData),
+              _hasReplyDoc: Boolean(replyDocData),
+              _hasOrderDoc: Boolean(orderDocData),
+              _hasIntimationDoc: Boolean(intimationDocData),
+              ...(Array.isArray(portalDocuments)
+                ? {
+                    portalDocuments: portalDocuments.map((d: any) => {
+                      if (!d) return d;
+                      const { dataUrl, ...meta } = d;
+                      return { ...meta, _hasDataUrl: Boolean(dataUrl) };
+                    }),
+                  }
+                : {}),
+            };
+          });
+
           const normRes = await api.normalizeGstNoticesSyncPayload(msg.extracted, {
-            existingRecords: targetRecords,
+            existingRecords: compactExistingRecords as any,
             client: targetClient,
             fallbackInput: msg.fallbackInput || buildPayloadForClient(targetClient),
           });
@@ -829,6 +974,17 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
             });
           });
 
+          const canAutoSaveAll = Boolean(
+            autoSaveBatchResults &&
+              preparedReview.length > 0 &&
+              preparedReview.every(item => item.matchConfidence !== 'ambiguous') &&
+              commitReviewedItemsRef.current
+          );
+          if (canAutoSaveAll && commitReviewedItemsRef.current) {
+            await commitReviewedItemsRef.current(preparedReview, ctx);
+            return;
+          }
+
           setPendingContext(ctx);
           setReviewItems(preparedReview);
           setSyncState('review');
@@ -853,7 +1009,7 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
       window.removeEventListener('focus', pingExt);
       window.clearTimeout(t);
     };
-  }, [isOpen, selectedClient, gstClients, effectiveCutoffDate, forceFullResync, autoLogoutAfterSync, autoFillOnOpen, autoBillOnSync, clearCookies, targetRecord, scopeCategory, consolidatedRecords, batchRunning, batchQueueIds, batchIndex]);
+  }, [isOpen, selectedClient, gstClients, effectiveCutoffDate, forceFullResync, autoLogoutAfterSync, autoFillOnOpen, autoBillOnSync, autoSaveBatchResults, clearCookies, targetRecord, scopeCategory, consolidatedRecords, batchRunning, batchQueueIds, batchIndex]);
 
   if (!isOpen || typeof document === 'undefined') return null;
 
@@ -989,6 +1145,15 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
               <a
                 href={api.getGstExtensionBundleUrl()}
                 download="clientify-gst-extension.zip"
+                onClick={async (e) => {
+                  e.preventDefault();
+                  try {
+                    await api.downloadGstExtensionZip();
+                    toast.success('Extension ZIP downloaded! Extract All -> Load unpacked (select folder with manifest.json).');
+                  } catch (err: any) {
+                    toast.error(err?.message || 'Extension ZIP download failed.');
+                  }
+                }}
                 className="px-3 py-1 rounded-lg bg-violet-600 text-white font-black text-[11px]"
               >
                 Download Extension (.zip)
@@ -1186,7 +1351,7 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
               {!targetRecord && (
                 <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-2">
                   <label className="text-[10px] font-black uppercase text-slate-500 block">
-                    Fetch Feed After Date (Skip On/Before)
+                    Fetch Feed After Date (Auto-checks Appeal Personal Hearings & Reminders)
                   </label>
                   <input
                     type="date"
@@ -1243,6 +1408,16 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
                   />
                   <span>Auto-Create Fee Invoice on Filed / Relief / Appeal (Per Settings)</span>
                 </label>
+                {!targetRecord && (
+                  <label className="flex items-center gap-2 cursor-pointer text-emerald-700 dark:text-emerald-300">
+                    <input
+                      type="checkbox"
+                      checked={autoSaveBatchResults}
+                      onChange={e => setAutoSaveBatchResults(e.target.checked)}
+                    />
+                    <span>Auto-Save Confident Drop / Demand Results (Skip Manual Review in Batch)</span>
+                  </label>
+                )}
               </div>
             </div>
           )}

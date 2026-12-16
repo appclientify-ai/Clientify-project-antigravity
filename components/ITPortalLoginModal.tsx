@@ -28,12 +28,53 @@ export const ITPortalLoginModal: React.FC<ITPortalLoginModalProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const [copiedPass, setCopiedPass] = useState(false);
+  const [extensionInstalled, setExtensionInstalled] = useState(false);
 
   const queryClient = useQueryClient();
 
   useEffect(() => {
     setLocalClient(client);
   }, [client]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const checkDataset = () => {
+      if (document.documentElement?.dataset?.clientifyExtVersion) {
+        setExtensionInstalled(true);
+      }
+    };
+    const handleExtMsg = (event: MessageEvent) => {
+      if (event.source !== window || !event.data || typeof event.data !== 'object') return;
+      if (event.data.type === 'CLIENTIFY_EXTENSION_READY') {
+        setExtensionInstalled(true);
+      }
+    };
+    const handlePasswordSync = (event: Event) => {
+      const detail = (event as CustomEvent)?.detail;
+      if (!detail || detail.portal !== 'it' || !detail.newPassword) return;
+      if (
+        localClient &&
+        (detail.clientId === localClient.id ||
+          (detail.pan && detail.pan === (localClient.itProfile?.pan || localClient.pan || '').toUpperCase()))
+      ) {
+        if (detail.client) setLocalClient(detail.client);
+        if (portalType === 'it') setPasswordInput(detail.newPassword);
+      }
+    };
+    window.addEventListener('message', handleExtMsg);
+    window.addEventListener('clientify_portal_password_updated', handlePasswordSync);
+    checkDataset();
+    window.postMessage({ type: 'CLIENTIFY_EXTENSION_PING' }, '*');
+    const t = window.setTimeout(() => {
+      checkDataset();
+      window.postMessage({ type: 'CLIENTIFY_EXTENSION_PING' }, '*');
+    }, 350);
+    return () => {
+      window.removeEventListener('message', handleExtMsg);
+      window.removeEventListener('clientify_portal_password_updated', handlePasswordSync);
+      window.clearTimeout(t);
+    };
+  }, [isOpen, localClient, portalType]);
 
   useEffect(() => {
     if (isOpen) {
@@ -188,6 +229,50 @@ export const ITPortalLoginModal: React.FC<ITPortalLoginModalProps> = ({
 
     // 3. Open portal in new tab
     window.open(details.launchUrl, '_blank');
+    onClose();
+  };
+
+  const handleAutoLoginIt = async () => {
+    const cleanPan = (localClient?.itProfile?.pan || localClient?.pan || userIdInput || '').trim().toUpperCase();
+    const cleanUser = userIdInput.trim() || cleanPan;
+    const cleanPass = passwordInput.trim();
+    if (!cleanUser) {
+      toast.error('Please enter Income Tax User ID (PAN) first.');
+      return;
+    }
+
+    if (hasUnsavedChanges) {
+      await handleSaveCredentials(true);
+    }
+
+    const isExtReady = extensionInstalled || Boolean(document.documentElement?.dataset?.clientifyExtVersion);
+    if (!isExtReady) {
+      toast.error('Clientify Extension not detected — reload extension or use Manual Login.');
+      return;
+    }
+
+    if (navigator.clipboard) {
+      try {
+        await navigator.clipboard.writeText(cleanUser);
+        setCopiedId(true);
+      } catch {}
+    }
+
+    window.postMessage(
+      {
+        type: 'CLIENTIFY_EXTENSION_OPEN_IT_LOGIN',
+        payload: {
+          clientId: localClient?.id || '',
+          pan: cleanPan,
+          username: cleanUser,
+          password: cleanPass,
+          clearCookies: false,
+          loginOnly: true,
+        },
+      },
+      '*'
+    );
+    toast.success('Auto Login: Opening Income Tax e-Portal & filling PAN/Password!');
     onClose();
   };
 
@@ -388,15 +473,36 @@ export const ITPortalLoginModal: React.FC<ITPortalLoginModalProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={handleLaunchPortal}
-            disabled={isSaving}
-            className="flex-1 py-2.5 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 text-white font-bold text-xs shadow-md shadow-indigo-600/20 hover:shadow-indigo-600/30 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-          >
-            <span>🚀</span>
-            <span>{details.launchButtonLabel} & Copy PAN</span>
-          </button>
+          {portalType === 'it' ? (
+            <>
+              <button
+                type="button"
+                onClick={handleLaunchPortal}
+                disabled={isSaving}
+                className="flex-1 py-2.5 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <span>🖐️ Manual</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleAutoLoginIt}
+                disabled={isSaving}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 text-white font-bold text-xs shadow-md shadow-indigo-600/20 hover:shadow-indigo-600/30 transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <span>⚡ Auto Login</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={handleLaunchPortal}
+              disabled={isSaving}
+              className="flex-1 py-2.5 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 text-white font-bold text-xs shadow-md shadow-indigo-600/20 hover:shadow-indigo-600/30 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              <span>🚀</span>
+              <span>{details.launchButtonLabel} & Copy PAN</span>
+            </button>
+          )}
         </div>
 
       </div>

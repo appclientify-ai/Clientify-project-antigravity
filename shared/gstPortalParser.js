@@ -1313,8 +1313,11 @@ export function parseLitigationDocumentText(rawInput, categoryHint = 'Notice') {
     [/^(?:(?:Last|Next|Personal)?\s*Hearing\s*Date|Date\s+of\s+(?:Personal\s+)?Hearing|Hearing\s*(?:Scheduled|Fixed)\s*(?:On|For|Date)|Adjourned\s*(?:To|Date))\s*[:|\-]?\s*(.*)$/i]
   );
   if (lineHearingDate) hearingIsoCandidates.push(lineHearingDate);
-  const hearingInlineRe = /(?:(?:Last|Next|Personal)?\s*Hearing\s*Date|Date\s+of\s+(?:Personal\s+)?Hearing|Hearing\s*(?:Scheduled|Fixed)\s*(?:On|For|Date)|Adjourned\s*(?:To|Date))\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s-]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+\d{4})/gi;
-  for (const m of joined.matchAll(hearingInlineRe)) {
+  const hearingInlineRe =
+    /(?:(?:Last|Next|Personal)?\s*Hearing\s*Date|Date\s+of\s+(?:Personal\s+)?Hearing|Hearing\s*(?:is\s+|has\s+been\s+)?(?:Scheduled|Fixed|Posted)\s*(?:On|For|To|Date)|Adjourned\s*(?:To|Date))\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s-]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+\d{4})/gi;
+  const hearingClauseRe =
+    /(?:personal\s+)?hearing\b[^\r\n]{0,85}?\b(?:is\s+|has\s+been\s+)?(?:scheduled|fixed|adjourned|posted)\s+(?:on|for|to)\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s-]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+\d{4})/gi;
+  for (const m of [...joined.matchAll(hearingInlineRe), ...joined.matchAll(hearingClauseRe)]) {
     const iso = normalizeGstDateToISO(m[1]);
     if (iso) hearingIsoCandidates.push(iso);
   }
@@ -1384,7 +1387,7 @@ export function parseLitigationDocumentText(rawInput, categoryHint = 'Notice') {
   );
 
   let suggestedStatus = 'Pending';
-  if (/ASMT-12|DRC-05/i.test(formType) || /\b(proceedings?\s+dropped|demand\s+dropped|appeal\s+allowed|no\s+further\s+action)\b/i.test(joined)) {
+  if (/ASMT-12|DRC-05/i.test(formType) || /\b(order\s+of\s+acceptance|accepted\s+reply|reply\s+accepted|acceptance\s+of\s+reply|proceedings?\s+dropped|demand\s+dropped|order\s+dropped|drop\s+order|appeal\s+allowed|relief\s+granted|no\s+further\s+action)\b/i.test(joined)) {
     suggestedStatus = 'Drop';
   } else if (/DRC-07|APL-04/i.test(formType) || (isOrderDocument && totalDemandAmount)) {
     suggestedStatus = 'Demand';
@@ -1795,7 +1798,7 @@ export function parseGstEmailMessage(input) {
   );
   const isNoticeMail = Boolean(
     /\b(?:FORM\s*(?:GST\s*)?(?:DRC-01A|DRC-01|ASMT-10|REG-17|REG-31|ADT-01|MOV-07|GSTR-?3A))\b/i.test(flat) ||
-    /\b(?:Show\s+Cause\s+Notice|\bSCN\b|Intimation\s+of\s+tax|Notice\s+(?:u\/s|under\s+section|has\s+been\s+issued|issued|to\s+return\s+defaulter)|Additional\s+Notice|Personal\s+Hearing\s+Notice)\b/i.test(flat)
+    /\b(?:Show\s+Cause\s+Notice|\bSCN\b|Intimation\s+of\s+(?:tax|personal\s+hearing)|Intimation\s+for\s+(?:personal\s+)?hearing|Notice\s+(?:u\/s|under\s+section|has\s+been\s+issued|issued|to\s+return\s+defaulter|for\s+personal\s+hearing|of\s+personal\s+hearing)|Additional\s+Notice|Personal\s+Hearing(?:\s+Notice|\s+Intimation|\s+Scheduled)?|Hearing\s+(?:Notice|Reminder|Fixed|Scheduled)|Reminder\s+(?:for|of|Notice)\s+(?:Personal\s+Hearing|Reply|SCN|Show\s+Cause|Appeal|DRC|ASMT|APL)|Adjournment\s+(?:of\s+)?Hearing)\b/i.test(flat)
   );
   const isChallanMail = Boolean(
     /\b(?:PMT-06|DRC-03|CPIN)\b/i.test(flat) ||
@@ -2234,5 +2237,156 @@ export function resolveTargetChallanPeriodForClient({
     appliedToModule: 'Challan Paid Log',
   };
 }
+
+/**
+ * Normalizes a GST email subject by stripping Re:/Fwd:/Fw: chains & collapsing whitespace
+ * so forwarded/duplicate alerts share the exact canonical subject string.
+ */
+export function normalizeEmailSubjectForDedupe(subject = '') {
+  let s = String(subject || '').trim();
+  for (let i = 0; i < 6; i++) {
+    const next = s.replace(/^(?:\[?(?:re|fwd?|fw|ext(?:ernal)?)\]?\s*[:\-]\s*|\[(?:ext(?:ernal)?|fwd?)\]\s*)/i, '').trim();
+    if (next === s) break;
+    s = next;
+  }
+  return s.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/**
+ * Builds a deterministic deduplication key for any GST email (Notice, Reply, Order, Return, Challan)
+ * so duplicate copies / forwarded emails for the same GSTIN collapse to one canonical entry.
+ */
+export function buildGstMailSemanticKey(mail = {}, parsedInput = null) {
+  const parsed = parsedInput || parseGstEmailMessage(mail || {});
+  const gstin = String(parsed?.gstin || '').trim().toUpperCase();
+  const emailType = String(parsed?.emailType || 'OTHER').trim().toUpperCase();
+  const normSubj = normalizeEmailSubjectForDedupe(mail?.subject || '');
+  const lit = parsed?.litigationData || {};
+  const docSpecificId = String(lit.referenceNo || lit.oioRefNo || lit.din || '')
+    .trim()
+    .toUpperCase();
+  const arnOrCpin = String(lit.arn || parsed?.arn || parsed?.cpin || '')
+    .trim()
+    .toUpperCase();
+  const dateTok = String(parsed?.eventDate || '').slice(0, 10);
+  // Document-specific Ref/DIN identifies a single notice/order uniquely; ARN alone can have multiple hearing reminders on different dates.
+  const idTok = docSpecificId || (arnOrCpin ? `${arnOrCpin}|${dateTok}` : '');
+  const periodSig = [parsed?.fy, parsed?.quarterLabel || parsed?.monthName]
+    .filter(Boolean)
+    .join('_')
+    .toUpperCase();
+
+  if (emailType === 'RETURN_FILED' && gstin) {
+    const rt = String(parsed?.returnType || '').trim().toUpperCase();
+    const arnTok = String(parsed?.arn || '').trim().toUpperCase();
+    return `${gstin}|RETURN_FILED|${rt}|${arnTok || periodSig || dateTok}`;
+  }
+  if (emailType === 'CHALLAN_PAID' && gstin) {
+    const cpin = String(parsed?.cpin || parsed?.arn || '').trim().toUpperCase();
+    return `${gstin}|CHALLAN_PAID|${cpin || `${parsed?.challanAmount ?? ''}|${dateTok}`}`;
+  }
+  if (gstin) {
+    return `${gstin}|${emailType}|${idTok || dateTok}|${normSubj.slice(0, 90)}`;
+  }
+  if (idTok || (normSubj && dateTok)) {
+    return `NO_GSTIN|${emailType}|${idTok || dateTok}|${normSubj.slice(0, 90)}`;
+  }
+  return String(mail?.id || `${emailType}_${Date.now()}`);
+}
+
+/**
+ * Builds a deterministic deduplication key for Auto-Synced Return & Challan log rows
+ * so one GSTIN's same Return Filing / Challan Paid mail never appears twice.
+ */
+export function buildReturnLogSemanticKey(log = {}) {
+  const gstin = String(log?.gstin || log?.clientId || '').trim().toUpperCase();
+  const emailType = String(log?.emailType || '').trim().toUpperCase();
+  const rt = String(log?.returnType || '').trim().toUpperCase();
+  const periodSig = String(
+    log?.fy && log?.periodLabel ? `${log.fy}_${log.periodLabel}` : log?.periodKey || log?.fy || log?.periodLabel || ''
+  )
+    .trim()
+    .toUpperCase();
+  const cpin = String(log?.cpin || '').trim().toUpperCase();
+  const arn = String(log?.arn || '').trim().toUpperCase();
+  const dateTok = String(log?.eventDate || '').slice(0, 10);
+
+  if (gstin && emailType === 'RETURN_FILED') {
+    return `${gstin}|RETURN_FILED|${rt}|${periodSig || arn || dateTok}`;
+  }
+  if (gstin && emailType === 'CHALLAN_PAID') {
+    return `${gstin}|CHALLAN_PAID|${cpin || arn || `${log?.amount ?? ''}|${dateTok}`}`;
+  }
+  const subj = normalizeEmailSubjectForDedupe(log?.subject || '');
+  return `${gstin || 'NO_GSTIN'}|${emailType}|${arn || cpin || dateTok}|${subj.slice(0, 80)}`;
+}
+
+/**
+ * Collapses duplicate Auto-Synced Return/Challan log entries for the same GSTIN & mail/event,
+ * always keeping the richest entry (preferring ARN/CPIN, resolved targetModule & real mail timestamp).
+ */
+export function dedupeReturnChallanLogList(logs = []) {
+  if (!Array.isArray(logs)) return [];
+  const scoreLog = (l) => {
+    let s = 0;
+    if (l?.arn) s += 4;
+    if (l?.cpin) s += 4;
+    if (l?.targetModule) s += 3;
+    if (l?.appliedToModule && l.appliedToModule !== 'Challan Paid Log') s += 3;
+    if (l?.internalDate) s += 2;
+    if (l?.mailDate) s += 1;
+    if (l?.amount !== undefined) s += 1;
+    return s;
+  };
+  const byKey = new Map();
+  const mailIdToKey = new Map();
+  const arnToKey = new Map();
+
+  for (const raw of logs) {
+    if (!raw || typeof raw !== 'object') continue;
+    const mailId = String(raw.mailId || '').trim();
+    const semKey = buildReturnLogSemanticKey(raw);
+    const gstin = String(raw.gstin || raw.clientId || '').trim().toUpperCase();
+    const emailType = String(raw.emailType || '').trim().toUpperCase();
+    const rt = String(raw.returnType || '').trim().toUpperCase();
+    const arn = String(raw.arn || '').trim().toUpperCase();
+    const arnKey = gstin && emailType === 'RETURN_FILED' && arn ? `${gstin}|${rt}|ARN:${arn}` : '';
+    const canonicalKey =
+      (mailId && mailIdToKey.get(mailId)) ||
+      (arnKey && arnToKey.get(arnKey)) ||
+      semKey;
+
+    const prev = byKey.get(canonicalKey);
+    if (!prev) {
+      byKey.set(canonicalKey, raw);
+      if (mailId) mailIdToKey.set(mailId, canonicalKey);
+      if (arnKey) arnToKey.set(arnKey, canonicalKey);
+      continue;
+    }
+    const prevMailId = String(prev.mailId || '').trim();
+    const winner = scoreLog(raw) > scoreLog(prev) ? raw : prev;
+    const loser = winner === raw ? prev : raw;
+    byKey.set(canonicalKey, {
+      ...loser,
+      ...winner,
+      arn: winner.arn || loser.arn,
+      cpin: winner.cpin || loser.cpin,
+      amount: winner.amount ?? loser.amount,
+      targetModule: winner.targetModule || loser.targetModule,
+      periodKey: winner.periodKey || loser.periodKey,
+      appliedToModule:
+        winner.appliedToModule && winner.appliedToModule !== 'Challan Paid Log'
+          ? winner.appliedToModule
+          : loser.appliedToModule || winner.appliedToModule,
+      internalDate: winner.internalDate || loser.internalDate,
+      mailDate: winner.mailDate || loser.mailDate,
+      mailId: winner.mailId || loser.mailId || prevMailId,
+    });
+    if (mailId) mailIdToKey.set(mailId, canonicalKey);
+    if (arnKey) arnToKey.set(arnKey, canonicalKey);
+  }
+  return Array.from(byKey.values());
+}
+
 
 

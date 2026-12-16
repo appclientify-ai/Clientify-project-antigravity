@@ -22,6 +22,7 @@ import { SocketProvider } from './components/SocketProvider.tsx';
 import { hydrateGoogleSessionsFromServer } from './services/googleWorkspace.ts';
 import { notifyMailSyncUpdates } from './services/gstMailSyncService.ts';
 import { triggerInAppNotification } from './components/NotificationCenter.tsx';
+import { registerExtensionPortalListeners } from './services/extensionPasswordSync.ts';
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -45,6 +46,7 @@ const AppContent: React.FC = () => {
 
   useEffect(() => {
     applyUiSettings(getStoredUiSettings());
+    return registerExtensionPortalListeners();
   }, []);
 
   useEffect(() => {

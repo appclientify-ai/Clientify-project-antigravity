@@ -7,7 +7,7 @@ import { api } from '../../../services/api.ts';
 import Loader from '../../../components/Loader';
 import NoticeForm from '../../Clientform/NoticeForm';
 import LitigationDetailModal from '../../../components/LitigationDetailModal';
-import { LitigationDocButton, LitigationDocumentModal } from '../../../components/LitigationDocumentModal';
+import { LitigationDocButton, LitigationDocumentModal, LitigationPortalStatusBadge } from '../../../components/LitigationDocumentModal';
 import GSTPortalLoginModal from '../../../components/GSTPortalLoginModal';
 import { GSTNoticeSyncModal } from '../../../components/GSTNoticeSyncModal';
 import { toast } from 'sonner';
@@ -722,17 +722,20 @@ export const NoticePending: React.FC = () => {
                           </div>
                         </td>
                         <td className="px-3 py-2 text-center whitespace-nowrap">
-                          <button 
-                            type="button"
-                            onClick={() => { setRecordToReply(rec); setIsReplyModalOpen(true); }}
-                            className={`px-2 py-0.5 rounded-md text-[11px] font-medium tracking-tight border transition-all cursor-pointer ${
-                              isOverdue 
-                                ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/40' 
-                                : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/40'
-                            }`}
-                          >
-                            {isOverdue ? 'Overdue' : 'Pending'}
-                          </button>
+                          <div className="flex flex-col items-center gap-1">
+                            <button 
+                              type="button"
+                              onClick={() => { setRecordToReply(rec); setIsReplyModalOpen(true); }}
+                              className={`px-2 py-0.5 rounded-md text-[11px] font-medium tracking-tight border transition-all cursor-pointer ${
+                                isOverdue 
+                                  ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/40' 
+                                  : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/40'
+                              }`}
+                            >
+                              {isOverdue ? 'Overdue' : 'Pending'}
+                            </button>
+                            <LitigationPortalStatusBadge record={rec} compact />
+                          </div>
                         </td>
                         <td className="px-3 py-2 truncate min-w-[150px]">
                           <EditableRemark 

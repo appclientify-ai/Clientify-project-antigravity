@@ -7,7 +7,7 @@ import { api } from '../../../services/api.ts';
 import Loader from '../../../components/Loader';
 import NoticeForm from '../../Clientform/NoticeForm';
 import LitigationDetailModal from '../../../components/LitigationDetailModal';
-import { LitigationDocButton, LitigationDocumentModal } from '../../../components/LitigationDocumentModal';
+import { LitigationDocButton, LitigationDocumentModal, LitigationPortalStatusBadge } from '../../../components/LitigationDocumentModal';
 import GSTPortalLoginModal from '../../../components/GSTPortalLoginModal';
 import { GSTNoticeSyncModal } from '../../../components/GSTNoticeSyncModal';
 import { toast } from 'sonner';
@@ -698,9 +698,12 @@ const NoticeFiled: React.FC = () => {
                           </div>
                         </td>
                         <td className="px-3 py-2 text-center whitespace-nowrap">
-                          <span className="px-2 py-0.5 rounded-md text-[11px] font-medium tracking-tight bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                            Reply Filed
-                          </span>
+                          <div className="flex flex-col items-center gap-1">
+                            <span className="px-2 py-0.5 rounded-md text-[11px] font-medium tracking-tight bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                              Reply Filed
+                            </span>
+                            <LitigationPortalStatusBadge record={rec} compact />
+                          </div>
                         </td>
                         <td className="px-3 py-2 truncate min-w-[150px]">
                           <EditableRemark

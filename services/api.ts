@@ -1728,7 +1728,76 @@ class ApiService {
   }
 
   getGstExtensionBundleUrl(): string {
-    return '/api/gst/extension-bundle.zip';
+    return this.getFullUrl('/gst/extension-bundle.zip');
+  }
+
+  /**
+   * Downloads and verifies the Chrome/Edge Extension ZIP (PK\x03\x04 magic signature),
+   * trying the live backend endpoint first and falling back to the static bundled ZIP
+   * so SPA index.html redirects are never saved silently as a corrupt .zip file.
+   */
+  async downloadGstExtensionZip(): Promise<{ source: 'backend' | 'static'; fileName: string }> {
+    const fileName = 'clientify-gst-extension.zip';
+    const backendUrl = this.getGstExtensionBundleUrl();
+    const candidates: Array<{ url: string; source: 'backend' | 'static' }> = [
+      { url: backendUrl, source: 'backend' },
+      { url: '/clientify-gst-extension.zip', source: 'static' },
+    ];
+
+    let lastErr = '';
+    for (const cand of candidates) {
+      try {
+        const resp = await fetch(cand.url, { cache: 'no-store' });
+        if (!resp.ok) {
+          lastErr = `HTTP ${resp.status}`;
+          continue;
+        }
+        const buf = await resp.arrayBuffer();
+        if (!buf || buf.byteLength < 1024) {
+          lastErr = 'Empty or incomplete ZIP response';
+          continue;
+        }
+        const bytes = new Uint8Array(buf);
+        const isPkZip = bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+        if (!isPkZip) {
+          lastErr = 'Server returned HTML/non-ZIP content instead of valid ZIP binary';
+          continue;
+        }
+        let hasEocd = false;
+        for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65558); i--) {
+          if (bytes[i] === 0x50 && bytes[i + 1] === 0x4b && bytes[i + 2] === 0x05 && bytes[i + 3] === 0x06) {
+            hasEocd = true;
+            break;
+          }
+        }
+        const asciiPreview = new TextDecoder('latin1').decode(bytes);
+        if (!hasEocd || !asciiPreview.includes('manifest.json') || !asciiPreview.includes('background.js')) {
+          lastErr = 'ZIP integrity check failed (missing Central Directory or core extension files)';
+          continue;
+        }
+        const blob = new Blob([buf], { type: 'application/zip' });
+        const blobUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.download = fileName;
+        link.style.display = 'none';
+        document.body.appendChild(link);
+        link.click();
+        window.setTimeout(() => {
+          try {
+            link.remove();
+            URL.revokeObjectURL(blobUrl);
+          } catch {}
+        }, 4000);
+        return { source: cand.source, fileName };
+      } catch (err: any) {
+        lastErr = err?.message || 'Download request failed';
+      }
+    }
+
+    throw new Error(
+      `Failed to download valid Clientify Extension ZIP (${lastErr || 'server unreachable'}). Verify backend server or load local chrome-extension folder.`
+    );
   }
 
   async generateMailWebhookScript(rotate = false): Promise<{

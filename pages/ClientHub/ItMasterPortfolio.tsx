@@ -438,10 +438,11 @@ const ItMasterPortfolio: React.FC<ItMasterPortfolioProps> = ({
                       type="button"
                       onClick={() => {
                         setPortalSyncClient(client);
+                        setPortalSyncMode('profile');
                         setIsPortalSyncOpen(true);
                       }}
                       className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 shrink-0"
-                      title="Step-by-Step Fetch Profile & Filed ITR from IT Portal"
+                      title="Fetch IT Client Profile Only (Name, Father, DOB, Mobile, Email & Bank)"
                     >
                       <i className="fas fa-sync-alt text-xs" />
                     </button>
@@ -675,10 +676,11 @@ const ItMasterPortfolio: React.FC<ItMasterPortfolioProps> = ({
                             type="button"
                             onClick={() => {
                               setPortalSyncClient(client);
+                              setPortalSyncMode('profile');
                               setIsPortalSyncOpen(true);
                             }}
                             className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 shrink-0"
-                            title="Step-by-Step Fetch Profile & Filed ITR from IT Portal"
+                            title="Fetch IT Client Profile Only (Name, Father, DOB, Mobile, Email & Bank)"
                           >
                             <i className="fas fa-sync-alt text-[11px]" />
                           </button>

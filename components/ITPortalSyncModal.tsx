@@ -1,15 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Client, ITProfile, RefundStatus } from '../types';
 import { api } from '../services/api';
 import { saveSyncedItrReturnEntry } from '../services/itMailSyncService';
-import {
-  archiveItDocToGoogleVault,
-  getGoogleDriveAccessToken,
-  hasGoogleDriveScope,
-} from '../services/googleWorkspace';
+import { archiveItDocToGoogleVault } from '../services/googleWorkspace';
 import { autoBillForReturnFiling } from '../services/returnBillingService';
 import { ayToFy, normalizeAssessmentYear } from '../shared/itPortalParser';
 import { fyToAy } from '../services/itShareHelper';
@@ -61,6 +57,9 @@ interface NormalizedItSyncState {
   filedReturns: NormalizedFiledReturnRow[];
   returnPdfDataUrl: string;
   returnPdfFileName: string;
+  returnPdfAy?: string;
+  returnPdfParsedAy?: string;
+  returnPdfsByAy?: Record<string, { dataUrl: string; fileName: string; parsedAy?: string }>;
   filedForms: NormalizedFiledFormRow[];
   auditPdfDataUrl: string;
   auditPdfFileName: string;
@@ -102,9 +101,9 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
   const [selectedClientId, setSelectedClientId] = useState<string>(defaultClientId || '');
   const [clientSearch, setClientSearch] = useState('');
 
-  // Step selection toggles
-  const [stepProfile, setStepProfile] = useState(true);
-  const [stepReturns, setStepReturns] = useState(true);
+  // Step selection toggles — initialized strictly per mode (Profile Only vs ITR Only vs Audit vs All)
+  const [stepProfile, setStepProfile] = useState(mode === 'all' || mode === 'profile');
+  const [stepReturns, setStepReturns] = useState(mode === 'all' || mode === 'itr');
   const [stepAudit, setStepAudit] = useState(mode === 'audit' || mode === 'all');
   const [targetAyChoice, setTargetAyChoice] = useState<string>(selectedAY || '');
   const [autoFillOnOpen, setAutoFillOnOpen] = useState(true);
@@ -112,6 +111,7 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
     () => localStorage.getItem('clientify_it_auto_logout') !== 'false'
   );
   const [autoSaveOnResult, setAutoSaveOnResult] = useState(true);
+  const latestUpdatedItPassRef = useRef<string>('');
 
   const [extensionInstalled, setExtensionInstalled] = useState(false);
   const [syncState, setSyncState] = useState<'idle' | 'working' | 'review' | 'saved' | 'error'>('idle');
@@ -204,6 +204,7 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
         ...baseProfile,
         pan: targetPan || baseProfile.pan || '',
         username: baseProfile.username || targetPan || '',
+        password: latestUpdatedItPassRef.current || baseProfile.password || '',
         fatherName: payload.profile.fatherName || baseProfile.fatherName || '',
         dob: payload.profile.dob || baseProfile.dob || targetClient?.dob || '',
         category: (payload.profile.category || baseProfile.category || 'Individual') as any,
@@ -259,36 +260,71 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
       const savedClient = await api.saveClient(nextClientPayload);
       setSelectedClientId(savedClient.id);
 
-      // 1. Convert every selected fetched AY ITR to Filed & archive PDF
+      // 1. Convert fetched AY ITR(s) to Filed & archive PDF into exact AY & Google Drive
       const selectedReturns = payload.filedReturns.filter(r => r.selected !== false);
+      const targetAyNorm = targetAyChoice ? normalizeAssessmentYear(targetAyChoice) : '';
+      const returnsToSave =
+        targetAyNorm && selectedReturns.some(r => normalizeAssessmentYear(r.assessmentYear) === targetAyNorm)
+          ? selectedReturns.filter(r => normalizeAssessmentYear(r.assessmentYear) === targetAyNorm)
+          : targetAyNorm
+            ? []
+            : selectedReturns;
+
       const existingItrRes = await api.getAppData('clientify_itr_filing_data_v2').catch(() => ({ data: {} }));
       const allItrMap = existingItrRes?.data && typeof existingItrRes.data === 'object' ? existingItrRes.data : {};
       const convertedAys: string[] = [];
+      let driveItrArchivedCount = 0;
+      const driveWarnings: string[] = [];
 
-      for (let i = 0; i < selectedReturns.length; i++) {
-        const ret = selectedReturns[i];
+      const verifiedSingleAy =
+        normalizeAssessmentYear(payload.returnPdfParsedAy || '') ||
+        normalizeAssessmentYear(payload.returnPdfAy || '');
+
+      for (let i = 0; i < returnsToSave.length; i++) {
+        const ret = returnsToSave[i];
         const ayNorm = normalizeAssessmentYear(ret.assessmentYear);
         if (!ayNorm) continue;
 
         const existingEntry = allItrMap?.[ayNorm]?.[savedClient.id];
+        const perAyDoc = payload.returnPdfsByAy?.[ayNorm];
+        const perAyMatchesVerified =
+          perAyDoc?.dataUrl && (!perAyDoc.parsedAy || normalizeAssessmentYear(perAyDoc.parsedAy) === ayNorm);
+
         const matchesPrimaryPdf =
           Boolean(payload.returnPdfDataUrl) &&
-          ((selectedAY && normalizeAssessmentYear(selectedAY) === ayNorm) ||
-            (payload.returnPdfFileName && payload.returnPdfFileName.includes(ayNorm)) ||
-            i === 0);
+          (verifiedSingleAy
+            ? verifiedSingleAy === ayNorm
+            : Boolean(payload.returnPdfFileName && payload.returnPdfFileName.includes(ayNorm)));
 
-        await saveSyncedItrReturnEntry({
+        const chosenItrDataUrl = perAyMatchesVerified
+          ? perAyDoc!.dataUrl
+          : matchesPrimaryPdf
+            ? payload.returnPdfDataUrl
+            : undefined;
+        const chosenItrFileName = perAyMatchesVerified
+          ? perAyDoc!.fileName
+          : matchesPrimaryPdf
+            ? payload.returnPdfFileName
+            : undefined;
+
+        const savedItrEntry: any = await saveSyncedItrReturnEntry({
           client: savedClient,
           ay: ayNorm,
           filingDate: ret.filingDate,
           ackNo: ret.acknowledgementNo,
           itrForm: ret.itrForm,
           refundStatus: ret.refundStatus || 'N/A',
-          itrFile: matchesPrimaryPdf ? payload.returnPdfDataUrl : undefined,
-          itrFileName: matchesPrimaryPdf ? payload.returnPdfFileName : undefined,
+          itrFile: chosenItrDataUrl,
+          itrFileName: chosenItrFileName,
           syncedFrom: 'IT Portal Extension',
           existingEntry,
         });
+        if (chosenItrDataUrl && savedItrEntry?.itrDriveId) {
+          driveItrArchivedCount++;
+        }
+        if (Array.isArray(savedItrEntry?._driveWarnings) && savedItrEntry._driveWarnings.length > 0) {
+          driveWarnings.push(...savedItrEntry._driveWarnings);
+        }
 
         await autoBillForReturnFiling({
           client: savedClient,
@@ -308,7 +344,6 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
         const nextAuditAll: Record<string, Record<string, any>> =
           auditRes?.data && typeof auditRes.data === 'object' ? { ...auditRes.data } : {};
 
-        const canDrive = Boolean(getGoogleDriveAccessToken()) && hasGoogleDriveScope('drive.file');
         const rowsToProcess: NormalizedFiledFormRow[] =
           selectedForms.length > 0
             ? selectedForms
@@ -343,24 +378,22 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
           if (attachPdf) {
             const clientDisplayName = savedClient.legalName || savedClient.tradeName || targetPan;
             const auditName = payload.auditPdfFileName || `${clientDisplayName}_TaxAudit_${fyKey}.pdf`;
-            if (canDrive) {
-              try {
-                const v = await archiveItDocToGoogleVault({
-                  dataUrl: payload.auditPdfDataUrl,
-                  fileName: auditName,
-                  pan: savedClient.itProfile?.pan || targetPan,
-                  clientName: clientDisplayName,
-                  ay: fRow.assessmentYear || fyToAy(fyKey),
-                  ackNo: fRow.acknowledgementNo,
-                  docKind: 'TaxAuditReport',
-                });
-                if (v.driveId) {
-                  auditDriveId = v.driveId;
-                  auditDriveUrl = v.driveUrl;
-                }
-              } catch {
-                // Keep in-app storage on Drive failure
+            try {
+              const v = await archiveItDocToGoogleVault({
+                dataUrl: payload.auditPdfDataUrl,
+                fileName: auditName,
+                pan: savedClient.itProfile?.pan || targetPan,
+                clientName: clientDisplayName,
+                ay: fRow.assessmentYear || fyToAy(fyKey),
+                ackNo: fRow.acknowledgementNo,
+                docKind: 'TaxAuditReport',
+              });
+              if (v.driveId) {
+                auditDriveId = v.driveId;
+                auditDriveUrl = v.driveUrl;
               }
+            } catch {
+              // Keep in-app storage on Drive failure
             }
             auditReportFile = auditDriveId ? undefined : payload.auditPdfDataUrl;
           }
@@ -407,9 +440,12 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
       queryClient.invalidateQueries({ queryKey: ['dashboard_data'] });
       window.dispatchEvent(new Event('clientify_db_change'));
 
-      const summaryParts = ['Profile synced'];
+      const summaryParts = [stepProfile ? 'Profile synced' : 'IT Sync saved'];
       if (convertedAys.length > 0) {
         summaryParts.push(`${convertedAys.length} AY converted to Filed (${convertedAys.join(', ')})`);
+      }
+      if (driveItrArchivedCount > 0) {
+        summaryParts.push(`${driveItrArchivedCount} ITR PDF saved to Google Drive`);
       }
       if (savedAuditCount > 0) {
         summaryParts.push(`${savedAuditCount} Audit form(s) updated`);
@@ -423,6 +459,9 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
       setAppliedSummary(msg);
       setSyncState('saved');
       toast.success(msg);
+      if (driveWarnings.length > 0 && driveItrArchivedCount === 0) {
+        toast.info(driveWarnings[0]);
+      }
       onSynced?.({ clientId: savedClient.id, convertedAys, focusedAy });
     } catch (err: any) {
       const m = err?.message || 'Failed to save synced Income Tax data.';
@@ -453,6 +492,11 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
         return;
       }
 
+      if (msg.type === 'CLIENTIFY_EXTENSION_PASSWORD_UPDATED' && msg.portal === 'it' && msg.newPassword) {
+        latestUpdatedItPassRef.current = String(msg.newPassword).trim();
+        return;
+      }
+
       if (msg.type === 'CLIENTIFY_EXTENSION_IT_PROGRESS') {
         setErrorText('');
         setSyncState('working');
@@ -469,6 +513,9 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
       }
 
       if (msg.type === 'CLIENTIFY_EXTENSION_IT_RESULT' && msg.extracted) {
+        if (msg.extracted.updatedPassword) {
+          latestUpdatedItPassRef.current = String(msg.extracted.updatedPassword).trim();
+        }
         setErrorText('');
         setSyncState('working');
         setStageMessage('Normalizing Profile, Multi-AY ITRs & Audit PDFs...');
@@ -504,6 +551,20 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
             })),
             returnPdfDataUrl: toPdfDataUrl(d.returnPdfBase64),
             returnPdfFileName: d.returnPdfFileName || '',
+            returnPdfAy: d.returnPdfAy || '',
+            returnPdfParsedAy: d.returnPdfParsedAy || '',
+            returnPdfsByAy: d.returnPdfsByAy && typeof d.returnPdfsByAy === 'object'
+              ? Object.fromEntries(
+                  Object.entries(d.returnPdfsByAy).map(([k, v]: [string, any]) => [
+                    k,
+                    {
+                      dataUrl: toPdfDataUrl(v?.base64 || v?.dataUrl),
+                      fileName: v?.fileName || `ITR_${k}.pdf`,
+                      parsedAy: v?.parsedAy || k,
+                    },
+                  ])
+                )
+              : undefined,
             filedForms: (Array.isArray(d.filedForms) ? d.filedForms : []).map((f: any) => ({
               assessmentYear: f.assessmentYear || '',
               fy: f.fy || '',
@@ -551,26 +612,44 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
 
   if (!isOpen) return null;
 
+  const resolveEffectiveSteps = (override?: 'all' | 'profile' | 'returns' | 'audit' | 'logout') => {
+    if (override === 'profile') return { profile: true, returns: false, audit: false, logout: autoLogoutAfterSync };
+    if (override === 'returns') return { profile: false, returns: true, audit: false, logout: autoLogoutAfterSync };
+    if (override === 'audit') return { profile: false, returns: false, audit: true, logout: autoLogoutAfterSync };
+    if (override === 'logout') return { profile: false, returns: false, audit: false, logout: true };
+    if (override === 'all') return { profile: true, returns: true, audit: true, logout: autoLogoutAfterSync };
+    return {
+      profile: Boolean(stepProfile),
+      returns: Boolean(stepReturns),
+      audit: Boolean(stepAudit),
+      logout: Boolean(autoLogoutAfterSync),
+    };
+  };
+
   const resolveStepMode = (override?: 'all' | 'profile' | 'returns' | 'audit' | 'logout') => {
     if (override) return override;
-    if (stepProfile && stepReturns && stepAudit) return 'all';
-    if (stepProfile && !stepReturns && !stepAudit) return 'profile';
-    if (!stepProfile && stepReturns && !stepAudit) return 'returns';
-    if (!stepProfile && !stepReturns && stepAudit) return 'audit';
-    return 'all';
+    const s = resolveEffectiveSteps();
+    if (s.profile && s.returns && s.audit) return 'all';
+    if (s.profile && !s.returns && !s.audit) return 'profile';
+    if (!s.profile && s.returns && !s.audit) return 'returns';
+    if (!s.profile && !s.returns && s.audit) return 'audit';
+    return 'custom';
   };
 
   const buildPayload = (stepOverride?: 'all' | 'profile' | 'returns' | 'audit' | 'logout', clearCookies = false) => {
     const pan = (selectedClient?.itProfile?.pan || selectedClient?.pan || '').trim().toUpperCase();
-    const effectiveAy = targetAyChoice || selectedAY || (selectedFY ? fyToAy(selectedFY) : '');
+    const effectiveAy = targetAyChoice ? normalizeAssessmentYear(targetAyChoice) : (selectedAY ? normalizeAssessmentYear(selectedAY) : (selectedFY ? fyToAy(selectedFY) : ''));
+    const steps = resolveEffectiveSteps(stepOverride);
     return {
+      clientId: selectedClient?.id || '',
       pan,
       username: selectedClient?.itProfile?.username || pan,
       password: autoFillOnOpen ? selectedClient?.itProfile?.password || '' : '',
       dob: selectedClient?.itProfile?.dob || '',
       targetAY: effectiveAy,
-      targetFY: selectedFY || (effectiveAy ? ayToFy(effectiveAy) : ''),
+      targetFY: effectiveAy ? ayToFy(effectiveAy) : (selectedFY || ''),
       stepMode: resolveStepMode(stepOverride),
+      steps,
       clearCookies,
       autoLogoutAfterSync,
     };
@@ -585,17 +664,17 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
     } else if (stepOverride === 'audit') {
       setStepProfile(false); setStepReturns(false); setStepAudit(true);
     }
+    const eff = resolveEffectiveSteps(stepOverride);
+    const activeLabels = [
+      eff.profile ? 'Profile & Bank Only' : '',
+      eff.returns ? `Filed ITR Copy${targetAyChoice ? ` (AY ${targetAyChoice} / FY ${ayToFy(targetAyChoice)})` : ''}` : '',
+      eff.audit ? 'Audit Forms & Balance Sheet' : '',
+    ].filter(Boolean);
     setErrorText('');
     setAppliedSummary('');
     setSyncState('working');
-    const modeDesc =
-      stepOverride === 'profile'
-        ? 'Client Profile & Bank Details'
-        : stepOverride === 'returns'
-          ? `Filed ITRs${targetAyChoice ? ` (AY ${targetAyChoice})` : ''}`
-          : 'Profile, Filed Returns & Audit Forms';
     setStageMessage(
-      `Opening Income Tax e-Portal for ${modeDesc}... Verify PAN, Password & OTP once; Extension fetches & saves automatically.`
+      `Opening Income Tax e-Portal for ${activeLabels.join(' + ') || 'Selected Steps'}... Verify PAN, Password & OTP once; Extension fetches & saves automatically.`
     );
     window.postMessage(
       {
@@ -608,14 +687,25 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
 
   const handleSyncActiveTab = (stepOverride?: 'all' | 'profile' | 'returns' | 'audit' | 'logout') => {
     localStorage.setItem('clientify_it_auto_logout', String(autoLogoutAfterSync));
+    if (stepOverride === 'profile') {
+      setStepProfile(true); setStepReturns(false); setStepAudit(false);
+    } else if (stepOverride === 'returns') {
+      setStepProfile(false); setStepReturns(true); setStepAudit(false);
+    } else if (stepOverride === 'audit') {
+      setStepProfile(false); setStepReturns(false); setStepAudit(true);
+    }
     setErrorText('');
     setAppliedSummary('');
     setSyncState('working');
-    setStageMessage(
-      stepOverride && stepOverride !== 'all'
-        ? `Running IT Portal Step: ${stepOverride.toUpperCase()} on open tab...`
-        : 'Running Step-by-Step Extraction on open Income Tax e-Portal tab...'
-    );
+    const eff = resolveEffectiveSteps(stepOverride);
+    const stepDesc = stepOverride === 'logout'
+      ? 'Clean Logout'
+      : [
+          eff.profile ? 'Profile Only' : '',
+          eff.returns ? `ITR${targetAyChoice ? ` AY ${targetAyChoice}` : ''}` : '',
+          eff.audit ? 'Audit' : '',
+        ].filter(Boolean).join(' + ') || 'Selected Steps';
+    setStageMessage(`Running IT Portal Step (${stepDesc}) on open tab...`);
     window.postMessage(
       {
         type: 'CLIENTIFY_EXTENSION_START_IT_SYNC',
@@ -714,15 +804,15 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
                 2. Choose Dedicated Fetch Option or Step-by-Step Pipeline
               </div>
               <div className="flex items-center gap-2 text-xs">
-                <label className="font-bold text-slate-500">Focus / Download AY:</label>
+                <label className="font-bold text-slate-500">Target FY / AY:</label>
                 <select
                   value={targetAyChoice}
                   onChange={(e) => setTargetAyChoice(e.target.value)}
                   className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs font-bold"
                 >
-                  <option value="">All AYs (Latest PDF)</option>
+                  <option value="">All AYs (Separate PDF per AY)</option>
                   {['2026-27', '2025-26', '2024-25', '2023-24', '2022-23', '2021-22', '2020-21'].map((ay) => (
-                    <option key={ay} value={ay}>AY {ay}</option>
+                    <option key={ay} value={ay}>AY {ay} (FY {ayToFy(ay)})</option>
                   ))}
                 </select>
               </div>
@@ -844,7 +934,14 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
                 onClick={() => handleOpenItLogin(false)}
                 className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-sm flex items-center gap-2 cursor-pointer"
               >
-                <i className="fas fa-rocket" /> Open IT Portal & Step-by-Step Fetch All
+                <i className="fas fa-rocket" />{' '}
+                {stepProfile && !stepReturns && !stepAudit
+                  ? 'Open IT Portal & Fetch Profile Only'
+                  : !stepProfile && stepReturns && !stepAudit
+                    ? `Open IT Portal & Fetch ITR (${targetAyChoice ? `AY ${targetAyChoice} / FY ${ayToFy(targetAyChoice)}` : 'All AYs'})`
+                    : !stepProfile && !stepReturns && stepAudit
+                      ? 'Open IT Portal & Fetch Audit Forms'
+                      : 'Open IT Portal & Fetch Selected Steps'}
               </button>
               <button
                 type="button"

@@ -21,6 +21,9 @@ import {
   RawGmailMessage,
 } from './googleWorkspace';
 import {
+  buildGstMailSemanticKey,
+  buildReturnLogSemanticKey,
+  dedupeReturnChallanLogList,
   getQuarterMetaForMonth,
   ParsedGstEmail,
   parseGstEmailMessage,
@@ -80,6 +83,76 @@ export interface GstMailQueueItem {
   matchedClient: Client | null;
   recommendation: LitigationRecommendation;
   isProcessed: boolean;
+  duplicateMailIds?: string[];
+}
+
+/**
+ * Collapses duplicate Notice / Reply / Order emails for the same GSTIN (e.g., forwarded copies,
+ * multi-recipient alerts, or Cloud Webhook + live Gmail overlap) into one canonical queue card.
+ */
+export function dedupeNoticeQueueItems(items: GstMailQueueItem[]): GstMailQueueItem[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const scoreItem = (q: GstMailQueueItem) => {
+    let s = 0;
+    const atts = Array.isArray(q.mail?.attachments) ? q.mail.attachments : [];
+    if (atts.some(a => a.driveUrl || a.driveId)) s += 4;
+    if (atts.some(a => a.filename?.toLowerCase().endsWith('.pdf') || a.mimeType?.includes('pdf'))) s += 3;
+    if (q.matchedClient) s += 2;
+    if ((q.mail?.bodyText || '').length > 120) s += 1;
+    return s;
+  };
+  const byKey = new Map<string, GstMailQueueItem>();
+
+  for (const item of items) {
+    if (!item?.mail?.id) continue;
+    const effectiveParsed =
+      item.parsed?.gstin || !item.matchedClient
+        ? item.parsed
+        : {
+            ...item.parsed,
+            gstin: item.matchedClient.gstProfile?.gstin || item.matchedClient.id || '',
+          };
+    const semKey = buildGstMailSemanticKey(item.mail, effectiveParsed);
+    const prev = byKey.get(semKey);
+    if (!prev) {
+      byKey.set(semKey, {
+        ...item,
+        duplicateMailIds: Array.from(new Set([item.mail.id, ...(item.duplicateMailIds || [])])),
+      });
+      continue;
+    }
+
+    const winner = scoreItem(item) > scoreItem(prev) ? item : prev;
+    const loser = winner === item ? prev : item;
+    const allIds = Array.from(
+      new Set([
+        prev.mail.id,
+        item.mail.id,
+        ...(prev.duplicateMailIds || []),
+        ...(item.duplicateMailIds || []),
+      ])
+    ).filter(Boolean);
+
+    const winAtts = Array.isArray(winner.mail.attachments) ? winner.mail.attachments : [];
+    const loseAtts = Array.isArray(loser.mail.attachments) ? loser.mail.attachments : [];
+    const mergedAtts = winAtts.map((a, idx) => ({
+      ...a,
+      ...(!a.driveUrl && loseAtts[idx]?.driveUrl ? { driveId: loseAtts[idx].driveId, driveUrl: loseAtts[idx].driveUrl } : {}),
+    }));
+
+    byKey.set(semKey, {
+      ...winner,
+      mail: {
+        ...winner.mail,
+        attachments: mergedAtts.length > 0 ? mergedAtts : loseAtts,
+      },
+      matchedClient: winner.matchedClient || loser.matchedClient,
+      isProcessed: Boolean(prev.isProcessed || item.isProcessed),
+      duplicateMailIds: allIds,
+    });
+  }
+
+  return Array.from(byKey.values());
 }
 
 export function matchClientForGstEmail(parsed: ParsedGstEmail, clients: Client[]): Client | null {
@@ -458,7 +531,10 @@ export async function syncLitigationEmailItem(
   }
 
   const saved = await api.saveLitigationRecord(mergedRecord);
-  await markGstMailIdsProcessed([item.mail.id]);
+  const allMailIdsToMark = Array.from(
+    new Set([item.mail.id, ...(item.duplicateMailIds || [])].filter(Boolean))
+  );
+  await markGstMailIdsProcessed(allMailIdsToMark);
   window.dispatchEvent(new Event('clientify_db_change'));
 
   return { savedRecord: saved || (mergedRecord as LitigationRecord), warnings };
@@ -517,6 +593,10 @@ export async function applyReturnAndChallanEmailsToAppData(
       api.getAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY).catch(() => []),
     ]);
 
+  const prevLogCleaned = dedupeReturnChallanLogList(Array.isArray(existingLog) ? existingLog : []);
+  const existingMailIdsInLog = new Set(prevLogCleaned.map((x: any) => String(x?.mailId || '')).filter(Boolean));
+  const existingSemanticKeysInLog = new Set(prevLogCleaned.map((x: any) => buildReturnLogSemanticKey(x)));
+
   let returnsUpdated = 0;
   let challansLogged = 0;
 
@@ -525,6 +605,27 @@ export async function applyReturnAndChallanEmailsToAppData(
   );
 
   for (const { mail, parsed, client } of orderedCandidates) {
+    if (existingMailIdsInLog.has(mail.id)) {
+      appliedMailIds.push(mail.id);
+      continue;
+    }
+    const candidatePreKey = buildReturnLogSemanticKey({
+      emailType: parsed.emailType,
+      gstin: parsed.gstin || client.gstProfile?.gstin || '',
+      clientId: client.id,
+      returnType: parsed.returnType,
+      fy: parsed.fy,
+      periodLabel: parsed.monthName || parsed.quarterLabel || parsed.fy || '',
+      arn: parsed.arn,
+      cpin: parsed.cpin,
+      amount: parsed.challanAmount,
+      eventDate: parsed.eventDate,
+      subject: mail.subject,
+    });
+    if (candidatePreKey && existingSemanticKeysInLog.has(candidatePreKey)) {
+      appliedMailIds.push(mail.id);
+      continue;
+    }
     const fy = parsed.fy;
     const clientId = client.id;
     const clientName = client.tradeName || client.legalName;
@@ -692,8 +793,7 @@ export async function applyReturnAndChallanEmailsToAppData(
     }
 
     if (appliedToModule) {
-      appliedMailIds.push(mail.id);
-      newLogEntries.push({
+      const candidateEntry: ChallanReturnMailLogItem = {
         id: `${mail.id}_${Date.now()}`,
         mailId: mail.id,
         emailType: parsed.emailType as 'RETURN_FILED' | 'CHALLAN_PAID',
@@ -719,7 +819,15 @@ export async function applyReturnAndChallanEmailsToAppData(
         gmailUrl: mail.gmailUrl,
         appliedToModule,
         syncedAt: new Date().toISOString(),
-      });
+      };
+      appliedMailIds.push(mail.id);
+      const entrySemKey = buildReturnLogSemanticKey(candidateEntry);
+      if (existingSemanticKeysInLog.has(entrySemKey)) {
+        continue;
+      }
+      existingMailIdsInLog.add(mail.id);
+      existingSemanticKeysInLog.add(entrySemKey);
+      newLogEntries.push(candidateEntry);
     }
   }
 
@@ -730,10 +838,8 @@ export async function applyReturnAndChallanEmailsToAppData(
   if (needGstr4) saves.push(api.patchAppData('clientify_gstr4_filing_v1', gstr4Patch));
   if (needGstr9) saves.push(api.patchAppData('clientify_gstr9_filing_data_v2', gstr9Patch));
 
-  if (newLogEntries.length > 0) {
-    const prevArr = Array.isArray(existingLog) ? existingLog : [];
-    const seen = new Set(prevArr.map((x: any) => x.mailId));
-    const combinedLog = [...newLogEntries.filter(x => !seen.has(x.mailId)), ...prevArr].slice(0, 250);
+  if (newLogEntries.length > 0 || prevLogCleaned.length !== (Array.isArray(existingLog) ? existingLog.length : 0)) {
+    const combinedLog = dedupeReturnChallanLogList([...newLogEntries, ...prevLogCleaned]).slice(0, 250);
     saves.push(api.saveAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY, combinedLog));
   }
 
@@ -770,11 +876,20 @@ export function notifyMailSyncUpdates(entries: Array<Partial<ChallanReturnMailLo
     seenSet = new Set();
   }
 
-  const fresh = entries.filter(e => e?.mailId && !seenSet.has(e.mailId));
+  const dedupedEntries = dedupeReturnChallanLogList(entries as any[]);
+  const fresh = dedupedEntries.filter(e => {
+    const mid = String(e?.mailId || '').trim();
+    const semKey = buildReturnLogSemanticKey(e);
+    if (mid && seenSet.has(mid)) return false;
+    if (semKey && seenSet.has(`sem:${semKey}`)) return false;
+    return Boolean(mid || semKey);
+  });
   if (fresh.length === 0) return;
 
   fresh.forEach(e => {
-    if (e.mailId) seenSet.add(e.mailId);
+    if (e.mailId) seenSet.add(String(e.mailId));
+    const semKey = buildReturnLogSemanticKey(e);
+    if (semKey) seenSet.add(`sem:${semKey}`);
   });
   try {
     localStorage.setItem(NOTIFIED_MAIL_SYNC_IDS_KEY, JSON.stringify(Array.from(seenSet).slice(-500)));
@@ -890,12 +1005,18 @@ export async function applyChallanLogToPendingReturn(
 }
 
 export async function removeReturnMailLogEntry(
-  log: Pick<ChallanReturnMailLogItem, 'id' | 'mailId'>
+  log: Partial<ChallanReturnMailLogItem>
 ): Promise<ChallanReturnMailLogItem[]> {
   const raw = await api.getAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY).catch(() => []);
   const list: ChallanReturnMailLogItem[] = Array.isArray(raw) ? raw.filter(Boolean) : [];
-  const next = list.filter(
-    item => !(log.id && item.id === log.id) && !(log.mailId && item.mailId === log.mailId)
+  const targetSemKey = buildReturnLogSemanticKey(log);
+  const next = dedupeReturnChallanLogList(
+    list.filter(item => {
+      if (log.id && item.id === log.id) return false;
+      if (log.mailId && item.mailId === log.mailId) return false;
+      if (targetSemKey && buildReturnLogSemanticKey(item) === targetSemKey) return false;
+      return true;
+    })
   );
   await api.saveAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY, next);
   return next;
@@ -929,6 +1050,14 @@ export async function loadCloudMailQueueItems(options?: {
   return res.queueItems;
 }
 
+let activeMailScanPromise: Promise<{
+  queueItems: GstMailQueueItem[];
+  returnsUpdated: number;
+  challansLogged: number;
+  recentLogs: ChallanReturnMailLogItem[];
+}> | null = null;
+let activeMailScanIncludeProcessed = false;
+
 /**
  * Loads full Gmail inbox scan, optionally auto-syncs Return/Challan statuses,
  * and builds the actionable Notice / Reply / Order Mail Queue (hiding processed items).
@@ -946,31 +1075,45 @@ export async function scanGstMailboxAndSyncReturns(options?: {
   challansLogged: number;
   recentLogs: ChallanReturnMailLogItem[];
 }> {
-  const processedIds = await loadProcessedGstMailIds();
-  const skipIds = options?.includeProcessed ? undefined : processedIds;
-  const interactive = !getGoogleAccessToken() || !hasGoogleScope('gmail.readonly');
-
-  const raw = await fetchGstGmailMessages({
-    lookbackDays: options?.lookbackDays,
-    includeAllMail: options?.includeAllMail,
-    maxResults: 500,
-    interactive,
-    skipIds,
-  });
-
-  // Coordinate scan cooldown with Dashboard background watcher so opening Notice & Mail Inbox doesn't trigger a duplicate scan
-  try {
-    localStorage.setItem('clientify_bg_mail_watch_last_ts', String(Date.now()));
-  } catch {
-    // ignore storage errors
+  const wantProcessed = Boolean(options?.includeProcessed);
+  if (activeMailScanPromise && (!wantProcessed || activeMailScanIncludeProcessed)) {
+    return activeMailScanPromise;
   }
 
-  return buildQueueFromMessages(raw, {
-    ...options,
-    clients: options?.clients || [],
-    litigation: options?.litigation || [],
-    processedIdsOverride: processedIds,
-  });
+  activeMailScanIncludeProcessed = wantProcessed;
+  activeMailScanPromise = (async () => {
+    const processedIds = await loadProcessedGstMailIds();
+    const skipIds = options?.includeProcessed ? undefined : processedIds;
+    const interactive = !getGoogleAccessToken() || !hasGoogleScope('gmail.readonly');
+
+    const raw = await fetchGstGmailMessages({
+      lookbackDays: options?.lookbackDays,
+      includeAllMail: options?.includeAllMail,
+      maxResults: 500,
+      interactive,
+      skipIds,
+    });
+
+    // Coordinate scan cooldown with Dashboard background watcher so opening Notice & Mail Inbox doesn't trigger a duplicate scan
+    try {
+      localStorage.setItem('clientify_bg_mail_watch_last_ts', String(Date.now()));
+    } catch {
+      // ignore storage errors
+    }
+
+    return buildQueueFromMessages(raw, {
+      ...options,
+      clients: options?.clients || [],
+      litigation: options?.litigation || [],
+      processedIdsOverride: processedIds,
+    });
+  })();
+
+  try {
+    return await activeMailScanPromise;
+  } finally {
+    activeMailScanPromise = null;
+  }
 }
 
 async function buildQueueFromMessages(
@@ -1003,7 +1146,9 @@ async function buildQueueFromMessages(
     api.getAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY).catch(() => []),
     options?.skipCloudMerge ? Promise.resolve([]) : api.getAppData(CLOUD_MAIL_QUEUE_KEY).catch(() => []),
   ]);
-  const recentLogs: ChallanReturnMailLogItem[] = Array.isArray(recentLogsRaw) ? recentLogsRaw.filter(Boolean) : [];
+  const recentLogs: ChallanReturnMailLogItem[] = dedupeReturnChallanLogList(
+    Array.isArray(recentLogsRaw) ? recentLogsRaw.filter(Boolean) : []
+  );
   const cloudMsgs: RawGmailMessage[] = Array.isArray(cloudQueueRaw) ? cloudQueueRaw : [];
 
   const mergedById = new Map<string, RawGmailMessage>();
@@ -1028,7 +1173,7 @@ async function buildQueueFromMessages(
 
   const allMsgs = Array.from(mergedById.values()).sort((a, b) => b.internalDate - a.internalDate);
 
-  const queueItems: GstMailQueueItem[] = [];
+  const rawQueueItems: GstMailQueueItem[] = [];
   for (const mail of allMsgs) {
     const parsed = parseGstEmailMessage(mail);
     if (
@@ -1043,7 +1188,7 @@ async function buildQueueFromMessages(
     const recommendation = recommendLitigationAction(parsed, matchedClient, litigation);
     const isProcessed = processedIds.has(mail.id);
 
-    queueItems.push({
+    rawQueueItems.push({
       mail,
       parsed,
       matchedClient,
@@ -1053,7 +1198,7 @@ async function buildQueueFromMessages(
   }
 
   return {
-    queueItems,
+    queueItems: dedupeNoticeQueueItems(rawQueueItems),
     returnsUpdated,
     challansLogged,
     recentLogs,

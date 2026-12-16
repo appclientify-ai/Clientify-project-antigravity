@@ -2,8 +2,11 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import zlib from 'zlib';
 import puppeteer from 'puppeteer';
+import {
+  buildChromeExtensionZipBuffer,
+  buildZipArchive,
+} from '../../../shared/extensionZipBuilder.js';
 import {
   buildHistoryFromReturnRecords,
   formatGstAddressObject,
@@ -1779,91 +1782,7 @@ export async function closeGstLoginSession(req, res) {
   return res.json({ closed: true });
 }
 
-/**
- * Pure Node PKZIP builder (no external npm deps) for bundling chrome-extension/ files.
- */
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) {
-      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(buf) {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-export function buildZipArchive(entries) {
-  const localParts = [];
-  const centralParts = [];
-  let offset = 0;
-
-  for (const { name, data } of entries) {
-    const raw = Buffer.isBuffer(data) ? data : Buffer.from(data);
-    const compressed = zlib.deflateRawSync(raw);
-    const nameBuf = Buffer.from(name.replace(/\\/g, '/'), 'utf8');
-    const crc = crc32(raw);
-
-    const localHeader = Buffer.alloc(30);
-    localHeader.writeUInt32LE(0x04034b50, 0);
-    localHeader.writeUInt16LE(20, 4);
-    localHeader.writeUInt16LE(0x0800, 6);
-    localHeader.writeUInt16LE(8, 8);
-    localHeader.writeUInt16LE(0, 10);
-    localHeader.writeUInt16LE(0, 12);
-    localHeader.writeUInt32LE(crc, 14);
-    localHeader.writeUInt32LE(compressed.length, 18);
-    localHeader.writeUInt32LE(raw.length, 22);
-    localHeader.writeUInt16LE(nameBuf.length, 26);
-    localHeader.writeUInt16LE(0, 28);
-
-    localParts.push(localHeader, nameBuf, compressed);
-
-    const centralHeader = Buffer.alloc(46);
-    centralHeader.writeUInt32LE(0x02014b50, 0);
-    centralHeader.writeUInt16LE(20, 4);
-    centralHeader.writeUInt16LE(20, 6);
-    centralHeader.writeUInt16LE(0x0800, 8);
-    centralHeader.writeUInt16LE(8, 10);
-    centralHeader.writeUInt16LE(0, 12);
-    centralHeader.writeUInt16LE(0, 14);
-    centralHeader.writeUInt32LE(crc, 16);
-    centralHeader.writeUInt32LE(compressed.length, 20);
-    centralHeader.writeUInt32LE(raw.length, 24);
-    centralHeader.writeUInt16LE(nameBuf.length, 28);
-    centralHeader.writeUInt16LE(0, 30);
-    centralHeader.writeUInt16LE(0, 32);
-    centralHeader.writeUInt16LE(0, 34);
-    centralHeader.writeUInt16LE(0, 36);
-    centralHeader.writeUInt32LE(0, 38);
-    centralHeader.writeUInt32LE(offset, 42);
-
-    centralParts.push(centralHeader, nameBuf);
-    offset += localHeader.length + nameBuf.length + compressed.length;
-  }
-
-  const centralSize = centralParts.reduce((s, b) => s + b.length, 0);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(0, 4);
-  eocd.writeUInt16LE(0, 6);
-  eocd.writeUInt16LE(entries.length, 8);
-  eocd.writeUInt16LE(entries.length, 10);
-  eocd.writeUInt32LE(centralSize, 12);
-  eocd.writeUInt32LE(offset, 16);
-  eocd.writeUInt16LE(0, 20);
-
-  return Buffer.concat([...localParts, ...centralParts, eocd]);
-}
+export { buildZipArchive };
 
 /**
  * GET /api/gst/extension-bundle.zip
@@ -1871,35 +1790,17 @@ export function buildZipArchive(entries) {
  */
 export async function downloadGstExtensionBundle(_req, res) {
   try {
-    const extRoot = path.resolve(process.cwd(), 'chrome-extension');
-    const relFiles = [
-      'manifest.json',
-      'background.js',
-      'content_clientify.js',
-      'popup.html',
-      'popup.js',
-      'icons/icon16.png',
-      'icons/icon48.png',
-      'icons/icon128.png',
-    ];
-    const entries = [];
-    for (const rel of relFiles) {
-      const fullPath = path.join(extRoot, rel);
-      if (fs.existsSync(fullPath)) {
-        entries.push({
-          name: `clientify-gst-extension/${rel}`,
-          data: fs.readFileSync(fullPath),
-        });
-      }
-    }
-    if (entries.length === 0) {
+    const zipBuffer = buildChromeExtensionZipBuffer();
+    if (!zipBuffer || zipBuffer.length < 100) {
       return res.status(404).json({ error: 'Extension files not found on server.' });
     }
-    const zipBuffer = buildZipArchive(entries);
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', 'attachment; filename="clientify-gst-extension.zip"');
     res.setHeader('Content-Length', String(zipBuffer.length));
     res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Length');
     return res.send(zipBuffer);
   } catch (err) {
     console.error('[GST Extension Zip Error]:', err);

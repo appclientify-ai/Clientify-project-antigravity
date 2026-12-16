@@ -2,6 +2,9 @@ import crypto from 'crypto';
 import { ObjectId } from 'mongodb';
 import { getCollection } from '../db/mongo.js';
 import {
+  buildGstMailSemanticKey,
+  buildReturnLogSemanticKey,
+  dedupeReturnChallanLogList,
   getQuarterMetaForMonth,
   GST_FY_QUARTERS,
   parseGstEmailMessage,
@@ -193,9 +196,20 @@ export async function processWebhookMessagesForTenant({
   ]);
 
   const processedSet = new Set(Array.isArray(processedRaw) ? processedRaw : []);
-  const prevLog = Array.isArray(existingLogRaw) ? existingLogRaw : [];
+  const prevLog = dedupeReturnChallanLogList(Array.isArray(existingLogRaw) ? existingLogRaw : []);
   const loggedMailIds = new Set(prevLog.map((x) => x?.mailId).filter(Boolean));
-  const prevQueue = Array.isArray(existingQueueRaw) ? existingQueueRaw : [];
+  const loggedSemanticKeys = new Set(prevLog.map((x) => buildReturnLogSemanticKey(x)));
+  const prevQueueRaw = Array.isArray(existingQueueRaw) ? existingQueueRaw : [];
+  const queueIdxBySemKey = new Map();
+  const prevQueue = [];
+  for (const pq of prevQueueRaw) {
+    if (!pq || !pq.id) continue;
+    const sk = buildGstMailSemanticKey(pq, parseGstEmailMessage(pq));
+    if (!queueIdxBySemKey.has(sk)) {
+      queueIdxBySemKey.set(sk, prevQueue.length);
+      prevQueue.push(pq);
+    }
+  }
   const queuedMailIds = new Set(prevQueue.map((x) => x?.id).filter(Boolean));
 
   const monthlyPatch = {};
@@ -239,6 +253,26 @@ export async function processWebhookMessagesForTenant({
       }
       const client = matchClientRecord(parsed, clients);
       if (!client || !client.id) continue;
+
+      const preLogSemKey = buildReturnLogSemanticKey({
+        emailType: parsed.emailType,
+        gstin: parsed.gstin || client.gstProfile?.gstin || '',
+        clientId: client.id,
+        returnType: parsed.returnType,
+        fy: parsed.fy,
+        periodLabel: parsed.monthName || parsed.quarterLabel || parsed.fy || '',
+        arn: parsed.arn,
+        cpin: parsed.cpin,
+        amount: parsed.challanAmount,
+        eventDate: parsed.eventDate,
+        subject: mail.subject,
+      });
+      if (preLogSemKey && loggedSemanticKeys.has(preLogSemKey)) {
+        appliedMailIds.push(mailId);
+        loggedMailIds.add(mailId);
+        alreadyProcessedSkipped++;
+        continue;
+      }
 
       const fy = parsed.fy;
       const clientId = client.id;
@@ -412,9 +446,7 @@ export async function processWebhookMessagesForTenant({
       }
 
       if (appliedToModule) {
-        appliedMailIds.push(mailId);
-        loggedMailIds.add(mailId);
-        newLogEntries.push({
+        const logRow = {
           id: `${mailId}_${Date.now()}`,
           mailId,
           emailType: parsed.emailType,
@@ -440,7 +472,16 @@ export async function processWebhookMessagesForTenant({
           gmailUrl: String(mail.gmailUrl || `https://mail.google.com/mail/u/0/#all/${mailId}`),
           appliedToModule,
           syncedAt: new Date().toISOString(),
-        });
+        };
+        appliedMailIds.push(mailId);
+        loggedMailIds.add(mailId);
+        const semKey = buildReturnLogSemanticKey(logRow);
+        if (!loggedSemanticKeys.has(semKey)) {
+          loggedSemanticKeys.add(semKey);
+          newLogEntries.push(logRow);
+        } else {
+          alreadyProcessedSkipped++;
+        }
       }
       continue;
     }
@@ -450,20 +491,35 @@ export async function processWebhookMessagesForTenant({
       parsed.emailType === 'REPLY_FILED' ||
       parsed.emailType === 'ORDER_PASSED'
     ) {
-      if (queuedMailIds.has(mailId)) {
-        // Merge newly attached Drive link if existing queued item lacked one
-        const existingIdx = prevQueue.findIndex((q) => q?.id === mailId);
+      const mailSemKey = buildGstMailSemanticKey(mail, parsed);
+      const existingSemIdx = queueIdxBySemKey.get(mailSemKey);
+      if (queuedMailIds.has(mailId) || existingSemIdx !== undefined) {
         const incomingAtts = Array.isArray(mail.attachments) ? mail.attachments : [];
-        if (existingIdx >= 0 && incomingAtts.some((a) => a?.driveUrl) && !(prevQueue[existingIdx]?.attachments || []).some((a) => a?.driveUrl)) {
-          prevQueue[existingIdx] = {
-            ...prevQueue[existingIdx],
-            attachments: incomingAtts,
-          };
+        if (existingSemIdx !== undefined && existingSemIdx < 0) {
+          const newIdx = -1 - existingSemIdx;
+          if (newIdx >= 0 && newIdx < newQueueEntries.length && incomingAtts.some((a) => a?.driveUrl) && !(newQueueEntries[newIdx]?.attachments || []).some((a) => a?.driveUrl)) {
+            newQueueEntries[newIdx] = {
+              ...newQueueEntries[newIdx],
+              attachments: incomingAtts,
+            };
+          }
+        } else {
+          const existingIdx = existingSemIdx !== undefined ? existingSemIdx : prevQueue.findIndex((q) => q?.id === mailId);
+          if (existingIdx >= 0 && incomingAtts.some((a) => a?.driveUrl) && !(prevQueue[existingIdx]?.attachments || []).some((a) => a?.driveUrl)) {
+            prevQueue[existingIdx] = {
+              ...prevQueue[existingIdx],
+              attachments: incomingAtts,
+            };
+          }
         }
+        if (!queuedMailIds.has(mailId)) {
+          appliedMailIds.push(mailId);
+        }
+        alreadyProcessedSkipped++;
         continue;
       }
       queuedMailIds.add(mailId);
-      newQueueEntries.push({
+      const entryObj = {
         id: mailId,
         threadId: String(mail.threadId || mailId),
         internalDate: Number(mail.internalDate || Date.now()),
@@ -488,7 +544,9 @@ export async function processWebhookMessagesForTenant({
         gmailUrl: String(mail.gmailUrl || `https://mail.google.com/mail/u/0/#all/${mailId}`),
         queuedAt: new Date().toISOString(),
         source: 'cloud_webhook',
-      });
+      };
+      queueIdxBySemKey.set(mailSemKey, -1 - newQueueEntries.length);
+      newQueueEntries.push(entryObj);
     }
   }
 
@@ -499,8 +557,8 @@ export async function processWebhookMessagesForTenant({
   if (needGstr4) ops.push(patchAppDataVal(itemsColl, userMatches, creatorId, creatorName, 'clientify_gstr4_filing_v1', gstr4Patch));
   if (needGstr9) ops.push(patchAppDataVal(itemsColl, userMatches, creatorId, creatorName, 'clientify_gstr9_filing_data_v2', gstr9Patch));
 
-  if (newLogEntries.length > 0) {
-    const combinedLog = [...newLogEntries, ...prevLog].slice(0, 250);
+  if (newLogEntries.length > 0 || prevLog.length !== (Array.isArray(existingLogRaw) ? existingLogRaw.length : 0)) {
+    const combinedLog = dedupeReturnChallanLogList([...newLogEntries, ...prevLog]).slice(0, 250);
     ops.push(saveAppDataVal(itemsColl, userMatches, creatorId, creatorName, CHALLAN_RETURN_LOG_KEY, combinedLog));
   }
 

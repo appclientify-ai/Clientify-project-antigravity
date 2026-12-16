@@ -38,7 +38,6 @@ const VIEW_COLORS: Record<string, string> = {
   'compliance-taxaudit': 'text-teal-600 dark:text-teal-400',
 
   // Litigation & Appeals
-  'lit-notice-mail': 'text-indigo-600 dark:text-indigo-400',
   'lit-notice-pending': 'text-rose-600 dark:text-rose-400',
   'lit-notice-filed': 'text-rose-600 dark:text-rose-400',
   'lit-notice-drop': 'text-rose-600 dark:text-rose-400',
@@ -63,6 +62,8 @@ const VIEW_COLORS: Record<string, string> = {
   'misc-work': 'text-cyan-600 dark:text-cyan-400',
 
   // Administration
+  'lit-notice-mail': 'text-indigo-600 dark:text-indigo-400',
+  'admin-birthdays': 'text-pink-600 dark:text-pink-400',
   'messenger': 'text-blue-600 dark:text-blue-400',
   'reminders': 'text-amber-600 dark:text-amber-400',
   'admin-invoices': 'text-emerald-600 dark:text-emerald-400',

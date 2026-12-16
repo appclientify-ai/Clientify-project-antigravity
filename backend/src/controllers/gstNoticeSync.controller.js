@@ -226,15 +226,17 @@ function classifyOrderOutcome(orderObjs, parsedList, statusText, summaryText) {
     ...orderObjs.map(o => `${o.formType || ''} ${o.statusText || ''} ${o.remarks || ''} ${o.textContent || ''}`),
   ].join(' ');
 
-  const totalDemand = orderObjs
+  const explicitOrderDemand = orderObjs
     .map(o => parseNumericAmount(o.totalDemandAmount))
-    .concat(parsedList.map(p => p.totalDemandAmount))
-    .find(v => v !== undefined);
+    .find(v => v !== undefined && v > 0);
+  const totalDemand =
+    explicitOrderDemand ??
+    parsedList.map(p => parseNumericAmount(p.totalDemandAmount)).find(v => v !== undefined);
 
   const hasDropHint = Boolean(
     parsedList.some(p => p.suggestedStatus === 'Drop') ||
     /ASMT-?12|DRC-?05/i.test(combinedText) ||
-    /\b(?:proceedings?\s+dropped|order\s+dropped|drop\s+order|dropped|no\s+further\s+action|satisfactory|appeal\s+allowed|relief\s+granted|complete\s+relief|set\s+aside|quashed|annulled|nil\s+demand)\b/i.test(combinedText)
+    /\b(?:order\s+of\s+acceptance|accepted\s+reply|reply\s+accepted|acceptance\s+of\s+reply|proceedings?\s+dropped|order\s+dropped|drop\s+order|dropped|no\s+further\s+action|satisfactory|appeal\s+allowed|relief\s+granted|complete\s+relief|set\s+aside|quashed|annulled|nil\s+demand)\b/i.test(combinedText)
   );
 
   const hasDemandForm = Boolean(
@@ -242,7 +244,7 @@ function classifyOrderOutcome(orderObjs, parsedList, statusText, summaryText) {
     parsedList.some(p => /DRC-07|APL-04/i.test(p.formType || ''))
   );
 
-  if (hasDropHint && !(totalDemand && totalDemand > 0 && hasDemandForm)) {
+  if (hasDropHint && !(explicitOrderDemand && hasDemandForm)) {
     return 'Drop';
   }
   return 'Demand';
@@ -420,12 +422,28 @@ export async function reconcilePortalNoticeCases({
       appealFiledIso
     );
 
+    const hearingDatesFromNotices = parsedNotices
+      .filter(
+        p =>
+          p.raw?.hearingDate ||
+          /hearing|personal\s*hearing|adjourn|\bph\b|reminder/i.test(
+            `${p.raw?.description || ''} ${p.raw?.textContent || ''}`
+          )
+      )
+      .map(
+        p =>
+          p.raw?.hearingDate ||
+          p.parsed?.hearingDate ||
+          extractAllDatesMaxIso(p.raw?.textContent || p.raw?.description)
+      );
+
     const latestHearingIso = maxIsoDate(
       rawCase.latestHearingDate,
       rawCase.hearingDate,
       ...parsedHearings.map(
         p => p.raw?.hearingDate || p.parsed?.hearingDate || extractAllDatesMaxIso(p.raw?.textContent || p.raw?.remarks)
       ),
+      ...hearingDatesFromNotices,
       latestOrder?.parsed?.hearingDate
     );
 
@@ -536,21 +554,26 @@ export async function reconcilePortalNoticeCases({
     const matched = matchInfo?.record || null;
 
     const portalStatusRaw = cleanStr(rawCase.statusText || rawCase.portalStatus || '');
+    const isRecommendedSec73 = Boolean(
+      rawCase.recommendedToSection ||
+      /\brecommend(?:ed|ation)?\b.*\b(?:73|74|u\/s\s*7[34]|adjudicat|drc-?01)\b|\b(?:73|74)\s+initiated/i.test(portalStatusRaw)
+    );
     const hasReplyEvidence = Boolean(
       replies.length > 0 ||
         appeals.length > 0 ||
         appealFiledIso ||
         replyFiledIso ||
         replyReferenceNo ||
-        /reply\s*(?:filed|submitted|acknowledged)|appeal\s*filed|apl-?0[12]|hearing|submission/i.test(portalStatusRaw)
+        /reply\s*(?:filed|submitted|acknowledged)|appeal\s*filed|apl-?0[12]|hearing|submission|accepted\s+reply|reply\s+accepted/i.test(portalStatusRaw)
     );
     const hasOrderEvidence = Boolean(
       orders.length > 0 ||
         orderIso ||
         oioRefNo ||
-        /order\s*(?:issued|passed|dropped|confirmed)|adjudicat|dropped|drop\s+order|appeal\s+allowed|relief\s+granted|demand\s*created|drc-?07|asmt-?12|apl-?04/i.test(
-          `${portalStatusRaw} ${rawCase.type || ''} ${rawCase.formType || ''}`
-        )
+        (!isRecommendedSec73 &&
+          /(?:order\s+of\s+acceptance|accepted\s+reply|reply\s+accepted|acceptance\s+of\s+reply|order\s*(?:issued|passed|dropped|confirmed)|adjudicat|dropped|drop\s+order|appeal\s+allowed|relief\s+granted|demand\s*(?:order|created|confirmed)|order\s+of\s+determination|order\s+creating\s+demand|drc-?07|asmt-?12|apl-?04)/i.test(
+            `${portalStatusRaw} ${rawCase.type || ''} ${rawCase.formType || ''}`
+          ))
     );
 
     const caseMaxEventIso = maxIsoDate(
@@ -587,17 +610,36 @@ export async function reconcilePortalNoticeCases({
         (rawCase.lastUpdatedDate && normalizeGstDateToISO(rawCase.lastUpdatedDate) > effectiveCutoffIso)
     );
 
+    const existingHearingDocKeys = new Set(
+      (Array.isArray(matched?.portalDocuments) ? matched.portalDocuments : [])
+        .filter(d => d && /hearing|reminder/i.test(`${d.tab || ''} ${d.title || ''}`))
+        .map(d => `${cleanStr(d.refNo || '').toUpperCase()}|${normalizeGstDateToISO(d.date)}|${cleanStr(d.fileName || '').toLowerCase()}`)
+    );
+    const hasNewHearingDocForExisting = Boolean(
+      matched &&
+        Array.isArray(rawCase.portalDocuments) &&
+        rawCase.portalDocuments.some(d => {
+          if (!d) return false;
+          const isH =
+            d.tab === 'Hearing' ||
+            /hearing|personal\s*hearing|reminder/i.test(`${d.title || ''} ${d.textContent || ''}`);
+          if (!isH) return false;
+          const dk = `${cleanStr(d.refNo || '').toUpperCase()}|${normalizeGstDateToISO(d.date)}|${cleanStr(d.fileName || '').toLowerCase()}`;
+          return !existingHearingDocKeys.has(dk) && Boolean(d.pdfBase64 || d.refNo || d.date);
+        })
+    );
     const hasNewHearingDateForExisting = Boolean(
-      matched && latestHearingIso && latestHearingIso !== normalizeGstDateToISO(matched.hearingDate)
+      (matched && latestHearingIso && latestHearingIso !== normalizeGstDateToISO(matched.hearingDate)) ||
+      hasNewHearingDocForExisting
     );
     const hasNewFiledDateForExisting = Boolean(
       matched && (appealFiledIso || replyFiledIso) && (appealFiledIso || replyFiledIso) !== normalizeGstDateToISO(matched.filedDate)
     );
     const hasNewReplyPdfForExisting = Boolean(
-      matched && (latestReply?.raw?.pdfBase64 || latestAppeal?.raw?.pdfBase64) && !matched.replyDocData
+      matched && (latestReply?.raw?.pdfBase64 || latestAppeal?.raw?.pdfBase64) && !(matched.replyDocData || matched._hasReplyDoc)
     );
     const hasNewOrderPdfForExisting = Boolean(
-      matched && latestOrder?.raw?.pdfBase64 && !matched.orderDocData
+      matched && latestOrder?.raw?.pdfBase64 && !(matched.orderDocData || matched._hasOrderDoc)
     );
     const portalDueCandidate =
       normalizeGstDateToISO(rawCase.dueDate) ||
@@ -806,6 +848,9 @@ export async function reconcilePortalNoticeCases({
     const orderPdfName =
       cleanStr(latestOrder?.raw?.fileName) || `${oioRefNo || merged.referenceNo}_Order.pdf`;
 
+    const latestHearingPdf =
+      parsedHearings.map(p => p.raw).filter(r => r && r.pdfBase64).pop() || null;
+
     const preferSingleStagePdf = Boolean(rawCase.preferSingleStagePdf);
     if (preferSingleStagePdf) {
       if (orderPdf) {
@@ -824,13 +869,17 @@ export async function reconcilePortalNoticeCases({
         merged.noticeDocClearedForOrder = true;
         pdfAttachedCount++;
       } else {
-        const chosenNoticePdf = noticePdf || intimationPdf;
-        const chosenNoticeName = noticePdf ? noticePdfName : intimationPdfName;
+        const chosenNoticePdf = noticePdf || intimationPdf || latestHearingPdf?.pdfBase64 || '';
+        const chosenNoticeName = noticePdf
+          ? noticePdfName
+          : intimationPdf
+            ? intimationPdfName
+            : cleanStr(latestHearingPdf?.fileName) || `${merged.referenceNo}_Hearing_Notice.pdf`;
         delete merged.intimationDocData;
         delete merged.intimationDocName;
         delete merged.replyDocData;
         delete merged.replyDocName;
-        if (chosenNoticePdf && (!matched?.activeDocData || matched.activeDocType !== 'Order')) {
+        if (chosenNoticePdf && (!(matched?.activeDocData || matched?._hasActiveDoc) || matched.activeDocType !== 'Order')) {
           merged.noticeDocData = chosenNoticePdf;
           merged.noticeDocName = chosenNoticeName;
           merged.activeDocType = 'Notice';
@@ -870,17 +919,17 @@ export async function reconcilePortalNoticeCases({
         merged.activeDocSavedAt = new Date().toISOString();
         if (matched?.activeDocType === 'Notice') merged.noticeDocClearedForOrder = true;
         pdfAttachedCount++;
-      } else if (noticePdf && (!matched?.activeDocData || matched.activeDocType !== 'Order')) {
+      } else if (noticePdf && (!(matched?.activeDocData || matched?._hasActiveDoc) || matched.activeDocType !== 'Order')) {
         merged.activeDocType = 'Notice';
         merged.activeDocData = noticePdf;
         merged.activeDocName = noticePdfName;
         merged.activeDocSavedAt = new Date().toISOString();
-      } else if (intimationPdf && !matched?.activeDocData) {
+      } else if (intimationPdf && !(matched?.activeDocData || matched?._hasActiveDoc)) {
         merged.activeDocType = 'Notice';
         merged.activeDocData = intimationPdf;
         merged.activeDocName = intimationPdfName;
         merged.activeDocSavedAt = new Date().toISOString();
-      } else if (replyPdf && !matched?.activeDocData) {
+      } else if (replyPdf && !(matched?.activeDocData || matched?._hasActiveDoc)) {
         merged.activeDocType = 'Notice';
         merged.activeDocData = replyPdf;
         merged.activeDocName = replyPdfName;
@@ -903,14 +952,14 @@ export async function reconcilePortalNoticeCases({
       const keepPdfData = preferSingleStagePdf
         ? (orderPdf
             ? d.tab === 'Order'
-            : (d.tab === 'Notice' || (!noticePdf && d.tab === 'Intimation')))
+            : (d.tab === 'Notice' || d.tab === 'Hearing' || (!noticePdf && d.tab === 'Intimation')))
         : true;
       const effectivePdf = keepPdfData ? (d.pdfBase64 || undefined) : undefined;
       if (preferSingleStagePdf && !effectivePdf && !d.textContent) continue;
       const key = `${d.tab || 'Notice'}|${d.fileName || d.refNo || ''}`;
       if (docKeys.has(key)) {
         const idx = combinedPortalDocs.findIndex(x => `${x.tab}|${x.fileName || x.refNo || ''}` === key);
-        if (idx >= 0 && !combinedPortalDocs[idx].dataUrl && effectivePdf) {
+        if (idx >= 0 && !combinedPortalDocs[idx].dataUrl && !combinedPortalDocs[idx]._hasDataUrl && effectivePdf) {
           combinedPortalDocs[idx] = {
             ...combinedPortalDocs[idx],
             dataUrl: effectivePdf,
@@ -931,7 +980,11 @@ export async function reconcilePortalNoticeCases({
       });
     }
     if (combinedPortalDocs.length > 0) {
-      merged.portalDocuments = combinedPortalDocs;
+      merged.portalDocuments = combinedPortalDocs.map(d => {
+        if (!d || typeof d !== 'object') return d;
+        const { _hasDataUrl: _drop, ...clean } = d;
+        return clean;
+      });
     } else if (latestAppeal?.raw?.textContent && !merged.caseHistory) {
       merged.caseHistory = cleanStr(latestAppeal.raw.textContent).slice(0, 600);
     }
@@ -943,7 +996,12 @@ export async function reconcilePortalNoticeCases({
       merged.remarks = matched?.remarks ? `${matched.remarks}\n${summaryTag}` : summaryTag;
     }
 
-    // Remove empty undefined fields cleanly
+    // Remove temporary compaction flags & empty undefined fields cleanly
+    delete merged._hasActiveDoc;
+    delete merged._hasNoticeDoc;
+    delete merged._hasReplyDoc;
+    delete merged._hasOrderDoc;
+    delete merged._hasIntimationDoc;
     Object.keys(merged).forEach(k => {
       if (merged[k] === undefined || merged[k] === '') delete merged[k];
     });
@@ -1079,13 +1137,16 @@ export async function reconcilePortalNoticeCases({
     }
   }
 
-  // Pass 1.5B: Consolidate Sec 61 (ASMT-10 WITHOUT Order) -> Sec 73/74 (DRC-01) for the SAME Financial Year (FY)
+  // Pass 1.5B: Consolidate Sec 61 (ASMT-10 WITHOUT Order or "Recommended to 73") -> Sec 73/74 (DRC-01) for SAME Financial Year (FY)
   // so a Sec 61 scrutiny notice escalated to Sec 73 in the same FY is NOT created twice!
   const isSec61NoOrder = (rec) => {
     if (!rec || (rec.category || 'Notice') !== 'Notice') return false;
     const secNorm = normalizeSectionToken(rec.section);
     const is61 = secNorm === '61' || /ASMT-?1[01]/i.test(`${rec.formType || ''} ${rec.referenceNo || ''}`);
     if (!is61) return false;
+    if (/\brecommend(?:ed|ation)?\b.*\b(?:73|74|adjudicat|drc-?01)\b/i.test(`${rec.remarks || ''} ${rec.portalStatus || ''}`)) {
+      return true;
+    }
     const hasFinalOrder = Boolean(
       rec.orderDate ||
         rec.orderDocData ||
@@ -1109,25 +1170,52 @@ export async function reconcilePortalNoticeCases({
     const fy61 = normalizeGstFinancialYear(rec61.taxPeriod);
     if (!fy61) continue;
 
-    // Look for a matching Sec 73/74 Notice in the SAME client & SAME FY (queued save first, then existingRecords)
-    const target73Save = recordsToSave.find(
-      (s, j) =>
-        j !== i &&
-        !mergedSec61Indices.has(j) &&
-        isSec73Or74(s?.record) &&
-        (!clientId || !s.record.clientId || s.record.clientId === clientId) &&
-        normalizeGstFinancialYear(s.record.taxPeriod) === fy61
+    const d61Issued = normalizeGstDateToISO(rec61.issuedDate);
+    const d61Due = normalizeGstDateToISO(rec61.dueDate) || d61Issued;
+    const isAfterSec61Timeline = (r73) => {
+      const d73 = normalizeGstDateToISO(r73?.issuedDate || r73?.oioDate);
+      if (!d73 || !d61Issued) return true;
+      return d73 >= d61Issued;
+    };
+    const sortBySec61Match = (list) =>
+      [...list].sort((a, b) => {
+        const ra = a?.record || a;
+        const rb = b?.record || b;
+        const da = normalizeGstDateToISO(ra?.issuedDate || '');
+        const db = normalizeGstDateToISO(rb?.issuedDate || '');
+        const pa = d61Due && da && da >= d61Due ? 1 : 0;
+        const pb = d61Due && db && db >= d61Due ? 1 : 0;
+        if (pa !== pb) return pb - pa;
+        return da.localeCompare(db);
+      });
+
+    // Look for a matching Sec 73/74 Notice (DRC-01) in SAME client, SAME Tax Period (FY), issued after Sec 61
+    const candidates73Save = sortBySec61Match(
+      recordsToSave.filter(
+        (s, j) =>
+          j !== i &&
+          !mergedSec61Indices.has(j) &&
+          isSec73Or74(s?.record) &&
+          (!clientId || !s.record.clientId || s.record.clientId === clientId) &&
+          normalizeGstFinancialYear(s.record.taxPeriod) === fy61 &&
+          isAfterSec61Timeline(s.record)
+      )
     );
-    const target73Existing = !target73Save
-      ? workingRecords.find(
-          w =>
-            w &&
-            w !== rec61 &&
-            isSec73Or74(w) &&
-            (!clientId || !w.clientId || w.clientId === clientId) &&
-            normalizeGstFinancialYear(w.taxPeriod) === fy61
+    const target73Save = candidates73Save[0] || null;
+    const candidates73Existing = !target73Save
+      ? sortBySec61Match(
+          workingRecords.filter(
+            w =>
+              w &&
+              w !== rec61 &&
+              isSec73Or74(w) &&
+              (!clientId || !w.clientId || w.clientId === clientId) &&
+              normalizeGstFinancialYear(w.taxPeriod) === fy61 &&
+              isAfterSec61Timeline(w)
+          )
         )
-      : null;
+      : [];
+    const target73Existing = candidates73Existing[0] || null;
 
     const target73Rec = target73Save?.record || target73Existing || null;
     if (!target73Rec) continue;
@@ -1147,7 +1235,10 @@ export async function reconcilePortalNoticeCases({
           ? [{ tab: 'Reply', title: `Sec 61 Reply (${rec61.referenceNo})`, refNo: rec61.replyReferenceNo || rec61.referenceNo, date: rec61.filedDate, fileName: rec61.replyDocName || `${rec61.referenceNo}_ASMT11.pdf`, dataUrl: rec61.replyDocData }]
           : []),
       ]),
-      remarks: [target73Rec.remarks, `Merged Sec 61 (${rec61.referenceNo || 'ASMT-10'}) into Sec 73 (${target73Rec.referenceNo || 'DRC-01'}) for FY ${fy61}.`]
+      remarks: [
+        target73Rec.remarks,
+        `Merged Sec 61 ASMT-10 (${rec61.referenceNo || 'Sec 61'}${rec61.issuedDate ? `, Notice ${rec61.issuedDate}` : ''}${rec61.dueDate ? `, Due ${rec61.dueDate}` : ''}${rec61.filedDate ? `, Reply ${rec61.filedDate}` : ''}) into Sec 73 (${target73Rec.referenceNo || 'DRC-01'}) for Tax Period FY ${fy61}.`,
+      ]
         .filter(Boolean)
         .join('\n'),
     };
@@ -1334,6 +1425,41 @@ export async function reconcilePortalNoticeCases({
           nRec.portalDocuments = mergeDocsUnique(nRec.portalDocuments, appealDocs);
         }
       }
+    }
+  }
+
+  // Strict target isolation: when fetching one specific Notice/Appeal, keep ONLY entries matching that target!
+  if (targetNotice && (targetNotice.id || targetNotice.referenceNo)) {
+    const targetId = cleanStr(targetNotice.id);
+    const targetRefTokens = new Set(
+      [
+        targetNotice.referenceNo,
+        targetNotice.caseNo,
+        targetNotice.arn,
+        targetNotice.oioRefNo,
+        targetNotice.replyReferenceNo,
+        targetNotice.demandId,
+      ]
+        .map(x => cleanStr(x).toUpperCase())
+        .filter(x => x && x.length >= 4)
+    );
+    const directMatches = recordsToSave.filter(saveItem => {
+      const rec = saveItem?.record;
+      if (!rec) return false;
+      if (targetId && (rec.id === targetId || saveItem.matchedNoticeSummary?.id === targetId)) return true;
+      const recTokens = [rec.referenceNo, rec.caseId, rec.caseNo, rec.arn, rec.oioRefNo, rec.replyReferenceNo, rec.demandId]
+        .map(x => cleanStr(x).toUpperCase())
+        .filter(Boolean);
+      return recTokens.some(t => targetRefTokens.has(t));
+    });
+    if (directMatches.length > 0) {
+      recordsToSave.length = 0;
+      recordsToSave.push(...directMatches);
+    } else if (recordsToSave.length > 1) {
+      const sameCatOnly = recordsToSave.filter(s => (s.record?.category || 'Notice') === (targetNotice.category || scopeCategory));
+      const picked = (sameCatOnly.length > 0 ? sameCatOnly : recordsToSave).slice(0, 1);
+      recordsToSave.length = 0;
+      recordsToSave.push(...picked);
     }
   }
 

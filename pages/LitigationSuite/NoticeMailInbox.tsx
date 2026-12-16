@@ -21,6 +21,7 @@ import {
   ChallanReturnMailLogItem,
   CHALLAN_AND_RETURN_MAIL_LOG_KEY,
   clearReturnMailLogEntries,
+  dedupeNoticeQueueItems,
   GstMailQueueItem,
   loadCloudMailQueueItems,
   notifyMailSyncUpdates,
@@ -29,7 +30,7 @@ import {
   syncLitigationEmailItem,
 } from '../../services/gstMailSyncService';
 import { getStatusLabel } from '../Compliance/GSTReturn/filinglogic/MonthlyFilingLogic';
-import { getQuarterMetaForMonth } from '../../shared/gstPortalParser';
+import { dedupeReturnChallanLogList, getQuarterMetaForMonth } from '../../shared/gstPortalParser';
 import { syncDeadlineToGoogleCalendar } from '../../services/googleCalendar';
 import { formatDate } from '../../dateUtils';
 import { toast } from 'sonner';
@@ -176,7 +177,13 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
       quarterly: quarterlyRes && typeof quarterlyRes === 'object' ? quarterlyRes : {},
       composition: compRes && typeof compRes === 'object' ? compRes : {},
     });
-    if (Array.isArray(logs)) setRecentLogs(logs.filter(Boolean));
+    if (Array.isArray(logs)) {
+      const cleanedLogs = dedupeReturnChallanLogList(logs.filter(Boolean));
+      setRecentLogs(cleanedLogs);
+      if (cleanedLogs.length < logs.filter(Boolean).length) {
+        api.saveAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY, cleanedLogs).catch(() => {});
+      }
+    }
     const loadedVault = await loadGoogleVaultSettings();
     setVaultSettings(loadedVault);
     setAutoHideFiledChallans(loadedVault.autoHideFiledChallans ?? true);
@@ -188,7 +195,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
       litigation: lList || [],
     }).catch(() => []);
     if (cloudQueued.length > 0) {
-      setQueueItems(cloudQueued);
+      setQueueItems(dedupeNoticeQueueItems(cloudQueued));
     }
     return { cList: cList || [], lList: lList || [] };
   }, []);
@@ -211,8 +218,8 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
           includeProcessed: showProcessed,
         });
 
-        setQueueItems(res.queueItems);
-        setRecentLogs(Array.isArray(res.recentLogs) ? res.recentLogs.filter(Boolean) : []);
+        setQueueItems(dedupeNoticeQueueItems(res.queueItems));
+        setRecentLogs(dedupeReturnChallanLogList(Array.isArray(res.recentLogs) ? res.recentLogs.filter(Boolean) : []));
         const [mMap, qMap, cMap] = await Promise.all([
           api.getAppData('clientify_monthly_filing_v3').catch(() => ({})),
           api.getAppData('clientify_quarterly_filing_v3').catch(() => ({})),
@@ -232,9 +239,9 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
         queryClient.invalidateQueries();
 
         if (!silent) {
-          const pendingCount = res.queueItems.filter(x => !x.isProcessed).length;
+          const pendingCnt = dedupeNoticeQueueItems(res.queueItems).filter(x => !x.isProcessed).length;
           toast.success(
-            `Scan complete: ${pendingCount} Notice/Order mail(s), ${res.returnsUpdated} Return(s) & ${res.challansLogged} Challan(s) auto-synced.`
+            `Scan complete: ${pendingCnt} Notice/Order mail(s), ${res.returnsUpdated} Return(s) & ${res.challansLogged} Challan(s) auto-synced.`
           );
         } else if (res.returnsUpdated > 0 || res.challansLogged > 0) {
           toast.success(
@@ -279,8 +286,8 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
         })
           .then(res => {
             if (cancelled) return;
-            setQueueItems(res.queueItems);
-            setRecentLogs(Array.isArray(res.recentLogs) ? res.recentLogs.filter(Boolean) : []);
+            setQueueItems(dedupeNoticeQueueItems(res.queueItems));
+            setRecentLogs(dedupeReturnChallanLogList(Array.isArray(res.recentLogs) ? res.recentLogs.filter(Boolean) : []));
             setScanSummary({
               returnsUpdated: res.returnsUpdated,
               challansLogged: res.challansLogged,
@@ -327,9 +334,10 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
         matchedRecord: item.recommendation.matchedRecord,
       });
 
-      // Remove immediately from active queue so user sees it cleared on success
+      // Remove immediately from active queue (including any collapsed duplicate mail IDs)
+      const clearedIdSet = new Set([item.mail.id, ...(item.duplicateMailIds || [])]);
       setQueueItems(prev =>
-        prev.map(q => (q.mail.id === item.mail.id ? { ...q, isProcessed: true } : q))
+        prev.map(q => (clearedIdSet.has(q.mail.id) ? { ...q, isProcessed: true } : q))
       );
 
       // Refresh litigation list so next items match updated records
@@ -350,10 +358,15 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
     }
   };
 
-  const handleDismissMail = async (mailId: string) => {
-    await markGstMailIdsProcessed([mailId]);
+  const handleDismissMail = async (itemOrId: GstMailQueueItem | string) => {
+    const item = typeof itemOrId === 'string' ? queueItems.find(q => q.mail.id === itemOrId) : itemOrId;
+    const idsToMark = item
+      ? Array.from(new Set([item.mail.id, ...(item.duplicateMailIds || [])].filter(Boolean)))
+      : [String(itemOrId)];
+    await markGstMailIdsProcessed(idsToMark);
+    const idSet = new Set(idsToMark);
     setQueueItems(prev =>
-      prev.map(q => (q.mail.id === mailId ? { ...q, isProcessed: true } : q))
+      prev.map(q => (idSet.has(q.mail.id) ? { ...q, isProcessed: true } : q))
     );
     toast.info('Mail dismissed from active queue');
   };
@@ -388,8 +401,9 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
             res.savedRecord,
             ...currentLit.filter(r => r.id !== res.savedRecord.id),
           ];
+          const clearedSet = new Set([item.mail.id, ...(item.duplicateMailIds || [])]);
           setQueueItems(prev =>
-            prev.map(q => (q.mail.id === item.mail.id ? { ...q, isProcessed: true } : q))
+            prev.map(q => (clearedSet.has(q.mail.id) ? { ...q, isProcessed: true } : q))
           );
         } catch {
           // Continue remaining items
@@ -546,10 +560,10 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
     openWhatsAppOrCopy(phone, lines.join('\n'), log?.clientName || 'Client');
   };
 
-  const activeQueue = useMemo(
-    () => (showProcessed ? queueItems : queueItems.filter(q => !q.isProcessed)),
-    [queueItems, showProcessed]
-  );
+  const activeQueue = useMemo(() => {
+    const deduped = dedupeNoticeQueueItems(queueItems);
+    return showProcessed ? deduped : deduped.filter(q => !q.isProcessed);
+  }, [queueItems, showProcessed]);
 
   const filteredQueue = useMemo(() => {
     const s = search.toLowerCase().trim();
@@ -622,16 +636,19 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
     [filingMaps, filedPeriodKeysFromLogs]
   );
 
-  const visibleLogsBase = useMemo(() => {
+  const dedupedLogs = useMemo(() => {
     const safeList = (Array.isArray(recentLogs) ? recentLogs : []).filter(Boolean);
-    if (!autoHideFiledChallans) return safeList;
-    return safeList.filter(l => !isChallanLogFiled(l));
-  }, [recentLogs, autoHideFiledChallans, isChallanLogFiled]);
+    return dedupeReturnChallanLogList(safeList);
+  }, [recentLogs]);
+
+  const visibleLogsBase = useMemo(() => {
+    if (!autoHideFiledChallans) return dedupedLogs;
+    return dedupedLogs.filter(l => !isChallanLogFiled(l));
+  }, [dedupedLogs, autoHideFiledChallans, isChallanLogFiled]);
 
   const hiddenFiledChallanCount = useMemo(() => {
-    const safeList = (Array.isArray(recentLogs) ? recentLogs : []).filter(Boolean);
-    return Math.max(0, safeList.length - visibleLogsBase.length);
-  }, [recentLogs, visibleLogsBase]);
+    return Math.max(0, dedupedLogs.length - visibleLogsBase.length);
+  }, [dedupedLogs, visibleLogsBase]);
 
   const filteredLogs = useMemo(() => {
     const s = search.toLowerCase().trim();
@@ -654,7 +671,10 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
     });
   }, [visibleLogsBase, search]);
 
-  const pendingCount = useMemo(() => queueItems.filter(q => !q.isProcessed).length, [queueItems]);
+  const pendingCount = useMemo(
+    () => dedupeNoticeQueueItems(queueItems).filter(q => !q.isProcessed).length,
+    [queueItems]
+  );
 
   return (
     <div className="h-full flex flex-col gap-4 pb-6 animate-in fade-in duration-300">
@@ -1154,7 +1174,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDismissMail(item.mail.id)}
+                            onClick={() => handleDismissMail(item)}
                             className="h-9 px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600 text-xs font-bold cursor-pointer"
                             title="Dismiss from inbox queue"
                           >

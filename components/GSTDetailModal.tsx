@@ -46,6 +46,17 @@ const GSTDetailModal: React.FC<GSTDetailModalProps> = ({ isOpen, onClose, client
     setLocalClient(client);
   }, [client]);
 
+  useEffect(() => {
+    const onPasswordUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.client && detail.portal === 'gst' && localClient && detail.clientId === localClient.id) {
+        setLocalClient(detail.client);
+      }
+    };
+    window.addEventListener('clientify_portal_password_updated', onPasswordUpdated);
+    return () => window.removeEventListener('clientify_portal_password_updated', onPasswordUpdated);
+  }, [localClient?.id]);
+
   // Handle ESC key to close modal
   useEffect(() => {
     if (!isOpen) return;

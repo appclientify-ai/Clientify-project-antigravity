@@ -99,6 +99,41 @@ export const normalizeItSyncPayload = async (req, res) => {
       if (pdfText) returnPdfParsed = parseItrDocumentText(pdfText);
     }
 
+    const rawByAy = ext.returnPdfsByAy && typeof ext.returnPdfsByAy === 'object' ? ext.returnPdfsByAy : {};
+    const returnPdfsByAy = {};
+    for (const [declAy, docObj] of Object.entries(rawByAy)) {
+      if (!docObj?.base64) continue;
+      let verifiedAy = '';
+      try {
+        const txt = await tryParsePdfBase64WithCandidates(
+          docObj.base64,
+          docObj.fileName || `ITR_${declAy}.pdf`,
+          pan,
+          dob
+        );
+        if (txt) {
+          const p = parseItrDocumentText(txt);
+          if (p.assessmentYear) verifiedAy = normalizeAssessmentYear(p.assessmentYear);
+        }
+      } catch {}
+      const targetKey = verifiedAy || normalizeAssessmentYear(docObj.ay || declAy);
+      if (!targetKey) continue;
+      returnPdfsByAy[targetKey] = {
+        base64: docObj.base64,
+        fileName: docObj.fileName || `ITR_${targetKey}.pdf`,
+        parsedAy: verifiedAy || targetKey,
+      };
+    }
+
+    const returnPdfParsedAy = returnPdfParsed.assessmentYear
+      ? normalizeAssessmentYear(returnPdfParsed.assessmentYear)
+      : '';
+    const returnPdfAy =
+      returnPdfParsedAy ||
+      normalizeAssessmentYear(ext.returnPdfAy || '') ||
+      Object.keys(returnPdfsByAy)[0] ||
+      '';
+
     let auditPdfParsed = {};
     if (ext.auditPdfBase64) {
       const auditText = await tryParsePdfBase64WithCandidates(
@@ -188,6 +223,9 @@ export const normalizeItSyncPayload = async (req, res) => {
         filedReturns: sortedReturns,
         returnPdfBase64: ext.returnPdfBase64 || '',
         returnPdfFileName: ext.returnPdfFileName || '',
+        returnPdfAy,
+        returnPdfParsedAy,
+        returnPdfsByAy,
         filedForms: mergedForms,
         auditPdfBase64: ext.auditPdfBase64 || '',
         auditPdfFileName: ext.auditPdfFileName || '',

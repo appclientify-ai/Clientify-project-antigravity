@@ -1,6 +1,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
 import { useAuth } from '../../auth/AuthContext';
 import { api } from '../../services/api.ts';
 import { usePWA, DeviceCategory } from '../../hooks/usePWA';
@@ -377,6 +378,15 @@ const Setting: React.FC = () => {
                                  <a
                                     href={api.getGstExtensionBundleUrl()}
                                     download="clientify-gst-extension.zip"
+                                    onClick={async (e) => {
+                                       e.preventDefault();
+                                       try {
+                                          await api.downloadGstExtensionZip();
+                                          toast.success('Extension ZIP downloaded! Extract All -> Load unpacked (folder with manifest.json).');
+                                       } catch (err: any) {
+                                          toast.error(err?.message || 'Extension ZIP download failed.');
+                                       }
+                                    }}
                                     className="flex-1 sm:flex-initial bg-violet-600/90 hover:bg-violet-500 border border-violet-400/40 text-white font-black uppercase tracking-widest px-5 py-3.5 rounded-xl transition-all text-xs active:scale-95 flex items-center justify-center gap-2"
                                     title="Download GST Portal Sync Browser Extension ZIP for any laptop or Kiwi/Lemur mobile browser"
                                  >

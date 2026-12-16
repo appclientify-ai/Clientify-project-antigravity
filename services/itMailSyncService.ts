@@ -343,11 +343,11 @@ export async function saveSyncedItrReturnEntry(params: {
   syncedFrom?: string;
   existingEntry?: Record<string, any>;
 }): Promise<Record<string, any>> {
-  const canDrive = Boolean(getGoogleDriveAccessToken()) && hasGoogleDriveScope('drive.file');
   let driveId: string | undefined = params.existingEntry?.itrDriveId;
   let driveUrl: string | undefined = params.existingEntry?.itrDriveUrl;
+  let driveWarnings: string[] = [];
 
-  if (canDrive && params.itrFile) {
+  if (params.itrFile) {
     try {
       const vaultRes = await archiveItDocToGoogleVault({
         dataUrl: params.itrFile,
@@ -360,8 +360,11 @@ export async function saveSyncedItrReturnEntry(params: {
       });
       if (vaultRes.driveId) driveId = vaultRes.driveId;
       if (vaultRes.driveUrl) driveUrl = vaultRes.driveUrl;
-    } catch {
-      // App vault remains available even if Drive archive fails
+      if (Array.isArray(vaultRes.warnings) && vaultRes.warnings.length > 0) {
+        driveWarnings = vaultRes.warnings;
+      }
+    } catch (err: any) {
+      driveWarnings = [err?.message || 'Google Drive upload skipped; stored in App Vault.'];
     }
   }
 
@@ -386,7 +389,7 @@ export async function saveSyncedItrReturnEntry(params: {
     [`data.${params.ay}.${params.client.id}`]: nextEntry,
   });
 
-  return nextEntry;
+  return { ...nextEntry, _driveWarnings: driveWarnings };
 }
 
 /**

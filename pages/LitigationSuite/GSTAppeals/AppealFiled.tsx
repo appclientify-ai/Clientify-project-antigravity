@@ -7,7 +7,7 @@ import { api } from '../../../services/api.ts';
 import Loader from '../../../components/Loader';
 import NoticeForm from '../../Clientform/NoticeForm';
 import LitigationDetailModal from '../../../components/LitigationDetailModal';
-import { LitigationDocButton, LitigationDocumentModal } from '../../../components/LitigationDocumentModal';
+import { LitigationDocButton, LitigationDocumentModal, LitigationPortalStatusBadge } from '../../../components/LitigationDocumentModal';
 import GSTPortalLoginModal from '../../../components/GSTPortalLoginModal';
 import { GSTNoticeSyncModal } from '../../../components/GSTNoticeSyncModal';
 import { toast } from 'sonner';
@@ -34,7 +34,7 @@ const AppealFiled: React.FC = () => {
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [search, setSearch] = useState('');
-  const [viewMode, setViewMode] = useState<'table' | 'grid'>(() => 
+  const [viewMode, setViewMode] = useState<'table' | 'grid'>(() =>
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'grid' : 'table'
   );
   const [hearingFilter, setHearingFilter] = useState<HearingFilter>('All');
@@ -169,8 +169,8 @@ const AppealFiled: React.FC = () => {
   const submitOutcome = async () => {
     if (!recordToUpdate) return;
     try {
-      const updated = { 
-        ...recordToUpdate, 
+      const updated = {
+        ...recordToUpdate,
         status: outcomeStatus,
         orderDate: outcomeDate,
         referenceNo: outcomeRefNo || recordToUpdate.referenceNo
@@ -238,9 +238,9 @@ const AppealFiled: React.FC = () => {
     const s = search.toLowerCase().trim();
     let list = records.filter(r => {
       const client = clients.find(c => c.id === r.clientId);
-      return (r.clientName || '').toLowerCase().includes(s) || 
-             (r.referenceNo || '').toLowerCase().includes(s) ||
-             (client?.gstProfile?.gstin || '').toLowerCase().includes(s);
+      return (r.clientName || '').toLowerCase().includes(s) ||
+        (r.referenceNo || '').toLowerCase().includes(s) ||
+        (client?.gstProfile?.gstin || '').toLowerCase().includes(s);
     });
 
     if (sectionFilter !== 'All') {
@@ -330,7 +330,7 @@ const AppealFiled: React.FC = () => {
         const referenceNo = cols[5] || `APL-${Date.now().toString().slice(-6)}`;
         const remarks = cols[6] || '';
 
-        const client = clients.find(c => 
+        const client = clients.find(c =>
           (clientId && c.id === clientId) ||
           (c.tradeName && c.tradeName.toLowerCase() === tradeName.toLowerCase()) ||
           (c.gstProfile?.gstin && c.gstProfile.gstin.toLowerCase() === tradeName.toLowerCase())
@@ -373,26 +373,26 @@ const AppealFiled: React.FC = () => {
 
   return (
     <div className="w-full max-w-full min-w-0 flex flex-col h-full space-y-2 pb-1 overflow-hidden animate-in fade-in duration-300">
-      
+
       {/* Modern Unified Responsive Toolbar - PC & Mobile Optimized */}
       <div className="relative z-50 flex flex-wrap sm:flex-nowrap items-center justify-between gap-1.5 sm:gap-2 bg-white dark:bg-slate-900 p-2 sm:px-2.5 sm:py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-2xs shrink-0 w-full max-w-full min-w-0 overflow-visible transition-colors">
-        
+
         {/* Left Section: Search Input (First) + Count Dropdown Badge (Second) */}
         <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-[200px] w-full sm:w-auto">
           {/* Search Bar - First with maximum available width */}
           <div className="relative group flex-1 min-w-[150px] sm:min-w-[240px]">
-            <input 
-              type="text" 
-              placeholder="Search filed appeals by trade name, GSTIN or ref..." 
-              value={search} 
+            <input
+              type="text"
+              placeholder="Search filed appeals by trade name, GSTIN or ref..."
+              value={search}
               onChange={e => setSearch(e.target.value)}
-              className="w-full h-9 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg pl-8 pr-7 sm:pr-8 text-xs font-semibold text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all outline-none" 
+              className="w-full h-9 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg pl-8 pr-7 sm:pr-8 text-xs font-semibold text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all outline-none"
             />
             <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 group-focus-within:text-indigo-600 transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
             </svg>
             {search && (
-              <button 
+              <button
                 type="button"
                 onClick={() => setSearch('')}
                 className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-0.5 rounded cursor-pointer"
@@ -407,29 +407,27 @@ const AppealFiled: React.FC = () => {
             <button
               type="button"
               onClick={() => setIsFilterDropdownOpen(prev => !prev)}
-              className={`h-9 px-2.5 rounded-lg border text-xs font-semibold tracking-wide transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs active:scale-95 whitespace-nowrap ${
-                isFilterDropdownOpen
+              className={`h-9 px-2.5 rounded-lg border text-xs font-semibold tracking-wide transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs active:scale-95 whitespace-nowrap ${isFilterDropdownOpen
                   ? 'bg-slate-900 text-white dark:bg-indigo-600 border-slate-900 dark:border-indigo-600'
                   : hearingFilter !== 'All'
                     ? 'bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
                     : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-750'
-              }`}
+                }`}
               title="Click to view hearing filter counts"
             >
               <span className={`h-2 w-2 rounded-full ${currentFilterOption.dot} ring-2 ring-emerald-500/20`} />
               <span>{currentFilterOption.shortLabel}</span>
-              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold leading-none ${
-                isFilterDropdownOpen
+              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold leading-none ${isFilterDropdownOpen
                   ? 'bg-slate-800 dark:bg-indigo-700 text-white'
                   : 'bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-200'
-              }`}>
+                }`}>
                 {currentFilterOption.count}
               </span>
-              <svg 
-                className={`h-3 w-3 text-slate-400 transition-transform duration-200 ${isFilterDropdownOpen ? 'rotate-180 text-white' : ''}`} 
-                fill="none" 
-                viewBox="0 0 24 24" 
-                stroke="currentColor" 
+              <svg
+                className={`h-3 w-3 text-slate-400 transition-transform duration-200 ${isFilterDropdownOpen ? 'rotate-180 text-white' : ''}`}
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
               >
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
               </svg>
@@ -450,21 +448,19 @@ const AppealFiled: React.FC = () => {
                         setHearingFilter(opt.value);
                         setIsFilterDropdownOpen(false);
                       }}
-                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                        hearingFilter === opt.value
+                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${hearingFilter === opt.value
                           ? 'bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-bold'
                           : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                      }`}
+                        }`}
                     >
                       <div className="flex items-center gap-2">
                         <span className={`h-2 w-2 rounded-full ${opt.dot} shrink-0`} />
                         <span>{opt.label}</span>
                       </div>
-                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                        hearingFilter === opt.value
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${hearingFilter === opt.value
                           ? 'bg-indigo-100 dark:bg-indigo-900 text-indigo-900 dark:text-indigo-100'
                           : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                      }`}>
+                        }`}>
                         {opt.count}
                       </span>
                     </button>
@@ -477,9 +473,9 @@ const AppealFiled: React.FC = () => {
 
         {/* Right Section: View Control, Export, Import */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto flex-nowrap overflow-visible">
-          <ViewControl 
-            viewMode={viewMode} 
-            onViewChange={setViewMode} 
+          <ViewControl
+            viewMode={viewMode}
+            onViewChange={setViewMode}
             className="h-9 rounded-lg shrink-0"
           />
 
@@ -550,11 +546,11 @@ const AppealFiled: React.FC = () => {
                       </div>
                       <div className="flex items-center justify-between text-slate-600 dark:text-slate-300 gap-2">
                         <span className="font-bold text-[10px] text-slate-400 dark:text-slate-500 uppercase">Next Hearing:</span>
-                        <input 
-                          type="date" 
-                          value={rec.hearingDate || ''} 
+                        <input
+                          type="date"
+                          value={rec.hearingDate || ''}
                           onChange={(e) => updateHearingDate(rec, e.target.value)}
-                          className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-0.5 text-xs font-bold text-indigo-600 dark:text-indigo-400 outline-none focus:ring-1 focus:ring-indigo-500" 
+                          className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-0.5 text-xs font-bold text-indigo-600 dark:text-indigo-400 outline-none focus:ring-1 focus:ring-indigo-500"
                         />
                       </div>
                     </div>
@@ -587,9 +583,9 @@ const AppealFiled: React.FC = () => {
                           <i className="fas fa-sync-alt text-[10px]" />
                         </button>
                         <LitigationDocButton record={rec} onClick={setDocModalRecord} />
-                        <button 
+                        <button
                           type="button"
-                          onClick={() => { setViewingRecord(rec); setIsViewModalOpen(true); }} 
+                          onClick={() => { setViewingRecord(rec); setIsViewModalOpen(true); }}
                           className="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-50 dark:hover:bg-slate-750 transition-all flex items-center gap-1 shadow-2xs cursor-pointer text-xs font-medium active:scale-95"
                           title="View Details"
                         >
@@ -599,14 +595,13 @@ const AppealFiled: React.FC = () => {
                           </svg>
                           <span>View</span>
                         </button>
-                        <button 
+                        <button
                           type="button"
                           onClick={() => setActiveActionsId(rec.id)}
-                          className={`h-7 w-7 rounded-lg border transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 ${
-                            activeActionsId === rec.id 
-                              ? 'bg-slate-900 text-white dark:bg-indigo-600 border-slate-900 dark:border-indigo-600' 
+                          className={`h-7 w-7 rounded-lg border transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 ${activeActionsId === rec.id
+                              ? 'bg-slate-900 text-white dark:bg-indigo-600 border-slate-900 dark:border-indigo-600'
                               : 'bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-750 border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                          }`}
+                            }`}
                           title="More Actions"
                         >
                           <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 12h.01M12 12h.01M19 12h.01" /></svg>
@@ -615,12 +610,12 @@ const AppealFiled: React.FC = () => {
                     </div>
 
                     <div className="pt-1">
-                      <EditableRemark 
-                        value={rec.remarks || ''} 
+                      <EditableRemark
+                        value={rec.remarks || ''}
                         onSave={async (val) => {
                           await api.saveLitigationRecord({ ...rec, remarks: val });
                           refreshData();
-                        }} 
+                        }}
                       />
                     </div>
                   </div>
@@ -675,7 +670,7 @@ const AppealFiled: React.FC = () => {
                           <div className="flex items-center gap-1 text-xs font-mono text-slate-500 dark:text-slate-400 tracking-wider">
                             <span>{client?.gstProfile?.gstin || '---'}</span>
                             {client?.gstProfile?.gstin && (
-                              <button 
+                              <button
                                 onClick={() => {
                                   navigator.clipboard.writeText(client.gstProfile?.gstin || '');
                                   toast.success('GSTIN Copied!');
@@ -697,11 +692,11 @@ const AppealFiled: React.FC = () => {
                           {formatDate(rec.filedDate)}
                         </td>
                         <td className="px-3 py-2 whitespace-nowrap">
-                          <input 
-                            type="date" 
-                            value={rec.hearingDate || ''} 
+                          <input
+                            type="date"
+                            value={rec.hearingDate || ''}
                             onChange={(e) => updateHearingDate(rec, e.target.value)}
-                            className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-0.5 text-xs font-semibold text-indigo-700 dark:text-indigo-300 outline-none focus:ring-1 focus:ring-indigo-500 font-mono" 
+                            className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-0.5 text-xs font-semibold text-indigo-700 dark:text-indigo-300 outline-none focus:ring-1 focus:ring-indigo-500 font-mono"
                           />
                         </td>
                         <td className="px-3 py-2 whitespace-nowrap">
@@ -714,32 +709,35 @@ const AppealFiled: React.FC = () => {
                           )}
                         </td>
                         <td className="px-3 py-2 text-center whitespace-nowrap">
-                          <div className="flex items-center justify-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openOutcomeModal(rec, 'Drop')}
-                              className="px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 transition-all cursor-pointer"
-                              title="Relief Granted"
-                            >
-                              Relief
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openOutcomeModal(rec, 'Demand')}
-                              className="px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 transition-all cursor-pointer"
-                              title="Demand Sustained"
-                            >
-                              Sustain
-                            </button>
+                          <div className="flex flex-col items-center gap-1">
+                            <div className="flex items-center justify-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openOutcomeModal(rec, 'Drop')}
+                                className="px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 transition-all cursor-pointer"
+                                title="Relief Granted"
+                              >
+                                Relief
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openOutcomeModal(rec, 'Demand')}
+                                className="px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 transition-all cursor-pointer"
+                                title="Demand Sustained"
+                              >
+                                Sustain
+                              </button>
+                            </div>
+                            <LitigationPortalStatusBadge record={rec} compact />
                           </div>
                         </td>
                         <td className="px-3 py-2 truncate min-w-[150px]">
-                          <EditableRemark 
-                            value={rec.remarks || ''} 
+                          <EditableRemark
+                            value={rec.remarks || ''}
                             onSave={async (val) => {
                               await api.saveLitigationRecord({ ...rec, remarks: val });
                               refreshData();
-                            }} 
+                            }}
                           />
                         </td>
                         <td className="sticky right-0 z-20 bg-white/95 dark:bg-slate-900/95 group-hover:bg-indigo-50/20 dark:group-hover:bg-slate-800/40 backdrop-blur-md px-3 py-1.5 text-right w-[156px] min-w-[156px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">
@@ -768,11 +766,10 @@ const AppealFiled: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => setActiveActionsId(rec.id)}
-                              className={`h-7 w-7 rounded-lg border transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 ${
-                                activeActionsId === rec.id
+                              className={`h-7 w-7 rounded-lg border transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 ${activeActionsId === rec.id
                                   ? 'bg-slate-900 text-white dark:bg-indigo-600 border-slate-900 dark:border-indigo-600'
                                   : 'bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-750 border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                              }`}
+                                }`}
                               title="More Actions"
                             >
                               <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -794,12 +791,12 @@ const AppealFiled: React.FC = () => {
       {/* 3-Dot Actions Drawer - Portaled */}
       {activeActionsId && selectedActionRecord && typeof document !== 'undefined' && createPortal(
         <div className="fixed inset-0 z-[999998] flex items-center justify-end p-3 sm:p-6 pointer-events-none">
-          <div 
+          <div
             className="fixed inset-0 bg-slate-950/25 backdrop-blur-[2px] pointer-events-auto animate-in fade-in duration-150"
             onClick={() => setActiveActionsId(null)}
           />
 
-          <div 
+          <div
             onClick={(e) => e.stopPropagation()}
             className="relative pointer-events-auto w-84 max-w-[calc(100vw-24px)] max-h-[calc(100vh-32px)] flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl z-10 text-left animate-in fade-in slide-in-from-right-4 duration-200 overflow-hidden ring-1 ring-black/5 dark:ring-white/10"
           >
@@ -813,7 +810,7 @@ const AppealFiled: React.FC = () => {
                   {clients.find(c => c.id === selectedActionRecord.clientId)?.tradeName || selectedActionRecord.clientName || 'Appeal Actions'}
                 </h4>
               </div>
-              <button 
+              <button
                 type="button"
                 onClick={() => setActiveActionsId(null)}
                 className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 text-slate-400 hover:text-slate-700 dark:hover:text-white flex items-center justify-center transition-all shrink-0 cursor-pointer active:scale-95 shadow-2xs"
@@ -1112,8 +1109,8 @@ const AppealFiled: React.FC = () => {
           <div className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-[2rem] shadow-2xl flex flex-col overflow-hidden border border-slate-200 dark:border-slate-800">
             <div className="p-6 bg-slate-900 text-white flex items-center justify-between shrink-0">
               <div>
-                 <p className="text-[10px] font-black uppercase tracking-[0.3em] text-indigo-400 mb-1">Outcome Update</p>
-                 <h3 className="text-lg font-black truncate">{outcomeStatus === 'Drop' ? 'Relief Granted' : 'Demand Sustained'}</h3>
+                <p className="text-[10px] font-black uppercase tracking-[0.3em] text-indigo-400 mb-1">Outcome Update</p>
+                <h3 className="text-lg font-black truncate">{outcomeStatus === 'Drop' ? 'Relief Granted' : 'Demand Sustained'}</h3>
               </div>
               <button onClick={() => setIsOutcomeModalOpen(false)} className="h-8 w-8 flex items-center justify-center rounded-xl hover:bg-white/10 transition-colors">
                 <svg className="h-5 w-5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -1122,14 +1119,14 @@ const AppealFiled: React.FC = () => {
               </button>
             </div>
             <div className="p-6 space-y-4">
-               <div>
-                 <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider pl-1 mb-1.5 block">Order Date</label>
-                 <input type="date" value={outcomeDate} onChange={e => setOutcomeDate(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 rounded-xl font-bold text-xs outline-none focus:ring-2 focus:ring-indigo-600/10 transition-all font-mono text-slate-900 dark:text-white" />
-               </div>
-               <div>
-                 <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider pl-1 mb-1.5 block">Order Reference No.</label>
-                 <input type="text" value={outcomeRefNo} onChange={e => setOutcomeRefNo(e.target.value)} placeholder="Order Reference No..." className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 rounded-xl font-bold text-xs outline-none focus:ring-2 focus:ring-indigo-600/10 transition-all font-mono text-slate-900 dark:text-white" />
-               </div>
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider pl-1 mb-1.5 block">Order Date</label>
+                <input type="date" value={outcomeDate} onChange={e => setOutcomeDate(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 rounded-xl font-bold text-xs outline-none focus:ring-2 focus:ring-indigo-600/10 transition-all font-mono text-slate-900 dark:text-white" />
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider pl-1 mb-1.5 block">Order Reference No.</label>
+                <input type="text" value={outcomeRefNo} onChange={e => setOutcomeRefNo(e.target.value)} placeholder="Order Reference No..." className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 rounded-xl font-bold text-xs outline-none focus:ring-2 focus:ring-indigo-600/10 transition-all font-mono text-slate-900 dark:text-white" />
+              </div>
             </div>
             <div className="p-4 bg-slate-50 dark:bg-slate-850 border-t border-slate-100 dark:border-slate-800 flex gap-3">
               <button onClick={() => setIsOutcomeModalOpen(false)} className="flex-1 py-2.5 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-xl font-bold text-xs uppercase tracking-wider hover:bg-slate-300 dark:hover:bg-slate-700 transition-all cursor-pointer">Cancel</button>
@@ -1139,14 +1136,14 @@ const AppealFiled: React.FC = () => {
         </div>
       )}
 
-      <NoticeForm 
-        isOpen={isModalOpen} 
-        onClose={() => { setIsModalOpen(false); setIsReissueMode(false); }} 
-        onSave={handleSave} 
-        onDelete={handleDelete} 
-        clients={clients} 
-        category={targetCategory} 
-        initialData={selectedRecord} 
+      <NoticeForm
+        isOpen={isModalOpen}
+        onClose={() => { setIsModalOpen(false); setIsReissueMode(false); }}
+        onSave={handleSave}
+        onDelete={handleDelete}
+        clients={clients}
+        category={targetCategory}
+        initialData={selectedRecord}
         isReissue={isReissueMode}
       />
 

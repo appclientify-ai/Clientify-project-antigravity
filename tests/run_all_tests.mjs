@@ -13,6 +13,9 @@ const require = createRequire(path.join(rootDir, 'package.json'));
 const { jsPDF } = require('jspdf');
 
 import {
+  buildGstMailSemanticKey,
+  buildReturnLogSemanticKey,
+  dedupeReturnChallanLogList,
   extractGstEmailPeriod,
   mergeContiguousHistory,
   normalizeGstFinancialYear,
@@ -57,6 +60,11 @@ import {
   normalizeGstNoticesSyncPayload,
   reconcilePortalNoticeCases,
 } from '../backend/src/controllers/gstNoticeSync.controller.js';
+import {
+  buildChromeExtensionZipBuffer,
+  collectChromeExtensionZipEntries,
+  crc32,
+} from '../shared/extensionZipBuilder.js';
 
 // --- 1. GST Litigation Parser Tests (Notice DRC-01, DRC-07 Order, DRC-05 Drop, APL-01) ---
 const drc01Text = `
@@ -647,13 +655,16 @@ assert.equal(zipHeaders['content-type'], 'application/zip');
 assert.match(String(zipHeaders['content-disposition'] || ''), /clientify-gst-extension\.zip/);
 assert.ok(Buffer.isBuffer(zipPayload));
 assert.equal(zipPayload.readUInt32LE(0), 0x04034b50); // PK\x03\x04 local file header
-assert.ok(zipPayload.toString('utf8').includes('clientify-gst-extension/manifest.json'));
-assert.ok(zipPayload.toString('utf8').includes('clientify-gst-extension/background.js'));
-// Verify first entry decompresses cleanly with zlib.inflateRawSync
+assert.ok(zipPayload.toString('utf8').includes('manifest.json'));
+assert.ok(zipPayload.toString('utf8').includes('background.js'));
+assert.ok(!zipPayload.toString('utf8').includes('clientify-gst-extension/manifest.json'));
+// Verify first entry (manifest.json at root) decompresses cleanly
+const firstMethod = zipPayload.readUInt16LE(8);
 const firstNameLen = zipPayload.readUInt16LE(26);
 const firstCompSize = zipPayload.readUInt32LE(18);
 const firstDataOffset = 30 + firstNameLen;
-const firstInflated = zlib.inflateRawSync(zipPayload.subarray(firstDataOffset, firstDataOffset + firstCompSize));
+const firstPayload = zipPayload.subarray(firstDataOffset, firstDataOffset + firstCompSize);
+const firstInflated = firstMethod === 0 ? firstPayload : zlib.inflateRawSync(firstPayload);
 const parsedExtManifest = JSON.parse(firstInflated.toString('utf8'));
 assert.equal(parsedExtManifest.manifest_version, 3);
 
@@ -1252,7 +1263,7 @@ const litDocModalSrc = fs.readFileSync(path.join(rootDir, 'components/Litigation
 assert.ok(litDocModalSrc.includes('Folder Docs'), 'Litigation Document Modal must render tabs for Intimation/Notice/Reply/Order');
 
 assert.ok(bgExtSrc.includes('myProfile'), 'Extension must check real ePortal myProfile SPA route & dropdown');
-assert.ok(bgExtSrc.includes("'Filter:Appeal'") && bgExtSrc.includes('findColFilterInput'), 'Extension must filter Type=Appeal directly inside View Notices and Orders');
+assert.ok(bgExtSrc.includes('Filter:Type:Appeal') && bgExtSrc.includes("addTypePass('Appeal')") && bgExtSrc.includes('findColFilterInput'), 'Extension must filter Type=Appeal directly inside View Notices and Orders');
 
 const contentClientifySrc = fs.readFileSync(path.join(rootDir, 'chrome-extension/content_clientify.js'), 'utf8');
 assert.ok(contentClientifySrc.includes('CLIENTIFY_EXTENSION_START_IT_SYNC'), 'Bridge must forward IT sync commands');
@@ -1899,7 +1910,7 @@ assert.equal(linkedAppealEntry?.record.status, 'Drop');
 assert.ok(
   bgExtSrc.includes('findColFilterInput') &&
   bgExtSrc.includes('Filter:Notice') &&
-  bgExtSrc.includes('Filter:Appeal') &&
+  bgExtSrc.includes('Filter:Type:Appeal') &&
   bgExtSrc.includes('readSummaryHeader') &&
   bgExtSrc.includes('hearingDateFromAppealNotices') &&
   bgExtSrc.includes('isAppealHearingNotice'),
@@ -1982,7 +1993,7 @@ assert.ok(
   bgExtSrc.includes('rowMatchTokens') &&
   bgExtSrc.includes('dlMarkerId') &&
   bgExtSrc.includes('preferSingleStagePdf') &&
-  bgExtSrc.includes('folderSignalRe') &&
+  bgExtSrc.includes('checkHasFolderDom') &&
   !bgExtSrc.includes('if (collectedByKey.size > 0 && !targetNotice) continue;'),
   'Extension must exclude Sec 46 GSTR-3A, always inspect Additional Notices View Case Folders with robust row/page matching, and tag preferSingleStagePdf'
 );
@@ -2771,5 +2782,830 @@ assert.ok(
   inboxV3Src.includes('value={180}') && inboxV3Src.includes('value={365}'),
   'NoticeMailInbox lookback dropdown must expose 180 and 365 day options'
 );
+
+// 26. Chrome Extension Tab Auto-Close, Wrong-Credentials Stop & Expired-Password Auto-Save Checks
+console.log('Running Chrome Extension tab close, wrong-ID stop & password-expiry sync checks...');
+const extBgSrcV2 = fs.readFileSync(path.join(process.cwd(), 'chrome-extension/background.js'), 'utf8');
+assert.ok(
+  extBgSrcV2.includes('closePortalTabAfterTask') &&
+  extBgSrcV2.includes('handlePortalInvalidCredentials') &&
+  extBgSrcV2.includes('commitCapturedPasswordIfReady') &&
+  extBgSrcV2.includes('installPortalLoginWatcher') &&
+  extBgSrcV2.includes('PORTAL_LOGIN_ERROR') &&
+  extBgSrcV2.includes('PORTAL_PASSWORD_EXPIRED_SEEN') &&
+  extBgSrcV2.includes('PORTAL_NEW_PASSWORD_CANDIDATE') &&
+  extBgSrcV2.includes('PORTAL_PASSWORD_CHANGE_SUCCESS') &&
+  extBgSrcV2.includes('CLIENTIFY_EXTENSION_PASSWORD_UPDATED') &&
+  extBgSrcV2.includes('CLIENTIFY_EXTENSION_LOGIN_ERROR') &&
+  extBgSrcV2.includes("errorCode: 'INVALID_CREDENTIALS'") &&
+  extBgSrcV2.includes('updatedPassword:'),
+  'Extension background worker must track/close portal tabs, stop on wrong credentials, capture expired passwords, and emit password updates'
+);
+
+const extBridgeSrcV2 = fs.readFileSync(path.join(process.cwd(), 'chrome-extension/content_clientify.js'), 'utf8');
+assert.ok(
+  extBridgeSrcV2.includes('CLIENTIFY_EXTENSION_PASSWORD_UPDATED') &&
+  extBridgeSrcV2.includes('CLIENTIFY_EXTENSION_LOGIN_ERROR'),
+  'Extension content bridge must forward password updates and login error events to Clientify'
+);
+
+const passSyncSrc = fs.readFileSync(path.join(process.cwd(), 'services/extensionPasswordSync.ts'), 'utf8');
+const appSrc2 = fs.readFileSync(path.join(process.cwd(), 'App.tsx'), 'utf8');
+const itLoginSrc = fs.readFileSync(path.join(process.cwd(), 'components/ITPortalLoginModal.tsx'), 'utf8');
+assert.ok(
+  passSyncSrc.includes('saveUpdatedPortalPasswordToClient') &&
+  passSyncSrc.includes('registerExtensionPortalListeners') &&
+  appSrc2.includes('registerExtensionPortalListeners') &&
+  itLoginSrc.includes('CLIENTIFY_EXTENSION_OPEN_IT_LOGIN'),
+  'Frontend App & IT Login modal must wire global extension password persistence and IT Auto-Login'
+);
+
+// 27. Appeal Admitted Personal Hearing PDFs, Fixed-Date Incremental Ph/Reminders & Targeted Single-Notice Isolation
+console.log('Running Appeal Admitted Personal Hearing, Reminder & Targeted Notice Sync tests...');
+
+// 27a. Active Appeal Admitted (filed before cutoff 2026-12-01) receiving a new Personal Hearing Notice PDF must NOT be skipped & must retain Hearing PDF
+const appealPhSyncRes = await reconcilePortalNoticeCases({
+  client: {
+    id: 'cli_ap_1',
+    tradeName: 'SUPREME TRADERS',
+    gstProfile: { gstin: '09SUPTR1234F1Z5', lastNoticeSyncDate: '2026-12-01', lastAppealSyncDate: '2026-12-01' },
+  },
+  fallbackInput: {
+    clientId: 'cli_ap_1',
+    scopeCategory: 'Appeal',
+    lastNoticeSyncDate: '2026-12-01',
+    lastAppealSyncDate: '2026-12-01',
+  },
+  existingRecords: [
+    {
+      id: 'apl_rec_1',
+      clientId: 'cli_ap_1',
+      category: 'Appeal',
+      referenceNo: 'AB0909260011223',
+      arn: 'AB0909260011223',
+      formType: 'APL-01',
+      section: '107',
+      taxPeriod: '2022-23',
+      issuedDate: '2026-09-10',
+      filedDate: '2026-09-10',
+      status: 'Filed',
+    },
+  ],
+  extracted: {
+    gstin: '09SUPTR1234F1Z5',
+    cases: [
+      {
+        sourceSectionKind: 'Appeal',
+        preferSingleStagePdf: true,
+        referenceNo: 'AB0909260011223',
+        caseId: 'AB0909260011223',
+        statusText: 'Appeal Admitted',
+        issuedDate: '2026-09-10',
+        appealFiledDate: '2026-09-10',
+        hearingDate: '2026-12-24',
+        latestHearingDate: '2026-12-24',
+        taxPeriod: '2022-23',
+        hearings: [
+          {
+            referenceNo: 'PH0912260011',
+            hearingDate: '2026-12-24',
+            remarks: 'Personal Hearing Notice',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK',
+            fileName: 'PH0912260011_Hearing.pdf',
+            textContent: 'Notice for Personal Hearing scheduled on 24/12/2026 for Appeal AB0909260011223 FY 2022-23',
+          },
+        ],
+        portalDocuments: [
+          {
+            tab: 'Hearing',
+            title: 'Personal Hearing',
+            refNo: 'PH0912260011',
+            date: '2026-12-24',
+            fileName: 'PH0912260011_Hearing.pdf',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK',
+            textContent: 'Notice for Personal Hearing scheduled on 24/12/2026',
+          },
+        ],
+        orders: [],
+      },
+    ],
+  },
+});
+assert.equal(appealPhSyncRes.recordsToSave.length, 1, 'Appeal Admitted with post-cutoff Personal Hearing must appear in sync result');
+assert.equal(appealPhSyncRes.recordsToSave[0].record.hearingDate, '2026-12-24');
+assert.equal(
+  appealPhSyncRes.recordsToSave[0].record.portalDocuments?.find(d => d.tab === 'Hearing')?.dataUrl,
+  'data:application/pdf;base64,JVBERi0xLjQK',
+  'Personal Hearing PDF must NOT be stripped when preferSingleStagePdf is enabled'
+);
+assert.equal(
+  appealPhSyncRes.recordsToSave[0].record.activeDocData,
+  'data:application/pdf;base64,JVBERi0xLjQK',
+  'Latest Personal Hearing PDF should be directly viewable when Appeal Order is not yet passed'
+);
+
+// 27b. Targeted single-notice fetch must discard any unrelated case rows and keep ONLY the selected targetNotice
+const targetOnlyRes = await reconcilePortalNoticeCases({
+  client: { id: 'cli_t_1', tradeName: 'TARGET ENTERPRISES', gstProfile: { gstin: '09TARGT1234F1Z5' } },
+  fallbackInput: {
+    clientId: 'cli_t_1',
+    scopeCategory: 'Notice',
+    targetNotice: {
+      id: 'ntc_target_only',
+      referenceNo: 'ZD0901260001111',
+      section: '73',
+      taxPeriod: '2021-22',
+      category: 'Notice',
+    },
+  },
+  existingRecords: [
+    {
+      id: 'ntc_target_only',
+      clientId: 'cli_t_1',
+      category: 'Notice',
+      referenceNo: 'ZD0901260001111',
+      section: '73',
+      taxPeriod: '2021-22',
+      issuedDate: '2026-01-10',
+      status: 'Pending',
+    },
+    {
+      id: 'ntc_unrelated_2',
+      clientId: 'cli_t_1',
+      category: 'Notice',
+      referenceNo: 'ZD0905260009999',
+      section: '73',
+      taxPeriod: '2022-23',
+      issuedDate: '2026-05-12',
+      status: 'Pending',
+    },
+  ],
+  extracted: {
+    gstin: '09TARGT1234F1Z5',
+    cases: [
+      {
+        referenceNo: 'ZD0901260001111',
+        matchedTargetId: 'ntc_target_only',
+        section: '73',
+        taxPeriod: '2021-22',
+        issuedDate: '2026-01-10',
+        dueDate: '2026-02-20',
+      },
+      {
+        referenceNo: 'ZD0905260009999',
+        section: '73',
+        taxPeriod: '2022-23',
+        issuedDate: '2026-05-12',
+        dueDate: '2026-06-15',
+      },
+    ],
+  },
+});
+assert.equal(targetOnlyRes.recordsToSave.length, 1, 'Targeted fetch must keep ONLY the selected Notice/Appeal');
+assert.equal(targetOnlyRes.recordsToSave[0].record.id, 'ntc_target_only');
+
+// 27c. Personal Hearing & Reminder emails in Gmail parser must classify as NOTICE_ISSUED
+const phReminderMail = parseGstEmailMessage({
+  subject: 'Reminder for Personal Hearing scheduled - GSTIN 09SUPTR1234F1Z5',
+  bodyText: 'Dear Taxpayer, Personal Hearing for Reference No ZD0911260055443 is fixed on 22/12/2026.',
+});
+assert.equal(phReminderMail.emailType, 'NOTICE_ISSUED', 'Personal Hearing Reminder email must classify as NOTICE_ISSUED');
+assert.equal(phReminderMail.litigationData?.hearingDate, '2026-12-22');
+
+// 27d. Verify extension no longer hardcodes skipBinaryDownload=true on Hearings & Reminders modal preserves targetRecord sync
+assert.ok(
+  extBgSrcV2.includes('incrementalAppealHearingOnly') &&
+  extBgSrcV2.includes('isReminderRow') &&
+  !extBgSrcV2.includes("captureListForBucket(\n                caseFolderScan.hearingItems,\n                'Hearing',\n                true"),
+  'Extension must download Appeal Personal Hearing PDFs and support Reminder/Appeal Admitted incremental checks'
+);
+const remSrc = fs.readFileSync(path.join(process.cwd(), 'pages/Administration/Reminders.tsx'), 'utf8');
+assert.ok(
+  remSrc.includes('GSTNoticeSyncModal') && remSrc.includes('handleOpenTargetedSyncFromReminder'),
+  'Reminders page must allow direct targeted GST Notice/Appeal fetch from reminders'
+);
+
+// 28. Edge GST Service Error prevention, strict PDF capture hook gating & lightweight Notice normalization payload
+console.log('Running Edge GST Service Error prevention & compact Notice normalization tests...');
+
+const bgSvcErrSrc = fs.readFileSync(path.join(process.cwd(), 'chrome-extension/background.js'), 'utf8');
+assert.ok(
+  bgSvcErrSrc.includes('__clientifyCapturingDocNow') &&
+  !/document\|download\|pdf\|notice\|order\|reply\|litserv\|services/.test(bgSvcErrSrc) &&
+  !/\|\|\s*\n\s*tr\.querySelector\('a, button'\)/.test(bgSvcErrSrc) &&
+  bgSvcErrSrc.includes('recoverToDashboardCleanly') &&
+  bgSvcErrSrc.includes('caseFolderScan?.portalError') &&
+  !/go\\s\*back\|close/.test(bgSvcErrSrc),
+  'background.js must gate DOM PDF hooks behind __clientifyCapturingDocNow, remove form/action-button hijacks, and recover cleanly from GST Service Error'
+);
+
+const modalCompactSrc = fs.readFileSync(path.join(process.cwd(), 'components/GSTNoticeSyncModal.tsx'), 'utf8');
+assert.ok(
+  modalCompactSrc.includes('compactExistingRecords') &&
+  modalCompactSrc.includes('basePortalDocMap') &&
+  modalCompactSrc.includes('_hasActiveDoc'),
+  'GSTNoticeSyncModal must compact heavy base64 PDFs before /normalize-notices-sync and restore them on commit'
+);
+
+const compactNormRes = await reconcilePortalNoticeCases({
+  client: { id: 'cli_cmp_1', tradeName: 'COMPACT TRADERS', gstProfile: { gstin: '09CMPCT1234F1Z5' } },
+  fallbackInput: { clientId: 'cli_cmp_1', scopeCategory: 'Notice', forceFullResync: true },
+  existingRecords: [
+    {
+      id: 'ntc_cmp_1',
+      clientId: 'cli_cmp_1',
+      category: 'Notice',
+      referenceNo: 'ZD0904260004444',
+      section: '73',
+      taxPeriod: '2021-22',
+      issuedDate: '2026-04-01',
+      orderDate: '2026-08-15',
+      status: 'Demand',
+      activeDocType: 'Order',
+      _hasActiveDoc: true,
+      _hasOrderDoc: true,
+      portalDocuments: [
+        { tab: 'Order', title: 'DRC-07 Order', refNo: 'ZD0904260004444', date: '2026-08-15', fileName: 'DRC07.pdf', _hasDataUrl: true },
+      ],
+    },
+  ],
+  extracted: {
+    gstin: '09CMPCT1234F1Z5',
+    cases: [
+      {
+        referenceNo: 'ZD0904260004444',
+        section: '73',
+        taxPeriod: '2021-22',
+        issuedDate: '2026-04-01',
+        orderDate: '2026-08-15',
+        dueDate: '2026-05-01',
+        statusText: 'Demand Order Issued',
+        portalDocuments: [
+          { tab: 'Order', title: 'DRC-07 Order', refNo: 'ZD0904260004444', date: '2026-08-15', fileName: 'DRC07.pdf', textContent: 'DRC-07 summary text' },
+        ],
+      },
+    ],
+  },
+});
+assert.equal(compactNormRes.recordsToSave.length, 1);
+const compactSaved = compactNormRes.recordsToSave[0].record;
+assert.equal(compactSaved._hasActiveDoc, undefined, 'Temporary _hasActiveDoc helper flag must be stripped before response');
+assert.equal(compactSaved._hasOrderDoc, undefined, 'Temporary _hasOrderDoc helper flag must be stripped before response');
+assert.equal(compactSaved.portalDocuments?.[0]?._hasDataUrl, undefined, 'Temporary _hasDataUrl flag on portalDocuments must be stripped');
+
+// 29. Chrome/Edge Extension ZIP integrity, root-level manifest.json layout & API download PKZIP guard
+console.log('Running Chrome/Edge Extension ZIP integrity & runtime bridge tests...');
+
+const extEntries = collectChromeExtensionZipEntries();
+const extEntryNames = extEntries.map(e => e.name);
+assert.ok(extEntryNames.includes('manifest.json'), 'Extension ZIP must place manifest.json directly at ZIP root (no nested folder)');
+assert.ok(extEntryNames.includes('background.js'), 'Extension ZIP must include background.js at root');
+assert.ok(extEntryNames.includes('content_clientify.js'), 'Extension ZIP must include content_clientify.js at root');
+assert.ok(extEntryNames.includes('popup.html') && extEntryNames.includes('popup.js'), 'Extension ZIP must include popup files');
+assert.ok(extEntryNames.includes('icons/icon16.png') && extEntryNames.includes('icons/icon128.png'), 'Extension ZIP must include icons');
+assert.ok(!extEntryNames.some(n => n.startsWith('clientify-gst-extension/')), 'Extension ZIP must NOT double-nest under clientify-gst-extension/');
+
+const extZipBuf = buildChromeExtensionZipBuffer();
+assert.ok(Buffer.isBuffer(extZipBuf) && extZipBuf.length > 5000, 'Extension ZIP buffer must build non-empty');
+assert.equal(extZipBuf.readUInt32LE(0), 0x04034b50, 'ZIP must start with PK\\x03\\x04 local header signature');
+
+// Parse every Local File Header + Central Directory record cleanly (DOS date, CRC32 & decompress verify)
+let ptr = 0;
+const parsedNames = [];
+while (ptr + 30 <= extZipBuf.length && extZipBuf.readUInt32LE(ptr) === 0x04034b50) {
+  const method = extZipBuf.readUInt16LE(ptr + 8);
+  const modDate = extZipBuf.readUInt16LE(ptr + 12);
+  const crcExpected = extZipBuf.readUInt32LE(ptr + 14);
+  const compSize = extZipBuf.readUInt32LE(ptr + 18);
+  const rawSize = extZipBuf.readUInt32LE(ptr + 22);
+  const nameLen = extZipBuf.readUInt16LE(ptr + 26);
+  const extraLen = extZipBuf.readUInt16LE(ptr + 28);
+  const fileName = extZipBuf.slice(ptr + 30, ptr + 30 + nameLen).toString('utf8');
+  const month = (modDate >> 5) & 0x0f;
+  const day = modDate & 0x1f;
+  assert.ok(month >= 1 && month <= 12 && day >= 1 && day <= 31, `ZIP entry ${fileName} must carry valid MS-DOS date (got month=${month}, day=${day})`);
+  const payload = extZipBuf.slice(ptr + 30 + nameLen + extraLen, ptr + 30 + nameLen + extraLen + compSize);
+  const rawOut = method === 0 ? payload : zlib.inflateRawSync(payload);
+  assert.equal(rawOut.length, rawSize, `Decompressed size mismatch for ${fileName}`);
+  assert.equal(crc32(rawOut), crcExpected, `CRC-32 mismatch for ${fileName}`);
+  if (fileName === 'manifest.json') {
+    const mf = JSON.parse(rawOut.toString('utf8'));
+    assert.equal(mf.manifest_version, 3);
+    assert.equal(mf.background?.service_worker, 'background.js');
+  }
+  parsedNames.push(fileName);
+  ptr += 30 + nameLen + extraLen + compSize;
+}
+assert.equal(parsedNames.length, extEntries.length, 'Every extension entry must appear cleanly in parsed PKZIP stream');
+
+const apiTsSrc = fs.readFileSync(path.join(process.cwd(), 'services/api.ts'), 'utf8');
+assert.ok(
+  apiTsSrc.includes("this.getFullUrl('/gst/extension-bundle.zip')") &&
+  apiTsSrc.includes('downloadGstExtensionZip') &&
+  apiTsSrc.includes("'/clientify-gst-extension.zip'"),
+  'api.ts must resolve extension ZIP via API_BASE_URL and verify PK signature with static fallback'
+);
+
+const contentBridgeSrc = fs.readFileSync(path.join(process.cwd(), 'chrome-extension/content_clientify.js'), 'utf8');
+assert.ok(
+  contentBridgeSrc.includes('__clientifyExtBridgeCleanup') &&
+  contentBridgeSrc.includes('hasLiveRuntime'),
+  'content_clientify.js must tear down stale listeners and handle live runtime cleanly across extension reloads'
+);
+
+// 30. Chronological earliest-first Notice->Appeal ordering, Appeal Admitted Matter-Khatam & ARN/Ref/Date target tiers
+console.log('Running chronological Notice/Appeal order, Appeal Admitted & ARN/Date targeting tests...');
+
+const bgFlowSrc = fs.readFileSync(path.join(process.cwd(), 'chrome-extension/background.js'), 'utf8');
+assert.ok(
+  bgFlowSrc.includes('targetMatchRank = 3') &&
+  bgFlowSrc.includes('targetMatchRank = 2') &&
+  bgFlowSrc.includes('isAppealAdmittedRow') &&
+  bgFlowSrc.includes('isAppealAlreadyCompleted') &&
+  bgFlowSrc.includes('skipExtraDownloadsBecauseOrder') &&
+  bgFlowSrc.includes('latestAppealNoticePhIso') &&
+  bgFlowSrc.includes("const aDate = a.issuedDate || a.replyDate || a.maxEventDate || '9999-12-31'"),
+  'background.js must enforce earliest-first Notice->Appeal sorting, Appeal Admitted Order/PH logic & ARN/Date target ranking'
+);
+
+const modalTargetSrc = fs.readFileSync(path.join(process.cwd(), 'components/GSTNoticeSyncModal.tsx'), 'utf8');
+assert.ok(
+  modalTargetSrc.includes('filedDate: targetRecord.filedDate') &&
+  modalTargetSrc.includes('hearingDate: targetRecord.hearingDate') &&
+  modalTargetSrc.includes('orderDate: targetRecord.orderDate'),
+  'GSTNoticeSyncModal must include Notice/Appeal dates alongside ARN & Ref No in targetNotice payload'
+);
+
+// 31. Income Tax Profile-Only vs ITR-Only separation, exact FY/AY PDF matching, Drive archival & 3-dot Manual Uploads
+console.log('Running Income Tax Profile-only separation, exact FY/AY PDF & 3-dot upload tests...');
+
+const bgItSrc = fs.readFileSync(path.join(process.cwd(), 'chrome-extension/background.js'), 'utf8');
+assert.ok(
+  bgItSrc.includes('dlTargetsByAy') &&
+  bgItSrc.includes('returnPdfsByAy') &&
+  bgItSrc.includes('dlTargetsByAy[wantedAY] ? [dlTargetsByAy[wantedAY]] : []') &&
+  !bgItSrc.includes('const chosenBtn = bestDlBtn || fallbackDlBtn'),
+  'Extension IT extraction must lock ITR download strictly to wantedAY/FY without wrong-AY fallback'
+);
+
+const itSyncModalSrc = fs.readFileSync(path.join(process.cwd(), 'components/ITPortalSyncModal.tsx'), 'utf8');
+const itDetailSrc = fs.readFileSync(path.join(process.cwd(), 'components/ITDetailModal.tsx'), 'utf8');
+const itReturnSrc = fs.readFileSync(path.join(process.cwd(), 'pages/Compliance/ITAudit/ITRReturn.tsx'), 'utf8');
+const itMailSyncSrc = fs.readFileSync(path.join(process.cwd(), 'services/itMailSyncService.ts'), 'utf8');
+
+assert.ok(
+  itSyncModalSrc.includes('resolveEffectiveSteps') &&
+  itSyncModalSrc.includes("return 'custom'") &&
+  itSyncModalSrc.includes('returnPdfsByAy') &&
+  itSyncModalSrc.includes('verifiedSingleAy') &&
+  !itSyncModalSrc.includes('|| i === 0'),
+  'ITPortalSyncModal must separate steps cleanly and never attach ITR PDF to wrong AY index'
+);
+assert.ok(
+  itDetailSrc.includes("setPortalSyncMode('profile')") &&
+  itDetailSrc.includes("setPortalSyncMode('itr')"),
+  'ITDetailModal must expose separate Profile Fetch and ITR Fetch buttons'
+);
+assert.ok(
+  itReturnSrc.includes('Upload ITR Copy (Manual PDF)') &&
+  itReturnSrc.includes('Upload Computation (PDF / Excel)') &&
+  !itReturnSrc.includes("if (getGoogleDriveAccessToken() && hasGoogleDriveScope('drive.file'))"),
+  'ITRReturn 3-dot menu must expose manual ITR & Computation uploads with server-hydrated Drive archival'
+);
+assert.ok(
+  itMailSyncSrc.includes('archiveItDocToGoogleVault') &&
+  !itMailSyncSrc.includes('if (canDrive && params.itrFile)'),
+  'saveSyncedItrReturnEntry must always invoke archiveItDocToGoogleVault so Drive sessions hydrate & archive cleanly'
+);
+
+// Functional check on normalizeItSyncPayload per-AY PDF scoping
+let normItStatus = 0;
+let normItJson = null;
+await normalizeItSyncPayload(
+  {
+    body: {
+      fallbackInput: { pan: 'ABCDE1234F', targetAY: '2025-26' },
+      extracted: {
+        pan: 'ABCDE1234F',
+        legalName: 'RAJESH SHARMA',
+        filedReturns: [
+          { assessmentYear: '2026-27', itrForm: 'ITR-1', acknowledgementNo: '111111111111111', filingDate: '2026-07-15' },
+          { assessmentYear: '2025-26', itrForm: 'ITR-3', acknowledgementNo: '222222222222222', filingDate: '2025-07-20' },
+        ],
+        returnPdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK',
+        returnPdfFileName: 'ITR_AY_2025-26_FY_2024-25.pdf',
+        returnPdfAy: '2025-26',
+        returnPdfsByAy: {
+          '2025-26': { base64: 'data:application/pdf;base64,JVBERi0xLjQK', fileName: 'ITR_AY_2025-26_FY_2024-25.pdf', ay: '2025-26' },
+        },
+      },
+    },
+  },
+  {
+    status(c) {
+      normItStatus = c;
+      return {
+        json(j) {
+          normItJson = j;
+          return j;
+        },
+      };
+    },
+  }
+);
+assert.equal(normItStatus, 200);
+assert.equal(normItJson?.data?.returnPdfAy, '2025-26');
+assert.ok(normItJson?.data?.returnPdfsByAy?.['2025-26']?.base64, '2025-26 ITR PDF must remain keyed strictly under 2025-26');
+assert.equal(normItJson?.data?.returnPdfsByAy?.['2026-27'], undefined, '2026-27 must NOT receive 2025-26 PDF');
+
+// 32. GST Notices Type-by-Type workflow (100 rows, Scrutiny Of Returns -> Determination Of Tax -> Others/125 -> Appeal Admitted) & Sec 61->73 merge
+console.log('Running GST Notices 100-row Type-discovery & Sec 61 due-date + FY merge tests...');
+
+const bgTypeSrc = fs.readFileSync(path.join(process.cwd(), 'chrome-extension/background.js'), 'utf8');
+assert.ok(
+  bgTypeSrc.includes('discoverDistinctTypes') &&
+  bgTypeSrc.includes("addTypePass('Scrutiny Of Returns')") &&
+  bgTypeSrc.includes("addTypePass('Determination Of Tax')") &&
+  bgTypeSrc.includes("addTypePass('Appeal')") &&
+  bgTypeSrc.includes('isKnownOpenOrIncomplete') &&
+  bgTypeSrc.includes('getPhaseWeight'),
+  'background.js must discover Type column values, select 100 rows, execute ordered Type passes, and always inspect open/incomplete notices'
+);
+
+const sec61MergeRes = await reconcilePortalNoticeCases({
+  client: { id: 'cli_61_73', tradeName: 'MERGED STEEL TRADERS', gstProfile: { gstin: '09MERGE1234F1Z5' } },
+  fallbackInput: { clientId: 'cli_61_73', scopeCategory: 'Notice', forceFullResync: true },
+  extracted: {
+    gstin: '09MERGE1234F1Z5',
+    cases: [
+      {
+        referenceNo: 'ZD0901250006101',
+        formType: 'ASMT-10',
+        section: '61',
+        taxPeriod: '2021-22',
+        issuedDate: '2025-01-10',
+        dueDate: '2025-02-15',
+        replyDate: '2025-02-10',
+        notices: [
+          {
+            referenceNo: 'ZD0901250006101',
+            formType: 'ASMT-10',
+            issuedDate: '2025-01-10',
+            dueDate: '2025-02-15',
+            section: '61',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK',
+            fileName: 'ASMT10_2122.pdf',
+          },
+        ],
+        replies: [{ filedDate: '2025-02-10', referenceNo: 'AA0902250001111' }],
+        orders: [],
+      },
+      {
+        referenceNo: 'ZD0904250007301',
+        formType: 'DRC-01',
+        section: '73',
+        taxPeriod: '2021-22',
+        issuedDate: '2025-04-10',
+        dueDate: '2025-05-10',
+        notices: [
+          {
+            referenceNo: 'ZD0904250007301',
+            formType: 'DRC-01',
+            issuedDate: '2025-04-10',
+            dueDate: '2025-05-10',
+            section: '73',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK',
+            fileName: 'DRC01_2122.pdf',
+          },
+        ],
+        orders: [],
+      },
+      {
+        referenceNo: 'ZD0906250006102',
+        formType: 'ASMT-10',
+        section: '61',
+        taxPeriod: '2022-23',
+        issuedDate: '2025-06-05',
+        dueDate: '2025-07-05',
+        notices: [
+          {
+            referenceNo: 'ZD0906250006102',
+            formType: 'ASMT-10',
+            issuedDate: '2025-06-05',
+            dueDate: '2025-07-05',
+            section: '61',
+          },
+        ],
+        orders: [],
+      },
+    ],
+  },
+});
+assert.equal(sec61MergeRes.recordsToSave.length, 2, 'Matching FY Sec 61 must merge into Sec 73 DRC-01 while non-matching FY Sec 61 remains separate');
+const merged73 = sec61MergeRes.recordsToSave.find(s => s.record.referenceNo === 'ZD0904250007301');
+const separate61 = sec61MergeRes.recordsToSave.find(s => s.record.referenceNo === 'ZD0906250006102');
+assert.ok(merged73?.consolidatedFromSec61, 'Sec 73 must record consolidatedFromSec61 flag');
+assert.equal(merged73?.record?.previousNoticeRef, 'ZD0901250006101');
+assert.equal(merged73?.record?.previousNoticeSection, '61');
+assert.ok(separate61, 'Sec 61 for non-matching FY 2022-23 must stay as a standalone Notice');
+
+// 33. Edge Notice/Order Anti-Hang Guards (execMainTimeout, modular list phases, print blocker & strict Case Folder detection)
+console.log('Running Edge Notice/Order Anti-Hang & Modular Phase guards...');
+
+const bgAntiHangSrc = fs.readFileSync(path.join(process.cwd(), 'chrome-extension/background.js'), 'utf8');
+assert.ok(
+  bgAntiHangSrc.includes('execMainTimeout') &&
+  bgAntiHangSrc.includes('activeSyncTabId') &&
+  bgAntiHangSrc.includes('runListPhaseInPage') &&
+  bgAntiHangSrc.includes('emptyMsgRe') &&
+  bgAntiHangSrc.includes("el.getAttribute('aria-disabled') === 'true'") &&
+  bgAntiHangSrc.includes('window.print = () => {}') &&
+  bgAntiHangSrc.includes('notMainList') &&
+  !bgAntiHangSrc.includes('ngModel.$setViewValue(opt100.value)'),
+  'background.js must isolate list scans into timeout-guarded phases, avoid corrupting Angular ng-options, block print/alert dialogs, and reject main-list Case Folder false positives'
+);
+
+// 34. Top Yellow Header Banner Tax Period & Status Classification (ASMT-12 Acceptance Drop, Sec 73 Accepted Reply Drop & Recommended u/s 73)
+console.log('Running Top Header Status (ASMT-12 Drop, Accepted Reply Drop & Recommended u/s 73) tests...');
+
+assert.ok(
+  bgAntiHangSrc.includes('summaryContainers') &&
+  bgAntiHangSrc.includes('headerLooksRecommended73') &&
+  bgAntiHangSrc.includes('headerLooksDropped') &&
+  bgAntiHangSrc.includes('headerLooksDemand') &&
+  bgAntiHangSrc.includes('headerLooksOnlyPending') &&
+  bgAntiHangSrc.includes('needMainFallbackSweep') &&
+  bgAntiHangSrc.includes('recommendedToSection'),
+  'Extension readSummaryHeader must read top yellow banner Tax Period & full Status and shortcut tabs accurately without redundant Main sweeps'
+);
+
+const headerStatusSyncRes = await reconcilePortalNoticeCases({
+  client: { id: 'cli_hdr_status', tradeName: 'HEADER STATUS TRADERS', gstProfile: { gstin: '09HDRST1234F1Z5' } },
+  fallbackInput: { clientId: 'cli_hdr_status', scopeCategory: 'Notice', forceFullResync: true },
+  extracted: {
+    gstin: '09HDRST1234F1Z5',
+    cases: [
+      {
+        referenceNo: 'ZD0901260006199',
+        section: '61',
+        taxPeriodFromHeader: 'Apr 2020 - Mar 2021',
+        statusText: 'Order of acceptance of Reply against Notice u/s 61 (ASMT-12) issued',
+        issuedDate: '2026-01-05',
+        orders: [{ orderDate: '2026-02-10', remarks: 'ASMT-12 order' }],
+      },
+      {
+        referenceNo: 'ZD0902260007399',
+        section: '73',
+        taxPeriodFromHeader: 'Apr 2020 - Mar 2021',
+        statusText: 'Accepted reply submitted by taxpayer',
+        issuedDate: '2026-02-01',
+        orders: [{ orderDate: '2026-03-10' }],
+      },
+      {
+        referenceNo: 'ZD0903260006188',
+        formType: 'ASMT-10',
+        section: '61',
+        taxPeriodFromHeader: '2023-24',
+        statusText: 'Recommended for action u/s 73',
+        recommendedToSection: '73',
+        issuedDate: '2026-03-01',
+        dueDate: '2026-04-01',
+      },
+      {
+        referenceNo: 'ZD0905260007388',
+        formType: 'DRC-01',
+        section: '73',
+        taxPeriodFromHeader: '2023-24',
+        statusText: 'Order creating demand issued',
+        issuedDate: '2026-05-01',
+        orders: [{ orderDate: '2026-06-15', totalDemandAmount: 42000 }],
+      },
+    ],
+  },
+});
+
+assert.equal(headerStatusSyncRes.recordsToSave.length, 3, 'Recommended-to-73 Sec 61 must merge into FY 2023-24 Sec 73 leaving 3 clean records');
+const rec61Drop = headerStatusSyncRes.recordsToSave.find(s => s.record.referenceNo === 'ZD0901260006199')?.record;
+const rec73Drop = headerStatusSyncRes.recordsToSave.find(s => s.record.referenceNo === 'ZD0902260007399')?.record;
+const rec73Demand = headerStatusSyncRes.recordsToSave.find(s => s.record.referenceNo === 'ZD0905260007388')?.record;
+assert.equal(rec61Drop?.status, 'Drop', 'Sec 61 Order of acceptance (ASMT-12) must classify as Drop');
+assert.equal(rec61Drop?.taxPeriod, '2020-21', 'Header Tax Period Apr 2020 - Mar 2021 must normalize to 2020-21');
+assert.equal(rec73Drop?.status, 'Drop', 'Sec 73 Accepted reply must classify as Drop, not Demand');
+assert.equal(rec73Demand?.status, 'Demand', 'Sec 73 Order creating demand must classify as Demand');
+assert.equal(rec73Demand?.previousNoticeRef, 'ZD0903260006188', 'Sec 61 Recommended u/s 73 must link cleanly into FY 2023-24 Sec 73');
+
+// 35. Extension Bundle Auto-Sync Integrity (zero blank/corrupt files), UI portalStatus Badge & Auto-Save Batch Queue Toggle
+console.log('Running Extension Bundle Auto-Sync Integrity, portalStatus UI & Auto-Save Batch tests...');
+
+const { verifyChromeExtensionDirectory, verifyZipArchiveIntegrity, syncExtensionBundles } = await import('../shared/extensionZipBuilder.js');
+const extVerifyManifest = verifyChromeExtensionDirectory();
+assert.equal(extVerifyManifest.manifest_version, 3, 'chrome-extension directory must stay non-blank & valid MV3');
+const syncedBundle = syncExtensionBundles({ quiet: true });
+const verifiedEntryNames = verifyZipArchiveIntegrity(syncedBundle.zipBuf);
+assert.ok(
+  verifiedEntryNames.includes('manifest.json') &&
+  verifiedEntryNames.includes('background.js') &&
+  verifiedEntryNames.includes('icons/icon128.png'),
+  'Synced ZIP bundle must pass full CRC32 + inflate verification with zero blank/corrupt entries'
+);
+
+const litDocModalBadgeSrc = fs.readFileSync(path.join(process.cwd(), 'components/LitigationDocumentModal.tsx'), 'utf8');
+const litDetailBadgeSrc = fs.readFileSync(path.join(process.cwd(), 'components/LitigationDetailModal.tsx'), 'utf8');
+const syncAutoSaveSrc = fs.readFileSync(path.join(process.cwd(), 'components/GSTNoticeSyncModal.tsx'), 'utf8');
+const serverStartupSrc = fs.readFileSync(path.join(process.cwd(), 'backend/src/server.js'), 'utf8');
+assert.ok(
+  litDocModalBadgeSrc.includes('LitigationPortalStatusBadge') &&
+  litDocModalBadgeSrc.includes('Rec. u/s') &&
+  litDetailBadgeSrc.includes('LitigationPortalStatusBadge') &&
+  syncAutoSaveSrc.includes('autoSaveBatchResults') &&
+  syncAutoSaveSrc.includes('commitReviewedItemsRef') &&
+  serverStartupSrc.includes('syncExtensionBundles'),
+  'Litigation UI must render portalStatus badge, GSTNoticeSyncModal must wire autoSaveBatchResults, and server startup must keep extension ZIP synced'
+);
+
+// 36. Duplicate Same-GSTIN Mail Deduplication & Moving Mail Icon into Administration Before Birthday Wishes
+console.log('Running Duplicate GSTIN Mail Dedupe & Administration Mail Nav placement tests...');
+
+const dupMail1 = {
+  id: 'gmail_msg_100',
+  subject: 'Intimation of DRC-01 Notice u/s 73 for GSTIN 09DUPML1234F1Z5',
+  bodyText: 'Notice Ref No: ZD0911260012345 dated 15/11/2026 under Section 73.',
+  internalDate: 1794700000000,
+};
+const dupMail2 = {
+  id: 'gmail_msg_200',
+  subject: 'Fwd: Intimation of DRC-01 Notice u/s 73 for GSTIN 09DUPML1234F1Z5',
+  bodyText: 'Notice Ref No: ZD0911260012345 dated 15/11/2026 under Section 73.',
+  internalDate: 1794700500000,
+};
+const diffMailSameGstin = {
+  id: 'gmail_msg_300',
+  subject: 'Order Passed DRC-07 against Notice ZD0911260012345 for GSTIN 09DUPML1234F1Z5',
+  bodyText: 'DRC-07 Order Ref No: ZD0912260099999 dated 10/12/2026 Demand Rs. 25,000.',
+  internalDate: 1796800000000,
+};
+assert.equal(
+  buildGstMailSemanticKey(dupMail1, parseGstEmailMessage(dupMail1)),
+  buildGstMailSemanticKey(dupMail2, parseGstEmailMessage(dupMail2)),
+  'Original and forwarded duplicate mail for same GSTIN & Notice must share semantic key'
+);
+assert.notEqual(
+  buildGstMailSemanticKey(dupMail1, parseGstEmailMessage(dupMail1)),
+  buildGstMailSemanticKey(diffMailSameGstin, parseGstEmailMessage(diffMailSameGstin)),
+  'Distinct Notice vs Order mail for same GSTIN must stay separate'
+);
+
+const dedupedLogs = dedupeReturnChallanLogList([
+  {
+    id: 'l1',
+    mailId: 'm1',
+    emailType: 'RETURN_FILED',
+    gstin: '09DUPML1234F1Z5',
+    clientId: 'c1',
+    returnType: 'GSTR-3B',
+    fy: '2026-27',
+    periodLabel: 'October',
+    periodKey: '2026-27_October',
+    appliedToModule: 'GSTR-3B (2026-27_October)',
+  },
+  {
+    id: 'l2',
+    mailId: 'm2_fwd',
+    emailType: 'RETURN_FILED',
+    gstin: '09DUPML1234F1Z5',
+    clientId: 'c1',
+    returnType: 'GSTR-3B',
+    fy: '2026-27',
+    periodLabel: 'October',
+    periodKey: '2026-27_October',
+    arn: 'AA0911260011223',
+    appliedToModule: 'GSTR-3B (2026-27_October)',
+  },
+  {
+    id: 'l3',
+    mailId: 'm3',
+    emailType: 'RETURN_FILED',
+    gstin: '09DUPML1234F1Z5',
+    clientId: 'c1',
+    returnType: 'GSTR-1',
+    fy: '2026-27',
+    periodLabel: 'October',
+    periodKey: '2026-27_October',
+    appliedToModule: 'GSTR-1 (2026-27_October)',
+  },
+]);
+assert.equal(dedupedLogs.length, 2, 'Duplicate GSTR-3B mail log for same GSTIN must collapse while keeping GSTR-1 separate');
+assert.equal(dedupedLogs.find(x => x.returnType === 'GSTR-3B')?.arn, 'AA0911260011223', 'Dedupe must retain the richer log entry with ARN');
+
+const mailSyncSvcSrc = fs.readFileSync(path.join(rootDir, 'services/gstMailSyncService.ts'), 'utf8');
+const mailInboxSrc = fs.readFileSync(path.join(rootDir, 'pages/LitigationSuite/NoticeMailInbox.tsx'), 'utf8');
+assert.ok(
+  mailSyncSvcSrc.includes('dedupeNoticeQueueItems') &&
+  mailSyncSvcSrc.includes('duplicateMailIds') &&
+  mailSyncSvcSrc.includes('activeMailScanPromise') &&
+  mailInboxSrc.includes('dedupeReturnChallanLogList') &&
+  mailInboxSrc.includes('dedupeNoticeQueueItems'),
+  'gstMailSyncService and NoticeMailInbox must deduplicate duplicate mails/logs and concurrent scans cleanly'
+);
+
+const sidebarSrc = fs.readFileSync(path.join(rootDir, 'components/Sidebar.tsx'), 'utf8');
+const adminBlockIdx = sidebarSrc.indexOf("group: 'Administration'");
+const adminSection = adminBlockIdx >= 0 ? sidebarSrc.slice(adminBlockIdx) : '';
+const mailIdxInAdmin = adminSection.indexOf("id: 'lit-notice-mail'");
+const birthdayIdxInAdmin = adminSection.indexOf("id: 'admin-birthdays'");
+const litSection = adminBlockIdx >= 0 ? sidebarSrc.slice(sidebarSrc.indexOf("group: 'Litigation & Appeals'"), adminBlockIdx) : '';
+assert.ok(
+  !litSection.includes("id: 'lit-notice-mail'") &&
+  mailIdxInAdmin > 0 &&
+  birthdayIdxInAdmin > mailIdxInAdmin,
+  'Sidebar must move lit-notice-mail (Mail Inbox) out of Litigation & Appeals into Administration directly before admin-birthdays'
+);
+
+const dashMailNavSrc = fs.readFileSync(path.join(rootDir, 'pages/Primary/Dashboard.tsx'), 'utf8');
+assert.ok(
+  dashMailNavSrc.indexOf('viewId="lit-notice-mail"') > 0 &&
+  dashMailNavSrc.indexOf('viewId="admin-birthdays"') > dashMailNavSrc.indexOf('viewId="lit-notice-mail"'),
+  'Dashboard Office & Billing Administration cards must show Mail Inbox directly before Birthdays'
+);
+
+// Additional mail dedupe edge-case regressions (hearing dates on same ARN, pre-check vs resolved Challan key, CPIN collapsing)
+const hear1 = {
+  id: 'h1',
+  subject: 'Personal Hearing Notice',
+  bodyText: 'GSTIN: 09DUPML1234F1Z5 Notice for personal hearing ARN: AA0911250055555 dated 01/11/2025.',
+};
+const hear2 = {
+  id: 'h2',
+  subject: 'Personal Hearing Notice',
+  bodyText: 'GSTIN: 09DUPML1234F1Z5 Notice for personal hearing ARN: AA0911250055555 dated 20/11/2025.',
+};
+assert.notEqual(
+  buildGstMailSemanticKey(hear1, parseGstEmailMessage(hear1)),
+  buildGstMailSemanticKey(hear2, parseGstEmailMessage(hear2)),
+  'Distinct Personal Hearing dates sharing same ARN must stay separate'
+);
+
+const preChallanKey = buildReturnLogSemanticKey({
+  emailType: 'CHALLAN_PAID',
+  gstin: '09DUPML1234F1Z5',
+  amount: 5400,
+  eventDate: '2025-12-10',
+  subject: 'GST Challan Payment Confirmation',
+});
+const resolvedChallanKey = buildReturnLogSemanticKey({
+  emailType: 'CHALLAN_PAID',
+  gstin: '09DUPML1234F1Z5',
+  fy: '2025-26',
+  periodLabel: 'November',
+  periodKey: '2025-26_November',
+  amount: 5400,
+  eventDate: '2025-12-10',
+  subject: 'Fwd: GST Challan Payment Confirmation',
+});
+assert.equal(
+  preChallanKey,
+  resolvedChallanKey,
+  'Challan Paid semantic key without CPIN must match between pre-check and resolved period log'
+);
+
+const dedupedChallans = dedupeReturnChallanLogList([
+  {
+    id: 'c1',
+    mailId: 'cm1',
+    emailType: 'CHALLAN_PAID',
+    gstin: '09DUPML1234F1Z5',
+    fy: '2025-26',
+    periodLabel: 'November',
+    cpin: '25120900012345',
+    amount: 10500,
+    appliedToModule: 'Challan Paid Log',
+  },
+  {
+    id: 'c2',
+    mailId: 'cm2_fwd',
+    emailType: 'CHALLAN_PAID',
+    gstin: '09DUPML1234F1Z5',
+    fy: '2025-26',
+    periodLabel: 'November',
+    periodKey: '2025-26_November',
+    targetModule: 'monthly',
+    cpin: '25120900012345',
+    amount: 10500,
+    appliedToModule: 'GSTR-3B Challan Paid (2025-26_November)',
+  },
+  {
+    id: 'c3',
+    mailId: 'cm3',
+    emailType: 'CHALLAN_PAID',
+    gstin: '09DUPML1234F1Z5',
+    fy: '2025-26',
+    periodLabel: 'November',
+    cpin: '25120900099999',
+    amount: 2500,
+    appliedToModule: 'GSTR-3B Challan Paid (2025-26_November)',
+  },
+]);
+assert.equal(dedupedChallans.length, 2, 'Same-CPIN Challan duplicate must collapse while distinct CPIN stays separate');
+assert.equal(dedupedChallans[0].appliedToModule, 'GSTR-3B Challan Paid (2025-26_November)');
 
 console.log('ALL_CLIENTIFY_TESTS_PASSED');

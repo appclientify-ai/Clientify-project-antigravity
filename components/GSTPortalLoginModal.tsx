@@ -47,11 +47,22 @@ export const GSTPortalLoginModal: React.FC<GSTPortalLoginModalProps> = ({
       if (event.source !== window || !event.data || typeof event.data !== 'object') return;
       if (event.data.type === 'CLIENTIFY_EXTENSION_READY') {
         setExtensionInstalled(true);
-      } else if (event.data.type === 'CLIENTIFY_EXTENSION_LOGIN_READY') {
-        toast.success(event.data.stageMessage || 'GST Portal logged in! Continue working in GST Portal.');
+      }
+    };
+    const handlePasswordSync = (event: Event) => {
+      const detail = (event as CustomEvent)?.detail;
+      if (!detail || detail.portal !== 'gst' || !detail.newPassword) return;
+      if (
+        localClient &&
+        (detail.clientId === localClient.id ||
+          (detail.gstin && detail.gstin === (localClient.gstProfile?.gstin || '').toUpperCase()))
+      ) {
+        if (detail.client) setLocalClient(detail.client);
+        if (portalType === 'gst') setPasswordInput(detail.newPassword);
       }
     };
     window.addEventListener('message', handleExtMsg);
+    window.addEventListener('clientify_portal_password_updated', handlePasswordSync);
     checkDataset();
     window.postMessage({ type: 'CLIENTIFY_EXTENSION_PING' }, '*');
     const t = window.setTimeout(() => {
@@ -60,9 +71,10 @@ export const GSTPortalLoginModal: React.FC<GSTPortalLoginModalProps> = ({
     }, 350);
     return () => {
       window.removeEventListener('message', handleExtMsg);
+      window.removeEventListener('clientify_portal_password_updated', handlePasswordSync);
       window.clearTimeout(t);
     };
-  }, [isOpen]);
+  }, [isOpen, localClient, portalType]);
 
   useEffect(() => {
     if (isOpen) {
@@ -295,6 +307,7 @@ export const GSTPortalLoginModal: React.FC<GSTPortalLoginModalProps> = ({
       {
         type: 'CLIENTIFY_EXTENSION_OPEN_LOGIN',
         payload: {
+          clientId: localClient?.id || '',
           gstin: localClient?.gstProfile?.gstin?.trim().toUpperCase() || cleanUser,
           username: cleanUser,
           password: cleanPass,

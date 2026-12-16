@@ -112,13 +112,14 @@ export function useModuleData<T = any>(moduleKey: string, clientId?: string) {
           const litigation = await api.getRemindersLitigation();
           const mappedLit = litigation.map((r: any) => ({
             id: r.id,
-            title: `${r.category} - ${r.section ? `U/s ${r.section}` : r.referenceNo}`,
+            title: `${r.category} - ${r.section ? `U/s ${r.section}` : r.referenceNo}${r.hearingDate ? ` (Personal Hearing: ${r.hearingDate})` : ''}`,
             client: r.clientName,
-            date: r.dueDate,
+            date: r.hearingDate && (!r.dueDate || r.hearingDate >= r.dueDate) ? r.hearingDate : r.dueDate,
             category: r.category,
             priority: 'High',
-            status: 'Response Due',
-            origin: 'litigation'
+            status: r.hearingDate ? 'Hearing / Due' : 'Response Due',
+            origin: 'litigation',
+            rawRecord: r
           }));
           return mappedLit.sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) as unknown as T;
         }
@@ -167,13 +168,14 @@ export function useModuleData<T = any>(moduleKey: string, clientId?: string) {
         const statutory = getAllStatutoryDeadlines(false);
         const mappedLit = litigation.map((r: any) => ({
           id: r.id,
-          title: `${r.category} - ${r.section ? `U/s ${r.section}` : r.referenceNo}`,
+          title: `${r.category} - ${r.section ? `U/s ${r.section}` : r.referenceNo}${r.hearingDate ? ` (Personal Hearing: ${r.hearingDate})` : ''}`,
           client: r.clientName,
-          date: r.dueDate,
+          date: r.hearingDate && (!r.dueDate || r.hearingDate >= r.dueDate) ? r.hearingDate : r.dueDate,
           category: r.category,
           priority: 'High',
-          status: 'Response Due',
-          origin: 'litigation'
+          status: r.hearingDate ? 'Hearing / Due' : 'Response Due',
+          origin: 'litigation',
+          rawRecord: r
         }));
         const mappedWork = work.map((w: any) => ({
           id: w.id,

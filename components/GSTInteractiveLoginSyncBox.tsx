@@ -232,6 +232,15 @@ export const GSTInteractiveLoginSyncBox: React.FC<GSTInteractiveLoginSyncBoxProp
         return;
       }
 
+      if (msg.type === 'CLIENTIFY_EXTENSION_PASSWORD_UPDATED' && msg.portal === 'gst' && msg.newPassword) {
+        const cleanNew = String(msg.newPassword).trim();
+        if (cleanNew) {
+          setLoginPass(cleanNew);
+          onCredentialsChange?.(loginUser.trim(), cleanNew);
+        }
+        return;
+      }
+
       if (msg.type === 'CLIENTIFY_EXTENSION_PROGRESS') {
         setErrorText('');
         setSyncState('extracting');
@@ -247,6 +256,13 @@ export const GSTInteractiveLoginSyncBox: React.FC<GSTInteractiveLoginSyncBoxProp
       }
 
       if (msg.type === 'CLIENTIFY_EXTENSION_RESULT' && msg.extracted) {
+        if (msg.extracted.updatedPassword) {
+          const cleanNew = String(msg.extracted.updatedPassword).trim();
+          if (cleanNew) {
+            setLoginPass(cleanNew);
+            onCredentialsChange?.(msg.fallbackInput?.username || loginUser.trim(), cleanNew);
+          }
+        }
         setErrorText('');
         setSyncState('extracting');
         setStageMessage('Normalizing extracted GST Profile, REG-06 PDF, Partners, Bank & Return Timeline...');
@@ -671,6 +687,15 @@ export const GSTInteractiveLoginSyncBox: React.FC<GSTInteractiveLoginSyncBoxProp
             <a
               href={api.getGstExtensionBundleUrl()}
               download="clientify-gst-extension.zip"
+              onClick={async (e) => {
+                e.preventDefault();
+                try {
+                  await api.downloadGstExtensionZip();
+                  toast.success('Extension ZIP downloaded! Extract All -> Load unpacked (folder containing manifest.json).');
+                } catch (err: any) {
+                  toast.error(err?.message || 'Extension ZIP download failed.');
+                }
+              }}
               className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs inline-flex items-center gap-1.5 no-underline"
             >
               📥 Download Extension (.zip)

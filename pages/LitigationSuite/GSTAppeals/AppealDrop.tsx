@@ -7,7 +7,7 @@ import { api } from '../../../services/api.ts';
 import Loader from '../../../components/Loader';
 import NoticeForm from '../../Clientform/NoticeForm';
 import LitigationDetailModal from '../../../components/LitigationDetailModal';
-import { LitigationDocButton, LitigationDocumentModal } from '../../../components/LitigationDocumentModal';
+import { LitigationDocButton, LitigationDocumentModal, LitigationPortalStatusBadge } from '../../../components/LitigationDocumentModal';
 import GSTPortalLoginModal from '../../../components/GSTPortalLoginModal';
 import { GSTNoticeSyncModal } from '../../../components/GSTNoticeSyncModal';
 import { toast } from 'sonner';
@@ -573,13 +573,16 @@ const AppealDrop: React.FC = () => {
                           {formatDate(rec.orderDate || rec.issuedDate)}
                         </td>
                         <td className="px-3 py-2 text-center whitespace-nowrap">
-                          <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider border ${
-                            rec.isDemandPaid 
-                              ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800' 
-                              : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                          }`}>
-                            {rec.isDemandPaid ? 'Paid' : 'Relief Granted'}
-                          </span>
+                          <div className="flex flex-col items-center gap-1">
+                            <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider border ${
+                              rec.isDemandPaid 
+                                ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800' 
+                                : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                            }`}>
+                              {rec.isDemandPaid ? 'Paid' : 'Relief Granted'}
+                            </span>
+                            <LitigationPortalStatusBadge record={rec} compact />
+                          </div>
                         </td>
                         <td className="px-3 py-2 truncate min-w-[150px]">
                           <EditableRemark 

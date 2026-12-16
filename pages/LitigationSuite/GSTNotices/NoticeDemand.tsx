@@ -7,7 +7,7 @@ import { api } from '../../../services/api.ts';
 import Loader from '../../../components/Loader';
 import NoticeForm from '../../Clientform/NoticeForm';
 import LitigationDetailModal from '../../../components/LitigationDetailModal';
-import { LitigationDocButton, LitigationDocumentModal } from '../../../components/LitigationDocumentModal';
+import { LitigationDocButton, LitigationDocumentModal, LitigationPortalStatusBadge } from '../../../components/LitigationDocumentModal';
 import GSTPortalLoginModal from '../../../components/GSTPortalLoginModal';
 import { GSTNoticeSyncModal } from '../../../components/GSTNoticeSyncModal';
 import { toast } from 'sonner';
@@ -129,9 +129,9 @@ export const NoticeDemand: React.FC = () => {
     const s = search.toLowerCase().trim();
     let list = records.filter(r => {
       const client = clients.find(c => c.id === r.clientId);
-      return (r.clientName || '').toLowerCase().includes(s) || 
-             (r.referenceNo || '').toLowerCase().includes(s) ||
-             (client?.gstProfile?.gstin || '').toLowerCase().includes(s);
+      return (r.clientName || '').toLowerCase().includes(s) ||
+        (r.referenceNo || '').toLowerCase().includes(s) ||
+        (client?.gstProfile?.gstin || '').toLowerCase().includes(s);
     });
 
     if (sectionFilter !== 'All') {
@@ -216,7 +216,7 @@ export const NoticeDemand: React.FC = () => {
         const referenceNo = cols[5] || `DMD-${Date.now().toString().slice(-6)}`;
         const remarks = cols[6] || '';
 
-        let client = clients.find(c => 
+        let client = clients.find(c =>
           (c.gstProfile?.gstin && gstin && c.gstProfile.gstin.toLowerCase() === gstin.toLowerCase()) ||
           (c.tradeName && c.tradeName.toLowerCase() === tradeName.toLowerCase())
         );
@@ -261,7 +261,7 @@ export const NoticeDemand: React.FC = () => {
       `Order Date: ${formatDate(rec.orderDate || rec.issuedDate)}\n` +
       `Status: Confirmed Tax Demand\n\n` +
       `Immediate action required: Pay demand within 30 days or file First Appeal u/s 107 within 90 days.`;
-    
+
     openWhatsAppShare(message, client?.mobile);
   };
 
@@ -269,27 +269,27 @@ export const NoticeDemand: React.FC = () => {
 
   return (
     <div className="w-full max-w-full min-w-0 flex flex-col h-full space-y-2 pb-1 overflow-hidden animate-in fade-in duration-300">
-      
+
       {/* Modern Unified Responsive Toolbar - PC & Mobile Optimized */}
       <div className="relative z-50 flex flex-wrap sm:flex-nowrap items-center justify-between gap-1.5 sm:gap-2 bg-white dark:bg-slate-900 p-2 sm:px-2.5 sm:py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-2xs shrink-0 w-full max-w-full min-w-0 overflow-visible transition-colors">
-        
+
         {/* Left Section: Search Input + Count Dropdown Badge */}
         <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-[200px] w-full sm:w-auto">
-          
+
           {/* Search Bar - First with maximum available space */}
           <div className="relative group flex-1 min-w-[150px] sm:min-w-[240px]">
-            <input 
-              type="text" 
-              placeholder="Search sustained demands by trade name, GSTIN or ref..." 
-              value={search} 
+            <input
+              type="text"
+              placeholder="Search sustained demands by trade name, GSTIN or ref..."
+              value={search}
               onChange={e => setSearch(e.target.value)}
-              className="w-full h-9 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg pl-8 pr-7 sm:pr-8 text-xs font-semibold text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all outline-none" 
+              className="w-full h-9 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg pl-8 pr-7 sm:pr-8 text-xs font-semibold text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all outline-none"
             />
             <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 group-focus-within:text-indigo-600 transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
             </svg>
             {search && (
-              <button 
+              <button
                 type="button"
                 onClick={() => setSearch('')}
                 className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-0.5 rounded cursor-pointer"
@@ -304,29 +304,27 @@ export const NoticeDemand: React.FC = () => {
             <button
               type="button"
               onClick={() => setIsFilterDropdownOpen(!isFilterDropdownOpen)}
-              className={`h-9 px-2.5 rounded-lg border text-xs font-semibold tracking-wide transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs active:scale-95 whitespace-nowrap ${
-                isFilterDropdownOpen
+              className={`h-9 px-2.5 rounded-lg border text-xs font-semibold tracking-wide transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs active:scale-95 whitespace-nowrap ${isFilterDropdownOpen
                   ? 'bg-slate-900 text-white dark:bg-rose-600 border-slate-900 dark:border-rose-600'
                   : sectionFilter !== 'All'
                     ? 'bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
                     : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-750'
-              }`}
+                }`}
               title="Click to view demand counts by section"
             >
               <span className="h-2 w-2 rounded-full bg-rose-500 shrink-0" />
               <span>{sectionFilter === 'All' ? 'Demands' : `U/s ${sectionFilter}`}</span>
-              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold leading-none ${
-                isFilterDropdownOpen
+              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold leading-none ${isFilterDropdownOpen
                   ? 'bg-slate-800 dark:bg-rose-700 text-white'
                   : 'bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-200'
-              }`}>
+                }`}>
                 {filteredRecords.length}
               </span>
-              <svg 
-                className={`h-3 w-3 text-slate-400 transition-transform duration-200 ${isFilterDropdownOpen ? 'rotate-180 text-white' : ''}`} 
-                fill="none" 
-                viewBox="0 0 24 24" 
-                stroke="currentColor" 
+              <svg
+                className={`h-3 w-3 text-slate-400 transition-transform duration-200 ${isFilterDropdownOpen ? 'rotate-180 text-white' : ''}`}
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
               >
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
               </svg>
@@ -346,11 +344,10 @@ export const NoticeDemand: React.FC = () => {
                       setSectionFilter('All');
                       setIsFilterDropdownOpen(false);
                     }}
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                      sectionFilter === 'All'
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${sectionFilter === 'All'
                         ? 'bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300 font-bold'
                         : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
+                      }`}
                   >
                     <div className="flex items-center gap-2">
                       <span className="h-2 w-2 rounded-full bg-slate-400 shrink-0" />
@@ -372,11 +369,10 @@ export const NoticeDemand: React.FC = () => {
                           setSectionFilter(sec);
                           setIsFilterDropdownOpen(false);
                         }}
-                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                          isSelected
+                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${isSelected
                             ? 'bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300 font-bold'
                             : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
+                          }`}
                       >
                         <div className="flex items-center gap-2">
                           <span className="h-2 w-2 rounded-full bg-rose-500 shrink-0" />
@@ -396,9 +392,9 @@ export const NoticeDemand: React.FC = () => {
 
         {/* Right Section: View Control, Export, Import, Record Notice */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto flex-nowrap overflow-visible">
-          <ViewControl 
-            viewMode={viewMode} 
-            onViewChange={setViewMode} 
+          <ViewControl
+            viewMode={viewMode}
+            onViewChange={setViewMode}
             className="h-9 rounded-lg shrink-0"
           />
 
@@ -421,7 +417,7 @@ export const NoticeDemand: React.FC = () => {
           </button>
 
           {/* Record Notice Button */}
-          <button 
+          <button
             type="button"
             onClick={() => { setSelectedRecord(null); setTargetCategory('Notice'); setIsModalOpen(true); }}
             className="h-9 bg-indigo-600 hover:bg-indigo-700 text-white font-bold tracking-wide px-3 sm:px-3.5 rounded-lg shadow-2xs transition-all text-xs flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95"
@@ -486,17 +482,17 @@ export const NoticeDemand: React.FC = () => {
                     </div>
 
                     <div className="pt-1">
-                      <EditableRemark 
-                        value={rec.remarks || ''} 
+                      <EditableRemark
+                        value={rec.remarks || ''}
                         onSave={async (val) => {
                           await api.saveLitigationRecord({ ...rec, remarks: val });
                           refreshData();
-                        }} 
+                        }}
                       />
                     </div>
 
                     <div className="flex items-center justify-between pt-2 border-t border-slate-200/60 dark:border-slate-750">
-                      <button 
+                      <button
                         onClick={() => updateRecordStatus(rec, 'Drop', true)}
                         className="px-2.5 py-1 rounded-lg text-xs font-bold uppercase tracking-wider bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-600 hover:text-white transition-all cursor-pointer"
                       >
@@ -505,9 +501,9 @@ export const NoticeDemand: React.FC = () => {
 
                       <div className="flex items-center gap-1.5">
                         <LitigationDocButton record={rec} onClick={setDocModalRecord} />
-                        <button 
+                        <button
                           type="button"
-                          onClick={() => { setViewingRecord(rec); setIsViewModalOpen(true); }} 
+                          onClick={() => { setViewingRecord(rec); setIsViewModalOpen(true); }}
                           className="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-50 dark:hover:bg-slate-750 transition-all flex items-center gap-1 shadow-2xs cursor-pointer text-xs font-medium active:scale-95"
                           title="View Details"
                         >
@@ -517,14 +513,13 @@ export const NoticeDemand: React.FC = () => {
                           </svg>
                           <span>View</span>
                         </button>
-                        <button 
+                        <button
                           type="button"
                           onClick={() => setActiveActionsId(rec.id)}
-                          className={`h-7 w-7 rounded-lg border transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 ${
-                            activeActionsId === rec.id
+                          className={`h-7 w-7 rounded-lg border transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 ${activeActionsId === rec.id
                               ? 'bg-slate-900 text-white dark:bg-rose-600 border-slate-900 dark:border-rose-600'
                               : 'bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-750 border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                          }`}
+                            }`}
                           title="More Actions"
                         >
                           <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -545,18 +540,17 @@ export const NoticeDemand: React.FC = () => {
                 <tr className="text-slate-600 dark:text-slate-300 font-semibold uppercase tracking-wider text-[11px] select-none">
                   <th className="px-3 py-2.5 w-[55px] text-center whitespace-nowrap">S.No.</th>
                   <th className="px-3 py-2.5 min-w-[180px]">Trade Name</th>
-                  
+
                   {/* Clean Section Header with TableFilter */}
                   <th className="px-3 py-2.5 min-w-[110px] whitespace-nowrap">
                     <TableFilter label="Section" isActive={sectionFilter !== 'All'}>
                       <div className="p-1 space-y-0.5">
                         <button
                           onClick={() => setSectionFilter('All')}
-                          className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer flex items-center justify-between ${
-                            sectionFilter === 'All'
+                          className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer flex items-center justify-between ${sectionFilter === 'All'
                               ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 font-bold'
                               : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                          }`}
+                            }`}
                         >
                           <span>All Sections</span>
                           {sectionFilter === 'All' && <span className="h-1.5 w-1.5 rounded-full bg-rose-600"></span>}
@@ -565,11 +559,10 @@ export const NoticeDemand: React.FC = () => {
                           <button
                             key={sec}
                             onClick={() => setSectionFilter(sec)}
-                            className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer flex items-center justify-between ${
-                              sectionFilter === sec
+                            className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer flex items-center justify-between ${sectionFilter === sec
                                 ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 font-bold'
                                 : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                            }`}
+                              }`}
                           >
                             <span>U/s {sec}</span>
                             {sectionFilter === sec && <span className="h-1.5 w-1.5 rounded-full bg-rose-600"></span>}
@@ -610,7 +603,7 @@ export const NoticeDemand: React.FC = () => {
                           <div className="flex items-center gap-1 text-xs font-mono text-slate-500 dark:text-slate-400 tracking-wider">
                             <span>{client?.gstProfile?.gstin || '---'}</span>
                             {client?.gstProfile?.gstin && (
-                              <button 
+                              <button
                                 onClick={() => {
                                   navigator.clipboard.writeText(client.gstProfile?.gstin || '');
                                   toast.success('GSTIN Copied!');
@@ -638,21 +631,24 @@ export const NoticeDemand: React.FC = () => {
                           {formatDate(rec.orderDate || rec.issuedDate)}
                         </td>
                         <td className="px-3 py-2 text-center whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => updateRecordStatus(rec, 'Drop', true)}
-                            className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200/60 dark:border-rose-800/60 hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-all cursor-pointer"
-                          >
-                            Demand Order
-                          </button>
+                          <div className="flex flex-col items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => updateRecordStatus(rec, 'Drop', true)}
+                              className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200/60 dark:border-rose-800/60 hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-all cursor-pointer"
+                            >
+                              Demand Order
+                            </button>
+                            <LitigationPortalStatusBadge record={rec} compact />
+                          </div>
                         </td>
                         <td className="px-3 py-2 truncate min-w-[150px] text-xs font-normal text-slate-600 dark:text-slate-300">
-                          <EditableRemark 
-                            value={rec.remarks || ''} 
+                          <EditableRemark
+                            value={rec.remarks || ''}
                             onSave={async (val) => {
                               await api.saveLitigationRecord({ ...rec, remarks: val });
                               refreshData();
-                            }} 
+                            }}
                           />
                         </td>
 
@@ -669,9 +665,9 @@ export const NoticeDemand: React.FC = () => {
                             </button>
                             <LitigationDocButton record={rec} onClick={setDocModalRecord} />
                             {/* View Button */}
-                            <button 
+                            <button
                               type="button"
-                              onClick={() => { setViewingRecord(rec); setIsViewModalOpen(true); }} 
+                              onClick={() => { setViewingRecord(rec); setIsViewModalOpen(true); }}
                               className="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-50 dark:hover:bg-slate-750 transition-all flex items-center gap-1 shadow-2xs cursor-pointer text-xs font-medium active:scale-95"
                               title="View Complete Notice Record"
                             >
@@ -683,14 +679,13 @@ export const NoticeDemand: React.FC = () => {
                             </button>
 
                             {/* 3-Dot More Actions Button */}
-                            <button 
+                            <button
                               type="button"
                               onClick={() => setActiveActionsId(rec.id)}
-                              className={`h-7 w-7 rounded-lg border transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 ${
-                                activeActionsId === rec.id 
-                                  ? 'bg-slate-900 text-white dark:bg-rose-600 border-slate-900 dark:border-rose-600' 
+                              className={`h-7 w-7 rounded-lg border transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 ${activeActionsId === rec.id
+                                  ? 'bg-slate-900 text-white dark:bg-rose-600 border-slate-900 dark:border-rose-600'
                                   : 'bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-750 border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                              }`}
+                                }`}
                               title="More Actions & Modify Notice"
                             >
                               <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -713,7 +708,7 @@ export const NoticeDemand: React.FC = () => {
       {activeActionsId && selectedActionRecord && typeof document !== 'undefined' && createPortal(
         <div className="fixed inset-0 z-[999998] flex items-center justify-end p-3 sm:p-6 pointer-events-none">
           {/* Backdrop */}
-          <div 
+          <div
             className="fixed inset-0 bg-slate-950/20 backdrop-blur-[2px] pointer-events-auto animate-in fade-in duration-150"
             onClick={() => setActiveActionsId(null)}
           />
@@ -729,9 +724,9 @@ export const NoticeDemand: React.FC = () => {
                   Confirmed Demand U/s {selectedActionRecord.section || '---'} {selectedActionRecord.referenceNo ? `• ${selectedActionRecord.referenceNo}` : ''}
                 </span>
               </div>
-              <button 
+              <button
                 type="button"
-                onClick={() => setActiveActionsId(null)} 
+                onClick={() => setActiveActionsId(null)}
                 className="h-7 w-7 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center cursor-pointer transition-colors"
               >
                 <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
@@ -764,7 +759,7 @@ export const NoticeDemand: React.FC = () => {
               </button>
 
               {/* 1. View Complete Details */}
-              <button 
+              <button
                 type="button"
                 onClick={() => {
                   setViewingRecord(selectedActionRecord);
@@ -783,7 +778,7 @@ export const NoticeDemand: React.FC = () => {
               </button>
 
               {/* 2. Modify Notice Record */}
-              <button 
+              <button
                 type="button"
                 onClick={() => {
                   setSelectedRecord(selectedActionRecord);
@@ -804,7 +799,7 @@ export const NoticeDemand: React.FC = () => {
               </button>
 
               {/* 3. Mark Demand Paid */}
-              <button 
+              <button
                 type="button"
                 onClick={() => updateRecordStatus(selectedActionRecord, 'Drop', true)}
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-emerald-50/60 dark:hover:bg-emerald-950/30 rounded-xl transition-colors text-left group cursor-pointer"
@@ -819,7 +814,7 @@ export const NoticeDemand: React.FC = () => {
               </button>
 
               {/* 4. Escalate / File First Appeal */}
-              <button 
+              <button
                 type="button"
                 onClick={() => {
                   setSelectedRecord(selectedActionRecord);
@@ -840,7 +835,7 @@ export const NoticeDemand: React.FC = () => {
               </button>
 
               {/* 5. Revert to Reply Filed */}
-              <button 
+              <button
                 type="button"
                 onClick={() => updateRecordStatus(selectedActionRecord, 'Filed')}
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-xl transition-colors text-left group cursor-pointer"
@@ -876,7 +871,7 @@ export const NoticeDemand: React.FC = () => {
               </button>
 
               {/* 6. GST Portal Credentials */}
-              <button 
+              <button
                 type="button"
                 onClick={() => {
                   const client = clients.find(c => c.id === selectedActionRecord.clientId);
@@ -900,7 +895,7 @@ export const NoticeDemand: React.FC = () => {
               </button>
 
               {/* 7. Copy Demand Ref */}
-              <button 
+              <button
                 type="button"
                 onClick={() => {
                   navigator.clipboard.writeText(selectedActionRecord.referenceNo || '');
@@ -919,7 +914,7 @@ export const NoticeDemand: React.FC = () => {
               </button>
 
               {/* 8. Copy GSTIN */}
-              <button 
+              <button
                 type="button"
                 onClick={() => {
                   const client = clients.find(c => c.id === selectedActionRecord.clientId);
@@ -939,7 +934,7 @@ export const NoticeDemand: React.FC = () => {
               </button>
 
               {/* 9. Share Demand on WhatsApp */}
-              <button 
+              <button
                 type="button"
                 onClick={() => {
                   handleShareWhatsApp(selectedActionRecord);
@@ -959,7 +954,7 @@ export const NoticeDemand: React.FC = () => {
               <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
 
               {/* 10. Delete Record */}
-              <button 
+              <button
                 type="button"
                 onClick={() => {
                   handleDelete(selectedActionRecord.id);
@@ -1013,14 +1008,14 @@ export const NoticeDemand: React.FC = () => {
       />
 
       {/* Record Notice / Modify Notice Form */}
-      <NoticeForm 
-        isOpen={isModalOpen} 
-        onClose={() => { setIsModalOpen(false); setIsReissueMode(false); setSelectedRecord(null); }} 
-        onSave={handleSave} 
-        onDelete={handleDelete} 
-        clients={clients} 
-        category={targetCategory} 
-        initialData={selectedRecord} 
+      <NoticeForm
+        isOpen={isModalOpen}
+        onClose={() => { setIsModalOpen(false); setIsReissueMode(false); setSelectedRecord(null); }}
+        onSave={handleSave}
+        onDelete={handleDelete}
+        clients={clients}
+        category={targetCategory}
+        initialData={selectedRecord}
         isReissue={isReissueMode}
       />
 

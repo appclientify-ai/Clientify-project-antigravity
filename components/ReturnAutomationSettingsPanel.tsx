@@ -1084,6 +1084,15 @@ export const ReturnAutomationSettingsPanel: React.FC<ReturnAutomationSettingsPan
           <a
             href={api.getGstExtensionBundleUrl()}
             download="clientify-gst-extension.zip"
+            onClick={async (e) => {
+              e.preventDefault();
+              try {
+                await api.downloadGstExtensionZip();
+                toast.success('Extension ZIP downloaded! Right-click -> Extract All -> Load unpacked (select folder with manifest.json).');
+              } catch (err: any) {
+                toast.error(err?.message || 'Extension ZIP download failed.');
+              }
+            }}
             className="h-10 px-4 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-black flex items-center gap-2 transition-colors shrink-0 shadow-sm"
           >
             <Download className="w-4 h-4" />
@@ -1162,7 +1171,10 @@ export const ReturnAutomationSettingsPanel: React.FC<ReturnAutomationSettingsPan
                   Open <code className="px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-700 font-mono text-[10px]">edge://extensions</code> (or <code className="px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-700 font-mono text-[10px]">chrome://extensions</code>) and enable <strong>Developer mode</strong>.
                 </li>
                 <li>
-                  Click <strong>Load unpacked</strong> and select the extracted <code className="font-mono text-[10px]">clientify-gst-extension</code> folder.
+                  Click <strong>Load unpacked</strong> and select the extracted folder that contains <code className="font-mono text-[10px]">manifest.json</code> (plus <code className="font-mono text-[10px]">background.js</code> and <code className="font-mono text-[10px]">icons/</code>).
+                </li>
+                <li>
+                  In Edge/Chrome <strong>Settings -&gt; Downloads</strong>, keep <em>"Ask me what to do with each download"</em> turned <strong>OFF</strong> so Notice/Order PDFs capture silently.
                 </li>
                 <li>Reload the Clientify tab (works on any domain or office LAN URL automatically).</li>
               </ol>

@@ -150,6 +150,78 @@ export const LitigationDocButton: React.FC<LitigationDocButtonProps> = ({ record
   );
 };
 
+export interface PortalStatusBadgeMeta {
+  fullText: string;
+  shortLabel: string;
+  tone: 'recommended' | 'drop' | 'demand' | 'neutral';
+}
+
+export function getPortalStatusBadgeMeta(record?: Partial<LitigationRecord> | null): PortalStatusBadgeMeta | null {
+  if (!record) return null;
+  const raw = String(record.portalStatus || '').trim();
+  const fallbackRec73 = !raw && /\brecommend(?:ed|ation)?\b.*\b(?:73|74|u\/s\s*7[34]|adjudicat|drc-?01)\b/i.test(String(record.remarks || ''))
+    ? 'Recommended for action u/s 73'
+    : '';
+  const text = raw || fallbackRec73;
+  if (!text) return null;
+
+  if (/\brecommend(?:ed|ation)?\b.*\b(?:73|74|u\/s\s*7[34]|adjudicat|drc-?01)\b|\b(?:73|74)\s+initiated/i.test(text)) {
+    const secHit = /74/.test(text) ? '74' : '73';
+    return {
+      fullText: text,
+      shortLabel: `Portal: Rec. u/s ${secHit} (Awaiting DRC-01)`,
+      tone: 'recommended',
+    };
+  }
+  if (/(?:order\s+of\s+acceptance|accepted\s+reply|reply\s+accepted|acceptance\s+of\s+reply|proceedings?\s+dropped|order\s+dropped|drop\s+order|\bASMT-?12\b|\bDRC-?05\b|appeal\s+allowed|relief\s+granted)/i.test(text)) {
+    return {
+      fullText: text,
+      shortLabel: 'Portal: Order Accepted (Drop)',
+      tone: 'drop',
+    };
+  }
+  if (/(?:demand\s*(?:order|created|confirmed)|order\s+of\s+determination|order\s+creating\s+demand|\bDRC-?07\b|\bDRC-?08\b|\bAPL-?04\b)/i.test(text)) {
+    return {
+      fullText: text,
+      shortLabel: 'Portal: Demand Order',
+      tone: 'demand',
+    };
+  }
+  return {
+    fullText: text,
+    shortLabel: text.length > 34 ? `${text.slice(0, 32)}…` : text,
+    tone: 'neutral',
+  };
+}
+
+export const LitigationPortalStatusBadge: React.FC<{
+  record?: Partial<LitigationRecord> | null;
+  compact?: boolean;
+}> = ({ record, compact = false }) => {
+  const meta = getPortalStatusBadgeMeta(record);
+  if (!meta) return null;
+
+  const palette =
+    meta.tone === 'recommended'
+      ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-700'
+      : meta.tone === 'drop'
+        ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-700'
+        : meta.tone === 'demand'
+          ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-700'
+          : 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-200 border-indigo-200 dark:border-indigo-800';
+
+  return (
+    <span
+      title={`GST Portal Status: ${meta.fullText}`}
+      className={`inline-flex items-center gap-1 rounded-md border font-bold ${palette} ${
+        compact ? 'px-1.5 py-0.5 text-[10px] leading-tight max-w-[195px] truncate' : 'px-2.5 py-1 text-[11px]'
+      }`}
+    >
+      <span className="truncate">{compact ? meta.shortLabel : `GST Portal Status: ${meta.fullText}`}</span>
+    </span>
+  );
+};
+
 interface LitigationDocumentModalProps {
   isOpen: boolean;
   onClose: () => void;

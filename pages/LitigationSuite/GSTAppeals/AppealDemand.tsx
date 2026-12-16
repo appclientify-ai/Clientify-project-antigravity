@@ -7,7 +7,7 @@ import { api } from '../../../services/api.ts';
 import Loader from '../../../components/Loader';
 import NoticeForm from '../../Clientform/NoticeForm';
 import LitigationDetailModal from '../../../components/LitigationDetailModal';
-import { LitigationDocButton, LitigationDocumentModal } from '../../../components/LitigationDocumentModal';
+import { LitigationDocButton, LitigationDocumentModal, LitigationPortalStatusBadge } from '../../../components/LitigationDocumentModal';
 import GSTPortalLoginModal from '../../../components/GSTPortalLoginModal';
 import { GSTNoticeSyncModal } from '../../../components/GSTNoticeSyncModal';
 import { toast } from 'sonner';
@@ -521,41 +521,44 @@ const AppealDemand: React.FC = () => {
                           {formatDate(rec.orderDate || rec.issuedDate)}
                         </td>
                         <td className="px-3 py-2 text-center whitespace-nowrap">
-                          <div className="flex items-center justify-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => updateRecordStatus(rec, 'Drop', true)}
-                              className="px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 transition-all cursor-pointer"
-                              title="Mark Demand Paid"
-                            >
-                              Paid
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setTargetCategory('Tribunal');
-                                setIsReissueMode(true);
-                                setSelectedRecord(rec);
-                                setIsModalOpen(true);
-                              }}
-                              className="px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 transition-all cursor-pointer"
-                              title="Escalate to GSTAT Tribunal"
-                            >
-                              GSTAT
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setTargetCategory('HighCourt');
-                                setIsReissueMode(true);
-                                setSelectedRecord(rec);
-                                setIsModalOpen(true);
-                              }}
-                              className="px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 hover:bg-purple-100 transition-all cursor-pointer"
-                              title="Escalate to High Court (WP)"
-                            >
-                              HC (WP)
-                            </button>
+                          <div className="flex flex-col items-center gap-1">
+                            <div className="flex items-center justify-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => updateRecordStatus(rec, 'Drop', true)}
+                                className="px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 transition-all cursor-pointer"
+                                title="Mark Demand Paid"
+                              >
+                                Paid
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTargetCategory('Tribunal');
+                                  setIsReissueMode(true);
+                                  setSelectedRecord(rec);
+                                  setIsModalOpen(true);
+                                }}
+                                className="px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 transition-all cursor-pointer"
+                                title="Escalate to GSTAT Tribunal"
+                              >
+                                GSTAT
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTargetCategory('HighCourt');
+                                  setIsReissueMode(true);
+                                  setSelectedRecord(rec);
+                                  setIsModalOpen(true);
+                                }}
+                                className="px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 hover:bg-purple-100 transition-all cursor-pointer"
+                                title="Escalate to High Court (WP)"
+                              >
+                                HC (WP)
+                              </button>
+                            </div>
+                            <LitigationPortalStatusBadge record={rec} compact />
                           </div>
                         </td>
                         <td className="px-3 py-2 truncate min-w-[150px]">

@@ -29,7 +29,7 @@ import {
 } from '../../../components/ReturnBillingControls';
 import { findExistingReturnInvoice, resolveFeeForClientScope } from '../../../services/returnBillingService';
 import { downloadStoredItFile, parseItUploadedFile, readFileAsDataUrl } from '../../../services/itMailSyncService';
-import { archiveItDocToGoogleVault, getGoogleDriveAccessToken, hasGoogleDriveScope } from '../../../services/googleWorkspace';
+import { archiveItDocToGoogleVault } from '../../../services/googleWorkspace';
 
 const ITRReturn: React.FC = () => {
   const queryClient = useQueryClient();
@@ -319,10 +319,12 @@ const ITRReturn: React.FC = () => {
           ? { itrFileName: file.name, syncedFrom: 'manual' }
           : { compFileName: file.name };
 
+      let parsedPdfAy = '';
       if (docKind === 'itrFile') {
         try {
           const parsedRes = await parseItUploadedFile(file, undefined, { clientsForUnlock: clients });
           if (parsedRes.parsed) {
+            parsedPdfAy = parsedRes.parsed.assessmentYear || '';
             extraPatch = {
               ...extraPatch,
               filed: true,
@@ -337,36 +339,51 @@ const ITRReturn: React.FC = () => {
         }
       }
 
-      if (getGoogleDriveAccessToken() && hasGoogleDriveScope('drive.file')) {
-        try {
-          const vaultRes = await archiveItDocToGoogleVault({
-            dataUrl,
-            fileName: file.name,
-            pan: client.itProfile?.pan || client.pan || '',
-            clientName: client.legalName || client.tradeName || 'IT Client',
-            ay: selectedAY,
-            docKind: docKind === 'itrFile' ? 'ITR' : 'Computation',
-            ackNo: extraPatch.ackNo,
-          });
-          if (docKind === 'itrFile') {
-            if (vaultRes.driveId) extraPatch.itrDriveId = vaultRes.driveId;
-            if (vaultRes.driveUrl) extraPatch.itrDriveUrl = vaultRes.driveUrl;
-          } else {
-            if (vaultRes.driveId) extraPatch.compDriveId = vaultRes.driveId;
-            if (vaultRes.driveUrl) extraPatch.compDriveUrl = vaultRes.driveUrl;
+      let driveArchived = false;
+      let driveWarnMsg = '';
+      try {
+        const vaultRes = await archiveItDocToGoogleVault({
+          dataUrl,
+          fileName: file.name,
+          pan: client.itProfile?.pan || client.pan || '',
+          clientName: client.legalName || client.tradeName || 'IT Client',
+          ay: selectedAY,
+          docKind: docKind === 'itrFile' ? 'ITR' : 'Computation',
+          ackNo: extraPatch.ackNo,
+        });
+        if (docKind === 'itrFile') {
+          if (vaultRes.driveId) {
+            extraPatch.itrDriveId = vaultRes.driveId;
+            driveArchived = true;
           }
-        } catch {
-          // App vault still stores file safely
+          if (vaultRes.driveUrl) extraPatch.itrDriveUrl = vaultRes.driveUrl;
+        } else {
+          if (vaultRes.driveId) {
+            extraPatch.compDriveId = vaultRes.driveId;
+            driveArchived = true;
+          }
+          if (vaultRes.driveUrl) extraPatch.compDriveUrl = vaultRes.driveUrl;
         }
+        if (!driveArchived && vaultRes.warnings?.length) {
+          driveWarnMsg = vaultRes.warnings[0];
+        }
+      } catch (driveErr: any) {
+        driveWarnMsg = driveErr?.message || 'Google Drive upload skipped';
       }
 
       updateFileData(client.id, docKind, dataUrl, extraPatch);
       toast.dismiss(toastId);
+      if (parsedPdfAy && parsedPdfAy !== selectedAY) {
+        toast.warning(`Note: Uploaded ITR PDF mentions AY ${parsedPdfAy}, saved under selected AY ${selectedAY}.`);
+      }
       toast.success(
         docKind === 'itrFile'
-          ? `ITR Return uploaded & ready for download!`
-          : `Computation (${file.name}) uploaded successfully!`
+          ? `ITR uploaded for AY ${selectedAY}${driveArchived ? ' & saved to Google Drive!' : ' (App Vault)!'}`
+          : `Computation uploaded for AY ${selectedAY}${driveArchived ? ' & saved to Google Drive!' : ' (App Vault)!'}`
       );
+      if (!driveArchived && driveWarnMsg) {
+        toast.info(driveWarnMsg);
+      }
       if (docKind === 'itrFile') {
         triggerAutoBillOnFiled(client, {
           itrForm: extraPatch.itrForm || client.itProfile?.itrFiled,
@@ -714,10 +731,11 @@ const ITRReturn: React.FC = () => {
                         type="button"
                         onClick={() => {
                           setPortalSyncClient(client);
+                          setPortalSyncMode('itr');
                           setIsPortalSyncOpen(true);
                         }}
                         className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 shrink-0"
-                        title="Step-by-Step Fetch Profile & ITR from IT Portal (Auto-Filed)"
+                        title={`Fetch Filed ITR Copy Only for AY ${selectedAY}`}
                       >
                         <i className="fas fa-sync-alt text-[11px]" />
                       </button>
@@ -1051,10 +1069,11 @@ const ITRReturn: React.FC = () => {
                               type="button"
                               onClick={() => {
                                 setPortalSyncClient(client);
+                                setPortalSyncMode('itr');
                                 setIsPortalSyncOpen(true);
                               }}
                               className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 shrink-0"
-                              title="Step-by-Step Fetch from IT Portal & Auto-Convert AY to Filed"
+                              title={`Fetch Filed ITR Copy Only for AY ${selectedAY}`}
                             >
                               <i className="fas fa-sync-alt text-[11px]" />
                             </button>
@@ -1253,6 +1272,43 @@ const ITRReturn: React.FC = () => {
                   <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">Fetch AY return, switch to AY &amp; mark Filed</span>
                 </div>
               </button>
+
+              {/* Separate Manual ITR PDF & Computation Uploads inside 3-Dot Menu */}
+              <button
+                type="button"
+                onClick={() => {
+                  triggerRowUpload(selectedClient, 'itrFile');
+                  setActiveActionsId(null);
+                }}
+                className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-xl transition-colors text-left group cursor-pointer"
+              >
+                <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shadow-xs shrink-0">
+                  <i className="fas fa-file-upload text-xs" />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 block truncate">Upload ITR Copy (Manual PDF)</span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">Upload ITR-V for AY {selectedAY} &amp; save to Drive</span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  triggerRowUpload(selectedClient, 'compFile');
+                  setActiveActionsId(null);
+                }}
+                className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-cyan-50 dark:hover:bg-cyan-950/40 rounded-xl transition-colors text-left group cursor-pointer"
+              >
+                <div className="h-8 w-8 rounded-lg bg-cyan-50 dark:bg-cyan-950/60 flex items-center justify-center text-cyan-600 dark:text-cyan-400 shadow-xs shrink-0">
+                  <i className="fas fa-upload text-xs" />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-xs font-semibold text-cyan-700 dark:text-cyan-300 block truncate">Upload Computation (PDF / Excel)</span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">Upload Computation for AY {selectedAY} &amp; save to Drive</span>
+                </div>
+              </button>
+
+              <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
 
               {/* Share Filed ITR (WhatsApp / PDF File) */}
               <button

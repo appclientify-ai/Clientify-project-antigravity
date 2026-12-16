@@ -7,7 +7,7 @@ import {
   Building2, Users, FileText, CheckCircle2, Clock, 
   Scale, ShieldAlert, AlertTriangle, ArrowRight, RefreshCw, 
   Receipt, Briefcase, FileCheck, Landmark, MessageSquare, 
-  Calendar, Trash2, ChevronDown, Check, Sparkles, AlertCircle, ArrowUpRight, Cake
+  Calendar, Trash2, ChevronDown, Check, Sparkles, AlertCircle, ArrowUpRight, Cake, Inbox
 } from 'lucide-react';
 import { useModuleData } from '../../hooks/useModuleData.ts';
 import { MetricData, ActiveView, LitigationRecord, Client, InvoiceRecord } from '../../types.ts';
@@ -1203,7 +1203,8 @@ const Dashboard: React.FC = () => {
                 title="Office & Billing Administration" 
                 subtitle="Firm communications, billing invoices, receipts, and compliance due dates" 
               />
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-3.5">
+              <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-3.5">
+                <CompactCard label="Mail Inbox" count={0} viewId="lit-notice-mail" badgeGradient="from-indigo-500 to-violet-600" icon={<Inbox className="h-4 w-4" />} />
                 <CompactCard label="Birthdays" count={0} viewId="admin-birthdays" badgeGradient="from-pink-500 to-rose-600" icon={<Cake className="h-4 w-4" />} />
                 <CompactCard label="Messenger" count={0} viewId="messenger" badgeGradient="from-indigo-500 to-indigo-700" icon={<MessageSquare className="h-4 w-4" />} />
                 <CompactCard label="Reminders" count={0} viewId="reminders" badgeGradient="from-rose-500 to-rose-700" icon={<Clock className="h-4 w-4" />} />

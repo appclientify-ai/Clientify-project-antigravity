@@ -10,7 +10,9 @@ import { GoogleCalendarModal } from '../../components/GoogleCalendarModal';
 import { syncDeadlineToGoogleCalendar } from '../../services/googleCalendar';
 import { exportToCSV, printList } from '../../exportUtils';
 import { toast } from 'sonner';
-import { Calendar } from 'lucide-react';
+import { Calendar, RefreshCw } from 'lucide-react';
+import { Client, LitigationRecord } from '../../types.ts';
+import { GSTNoticeSyncModal } from '../../components/GSTNoticeSyncModal';
 
 interface UnifiedDeadline {
   id: string;
@@ -22,6 +24,7 @@ interface UnifiedDeadline {
   status: string;
   origin: 'litigation' | 'work' | 'food_license' | 'statutory';
   expiryDate?: string;
+  rawRecord?: LitigationRecord;
 }
 
 export const Reminders: React.FC = () => {
@@ -32,6 +35,9 @@ export const Reminders: React.FC = () => {
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
   const [activeSnoozeId, setActiveSnoozeId] = useState<string | null>(null);
   const [isCalendarModalOpen, setIsCalendarModalOpen] = useState(false);
+  const [syncTargetRecord, setSyncTargetRecord] = useState<LitigationRecord | null>(null);
+  const [syncClients, setSyncClients] = useState<Client[]>([]);
+  const [syncLitRecords, setSyncLitRecords] = useState<LitigationRecord[]>([]);
   const [isFilterDropdownOpen, setIsFilterDropdownOpen] = useState(false);
   const filterDropdownRef = useRef<HTMLDivElement>(null);
   const snoozeMenuRef = useRef<HTMLDivElement>(null);
@@ -215,6 +221,21 @@ export const Reminders: React.FC = () => {
   const handleSingleItemCalendarSync = async (item: UnifiedDeadline) => {
     const body = `Compliance Item: ${item.title}\nClient/Portfolio: ${item.client}\nCategory: ${item.category}\nDue Date: ${formatDate(item.date)}`;
     await syncDeadlineToGoogleCalendar(item.title, body, item.date, item.id);
+  };
+
+  const handleOpenTargetedSyncFromReminder = async (item: UnifiedDeadline) => {
+    if (!item.rawRecord) return;
+    try {
+      const [cList, lList] = await Promise.all([
+        syncClients.length > 0 ? Promise.resolve(syncClients) : api.getClients().catch(() => []),
+        api.getLitigationRecords().catch(() => [item.rawRecord!]),
+      ]);
+      setSyncClients(cList || []);
+      setSyncLitRecords(Array.isArray(lList) && lList.length > 0 ? lList : [item.rawRecord]);
+      setSyncTargetRecord(item.rawRecord);
+    } catch {
+      setSyncTargetRecord(item.rawRecord);
+    }
   };
 
   const handleSnooze = async (item: UnifiedDeadline, days: number) => {
@@ -553,6 +574,17 @@ export const Reminders: React.FC = () => {
                         >
                           <Calendar className="h-3.5 w-3.5" />
                         </button>
+
+                        {item.origin === 'litigation' && item.rawRecord && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenTargetedSyncFromReminder(item)}
+                            className="p-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200/70 dark:border-amber-800/70 text-amber-700 dark:text-amber-300 hover:bg-amber-600 hover:text-white transition-all cursor-pointer shadow-2xs"
+                            title="Fetch ONLY this Notice/Appeal updates (Hearing/Order) from GST Portal"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
 
                       {/* Snooze Options */}
@@ -688,6 +720,17 @@ export const Reminders: React.FC = () => {
                               <Calendar className="h-3 w-3" />
                             </button>
 
+                            {item.origin === 'litigation' && item.rawRecord && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenTargetedSyncFromReminder(item)}
+                                className="h-6 w-6 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200/70 dark:border-amber-800/70 text-amber-700 dark:text-amber-300 hover:bg-amber-600 hover:text-white transition-all flex items-center justify-center shadow-2xs cursor-pointer"
+                                title="Fetch ONLY this Notice/Appeal updates (Personal Hearing/Order) from GST Portal"
+                              >
+                                <RefreshCw className="h-3 w-3" />
+                              </button>
+                            )}
+
                             {/* Complete Button */}
                             <button 
                               type="button"
@@ -746,6 +789,22 @@ export const Reminders: React.FC = () => {
         onClose={() => setIsCalendarModalOpen(false)}
         deadlinesToSync={deadlinesForCalendarSync}
       />
+
+      {/* Targeted GST Portal Notice/Appeal Fetch directly from Reminder */}
+      {syncTargetRecord && (
+        <GSTNoticeSyncModal
+          isOpen={Boolean(syncTargetRecord)}
+          onClose={() => setSyncTargetRecord(null)}
+          clients={syncClients}
+          existingRecords={syncLitRecords}
+          defaultClientId={syncTargetRecord.clientId}
+          scopeCategory={syncTargetRecord.category === 'Appeal' ? 'Appeal' : 'Notice'}
+          targetRecord={syncTargetRecord}
+          onSynced={() => {
+            queryClient.invalidateQueries({ queryKey: ['reminders_data'] });
+          }}
+        />
+      )}
     </div>
   );
 };

@@ -6,7 +6,7 @@ import { formatISOToDDMMYYYY } from '../dateUtils';
 import { api } from '../services/api';
 import { toast } from 'sonner';
 import { syncDeadlineToGoogleCalendar } from '../services/googleCalendar';
-import { LitigationDocumentModal } from './LitigationDocumentModal';
+import { LitigationDocumentModal, LitigationPortalStatusBadge } from './LitigationDocumentModal';
 import { GSTNoticeSyncModal } from './GSTNoticeSyncModal';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -226,6 +226,11 @@ export const LitigationDetailModal: React.FC<LitigationDetailModalProps> = ({
                 </span>
               )}
             </div>
+            {record.portalStatus && (
+              <div className="mt-1">
+                <LitigationPortalStatusBadge record={record} />
+              </div>
+            )}
             <h3 className="text-lg sm:text-xl font-black text-white tracking-tight truncate">
               {tradeName}
             </h3>

@@ -21,6 +21,7 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
   const [showPassword, setShowPassword] = useState(true);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [isPortalSyncOpen, setIsPortalSyncOpen] = useState(false);
+  const [portalSyncMode, setPortalSyncMode] = useState<'profile' | 'itr' | 'all'>('profile');
 
   const [localClient, setLocalClient] = useState<Client | null>(client);
   const [isEditingPassword, setIsEditingPassword] = useState(false);
@@ -32,6 +33,17 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
   useEffect(() => {
     setLocalClient(client);
   }, [client]);
+
+  useEffect(() => {
+    const onPasswordUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.client && detail.portal === 'it' && localClient && detail.clientId === localClient.id) {
+        setLocalClient(detail.client);
+      }
+    };
+    window.addEventListener('clientify_portal_password_updated', onPasswordUpdated);
+    return () => window.removeEventListener('clientify_portal_password_updated', onPasswordUpdated);
+  }, [localClient?.id]);
 
   // Handle ESC key to close modal
   useEffect(() => {
@@ -186,10 +198,25 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
               </button>
               <button
                 type="button"
-                onClick={() => setIsPortalSyncOpen(true)}
-                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center gap-1.5 shadow-md transition-all cursor-pointer"
+                onClick={() => {
+                  setPortalSyncMode('profile');
+                  setIsPortalSyncOpen(true);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-semibold text-xs flex items-center gap-1.5 shadow-md transition-all cursor-pointer"
+                title="Fetch ONLY Client Profile Details (Father Name, DOB, Contact, Bank)"
               >
-                <span>⚡ Step-by-Step Fetch</span>
+                <span>👤 Fetch Profile</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPortalSyncMode('itr');
+                  setIsPortalSyncOpen(true);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center gap-1.5 shadow-md transition-all cursor-pointer"
+                title="Fetch ONLY Filed ITR Returns & Download ITR Copy to Drive"
+              >
+                <span>📄 Fetch ITR</span>
               </button>
               <button
                 type="button"
@@ -505,7 +532,7 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
           onClose={() => setIsPortalSyncOpen(false)}
           clients={[currentClient]}
           defaultClientId={currentClient.id}
-          mode="all"
+          mode={portalSyncMode}
           onSynced={async () => {
             try {
               const all = await api.getClients();

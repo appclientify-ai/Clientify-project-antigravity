@@ -5,6 +5,7 @@ import { app, setupApp } from './app.js';
 import { initSocket } from './sockets/socket.js';
 import { connectDB, client } from './db/mongo.js';
 import { initChangeStreams } from './db/streams.js';
+import { syncExtensionBundles } from '../../shared/extensionZipBuilder.js';
 
 const PORT = process.env.PORT || 3000;
 const server = http.createServer(app);
@@ -38,6 +39,13 @@ const startServer = async () => {
     
     // Start watching database changes for real-time reactivity
     initChangeStreams(io);
+
+    // Keep in-app downloadable extension ZIP (public/ & dist/) synced with latest chrome-extension/ on every start
+    try {
+      syncExtensionBundles({ quiet: false });
+    } catch (extErr) {
+      console.warn('⚠️ Extension bundle sync skipped:', extErr?.message || extErr);
+    }
 
     // Initialize Vite development middleware or static asset serving
     console.log('⏳ Initializing Vite & Web Server middlewares...');

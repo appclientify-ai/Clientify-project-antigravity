@@ -1,32 +1,32 @@
 import React, { useState, useRef, useMemo } from 'react';
-import { 
-  LayoutDashboard, 
-  Building2, 
-  Users, 
-  FileText, 
-  CalendarRange, 
-  Calculator, 
-  AlertCircle, 
-  Scale, 
-  Landmark, 
-  Building, 
+import {
+  LayoutDashboard,
+  Building2,
+  Users,
+  FileText,
+  CalendarRange,
+  Calculator,
+  AlertCircle,
+  Scale,
+  Landmark,
+  Building,
   Inbox,
-  FilePlus2, 
-  UtensilsCrossed, 
-  Briefcase, 
-  Clock, 
-  MessageSquare, 
-  Bell, 
-  Receipt, 
-  CreditCard, 
-  BookOpen, 
-  Calendar, 
-  Settings, 
-  Archive, 
+  FilePlus2,
+  UtensilsCrossed,
+  Briefcase,
+  Clock,
+  MessageSquare,
+  Bell,
+  Receipt,
+  CreditCard,
+  BookOpen,
+  Calendar,
+  Settings,
+  Archive,
   History,
   Cake,
-  ChevronRight, 
-  ChevronDown, 
+  ChevronRight,
+  ChevronDown,
   ArrowRight,
   Search,
   X
@@ -51,12 +51,12 @@ interface SidebarProps {
   onOpenFolder: (item: NavItem) => void;
 }
 
-const Sidebar: React.FC<SidebarProps> = ({ 
-  activeView, 
-  onViewChange, 
-  isCollapsed, 
-  onToggle, 
-  onOpenFolder 
+const Sidebar: React.FC<SidebarProps> = ({
+  activeView,
+  onViewChange,
+  isCollapsed,
+  onToggle,
+  onOpenFolder
 }) => {
   const { settings } = useTheme();
   const currentTheme = THEME_COLORS.find(c => c.id === settings.themeColor) || THEME_COLORS[0];
@@ -67,34 +67,34 @@ const Sidebar: React.FC<SidebarProps> = ({
     {
       group: 'Primary',
       items: [
-        { 
-          id: 'dashboard', 
-          label: 'Dashboard', 
-          icon: <LayoutDashboard className="h-4.5 w-4.5" /> 
+        {
+          id: 'dashboard',
+          label: 'Dashboard',
+          icon: <LayoutDashboard className="h-4.5 w-4.5" />
         },
       ]
     },
     {
       group: 'Portfolios',
       items: [
-        { 
-          id: 'gst-portfolio', 
-          label: 'GST Portfolio', 
-          icon: <Building2 className="h-4.5 w-4.5" /> 
+        {
+          id: 'gst-portfolio',
+          label: 'GST Portfolio',
+          icon: <Building2 className="h-4.5 w-4.5" />
         },
-        { 
-          id: 'it-portfolio', 
-          label: 'Income Tax Portfolio', 
-          icon: <Users className="h-4.5 w-4.5" /> 
+        {
+          id: 'it-portfolio',
+          label: 'Income Tax Portfolio',
+          icon: <Users className="h-4.5 w-4.5" />
         },
       ]
     },
     {
       group: 'Compliance',
       items: [
-        { 
-          id: 'gst-ret-f', 
-          label: 'GST Returns', 
+        {
+          id: 'gst-ret-f',
+          label: 'GST Returns',
           icon: <FileText className="h-4.5 w-4.5" />,
           children: [
             { id: 'compliance-monthly', label: 'Monthly Filing (GSTR-1/3B)' },
@@ -102,18 +102,18 @@ const Sidebar: React.FC<SidebarProps> = ({
             { id: 'compliance-composition', label: 'Composition Filing' },
           ]
         },
-        { 
-          id: 'annual-ret-f', 
-          label: 'Annual Returns', 
+        {
+          id: 'annual-ret-f',
+          label: 'Annual Returns',
           icon: <CalendarRange className="h-4.5 w-4.5" />,
           children: [
             { id: 'compliance-gstr4', label: 'GSTR-4 Annual' },
             { id: 'compliance-gstr9', label: 'GSTR-9 & 9C Reconciliation' },
           ]
         },
-        { 
-          id: 'it-audit-f', 
-          label: 'IT & Audit', 
+        {
+          id: 'it-audit-f',
+          label: 'IT & Audit',
           icon: <Calculator className="h-4.5 w-4.5" />,
           children: [
             { id: 'compliance-itr', label: 'ITR Returns' },
@@ -125,10 +125,9 @@ const Sidebar: React.FC<SidebarProps> = ({
     {
       group: 'Litigation & Appeals',
       items: [
-        { id: 'lit-notice-mail', label: 'Notice & Mail Inbox', icon: <Inbox className="h-4.5 w-4.5" /> },
-        { 
-          id: 'l-notices', 
-          label: 'GST Notices', 
+        {
+          id: 'l-notices',
+          label: 'GST Notices',
           icon: <AlertCircle className="h-4.5 w-4.5" />,
           children: [
             { id: 'lit-notice-pending', label: 'Pending Notices' },
@@ -137,9 +136,9 @@ const Sidebar: React.FC<SidebarProps> = ({
             { id: 'lit-notice-demand', label: 'Confirmed Demand' },
           ]
         },
-        { 
-          id: 'l-appeals', 
-          label: 'GST Appeals', 
+        {
+          id: 'l-appeals',
+          label: 'GST Appeals',
           icon: <Scale className="h-4.5 w-4.5" />,
           children: [
             { id: 'lit-appeal-pending', label: 'Pending Appeals' },
@@ -148,9 +147,9 @@ const Sidebar: React.FC<SidebarProps> = ({
             { id: 'lit-appeal-demand', label: 'Sustained Demand' },
           ]
         },
-        { 
-          id: 'l-tribunal', 
-          label: 'Appellate Tribunal', 
+        {
+          id: 'l-tribunal',
+          label: 'Appellate Tribunal',
           icon: <Landmark className="h-4.5 w-4.5" />,
           children: [
             { id: 'lit-tribunal-pending', label: 'Pending Cases' },
@@ -159,9 +158,9 @@ const Sidebar: React.FC<SidebarProps> = ({
             { id: 'lit-tribunal-demand', label: 'Sustained Demand' },
           ]
         },
-        { 
-          id: 'l-court', 
-          label: 'High Court', 
+        {
+          id: 'l-court',
+          label: 'High Court',
           icon: <Building className="h-4.5 w-4.5" />,
           children: [
             { id: 'lit-hc-pending', label: 'Pending Writs' },
@@ -184,6 +183,7 @@ const Sidebar: React.FC<SidebarProps> = ({
     {
       group: 'Administration',
       items: [
+        { id: 'lit-notice-mail', label: 'Notice & Mail Inbox', icon: <Inbox className="h-4.5 w-4.5" /> },
         { id: 'admin-birthdays', label: 'Birthday Wishes', icon: <Cake className="h-4.5 w-4.5" /> },
         { id: 'messenger', label: 'Client Messenger', icon: <MessageSquare className="h-4.5 w-4.5" /> },
         { id: 'reminders', label: 'Compliance Reminders', icon: <Bell className="h-4.5 w-4.5" /> },
@@ -285,11 +285,10 @@ const Sidebar: React.FC<SidebarProps> = ({
             onClick={(e) => handleItemClick(e, item)}
             onMouseEnter={(e) => handleMouseEnter(e, item)}
             onMouseLeave={() => { hoverTimeout.current = setTimeout(() => setHoveredItem(null), 150); }}
-            className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-all duration-150 group/item cursor-pointer ${
-              isActive 
-                ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs' 
+            className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-all duration-150 group/item cursor-pointer ${isActive
+                ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs'
                 : 'hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
-            }`}
+              }`}
             title={item.label}
             aria-label={item.label}
           >
@@ -314,11 +313,10 @@ const Sidebar: React.FC<SidebarProps> = ({
       <div key={item.id} className="w-full relative px-2.5 space-y-0.5">
         <button
           onClick={(e) => handleItemClick(e, item)}
-          className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 transition-all duration-150 group/item relative cursor-pointer ${
-            isActive 
-              ? 'bg-slate-100 dark:bg-slate-800/80 text-slate-900 dark:text-white font-semibold shadow-2xs' 
+          className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 transition-all duration-150 group/item relative cursor-pointer ${isActive
+              ? 'bg-slate-100 dark:bg-slate-800/80 text-slate-900 dark:text-white font-semibold shadow-2xs'
               : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/70 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white font-medium'
-          }`}
+            }`}
         >
           {isActive && (
             <div className="absolute left-0 top-1 bottom-1 w-0.5 rounded-r bg-indigo-600 dark:bg-indigo-400" />
@@ -331,21 +329,20 @@ const Sidebar: React.FC<SidebarProps> = ({
               </span>
             </div>
           )}
-          
+
           <span className="flex-1 text-left truncate text-xs font-medium tracking-tight">
             {item.label}
           </span>
 
           {count !== undefined && count > 0 && (
-            <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold shrink-0 transition-colors ${
-              isActive 
-                ? 'bg-slate-900 text-white dark:bg-indigo-600 shadow-2xs' 
+            <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold shrink-0 transition-colors ${isActive
+                ? 'bg-slate-900 text-white dark:bg-indigo-600 shadow-2xs'
                 : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 group-hover/item:bg-slate-200 dark:group-hover/item:bg-slate-700'
-            }`}>
+              }`}>
               {count}
             </span>
           )}
-          
+
           {hasChildren && (
             <span className={`transition-transform duration-150 text-slate-400 shrink-0 ${isExpanded ? 'rotate-90 text-slate-700 dark:text-slate-200' : 'opacity-60'}`}>
               <ChevronRight className="h-3.5 w-3.5" />
@@ -362,11 +359,10 @@ const Sidebar: React.FC<SidebarProps> = ({
                 <button
                   key={child.id}
                   onClick={() => handleChildClick(child.id)}
-                  className={`w-full text-left py-1.5 px-2 rounded-md text-xs transition-colors flex items-center justify-between cursor-pointer ${
-                    isChildActive 
-                      ? 'bg-indigo-50/70 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 font-semibold' 
+                  className={`w-full text-left py-1.5 px-2 rounded-md text-xs transition-colors flex items-center justify-between cursor-pointer ${isChildActive
+                      ? 'bg-indigo-50/70 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 font-semibold'
                       : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100/70 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white font-medium'
-                  }`}
+                    }`}
                 >
                   <span className="truncate">{child.label}</span>
                   {isChildActive && <div className="h-1.5 w-1.5 rounded-full bg-indigo-600 dark:bg-indigo-400 shrink-0" />}
@@ -383,17 +379,16 @@ const Sidebar: React.FC<SidebarProps> = ({
     <>
       {/* Mobile Backdrop */}
       {!isCollapsed && (
-        <div 
+        <div
           className="fixed inset-0 bg-slate-950/40 dark:bg-slate-950/60 backdrop-blur-xs z-[140] md:hidden transition-opacity"
           onClick={onToggle}
         />
       )}
 
       {/* Main Sidebar Aside */}
-      <aside 
-        className={`fixed inset-y-0 left-0 z-[150] md:relative md:inset-auto md:z-30 flex flex-col shrink-0 border-r border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl shadow-2xl md:shadow-none transition-all duration-300 ease-in-out md:translate-x-0 ${
-          isCollapsed ? '-translate-x-full md:w-16' : 'translate-x-0 md:w-60 w-[85vw] max-w-[320px]'
-        }`}
+      <aside
+        className={`fixed inset-y-0 left-0 z-[150] md:relative md:inset-auto md:z-30 flex flex-col shrink-0 border-r border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl shadow-2xl md:shadow-none transition-all duration-300 ease-in-out md:translate-x-0 ${isCollapsed ? '-translate-x-full md:w-16' : 'translate-x-0 md:w-60 w-[85vw] max-w-[320px]'
+          }`}
       >
         {/* Brand / Logo Header */}
         <div className={`flex h-16 items-center border-b border-slate-200/80 dark:border-slate-800 shrink-0 ${isCollapsed ? 'justify-center px-2' : 'px-4 justify-between'}`}>
@@ -401,10 +396,10 @@ const Sidebar: React.FC<SidebarProps> = ({
             <>
               <div className="flex items-center gap-3 min-w-0 animate-in fade-in duration-200">
                 <div className="relative flex h-8 w-8 items-center justify-center rounded-full bg-slate-900 dark:bg-indigo-600 text-white font-bold overflow-hidden shadow-xs shrink-0">
-                  <img 
-                    src="/icon.png" 
-                    alt="Clientify Logo" 
-                    className="relative z-10 h-full w-full object-cover rounded-full" 
+                  <img
+                    src="/icon.png"
+                    alt="Clientify Logo"
+                    className="relative z-10 h-full w-full object-cover rounded-full"
                     onError={(e) => {
                       const target = e.target as HTMLImageElement;
                       if (!target.dataset.triedIcon) {
@@ -440,10 +435,10 @@ const Sidebar: React.FC<SidebarProps> = ({
                 className="group relative flex h-8 w-8 items-center justify-center rounded-full bg-slate-900 dark:bg-indigo-600 text-white font-bold overflow-hidden shadow-xs cursor-pointer"
                 title="Click to expand sidebar"
               >
-                <img 
-                  src="/icon.png" 
-                  alt="Clientify Logo" 
-                  className="relative z-10 h-full w-full object-cover rounded-full" 
+                <img
+                  src="/icon.png"
+                  alt="Clientify Logo"
+                  className="relative z-10 h-full w-full object-cover rounded-full"
                   onError={(e) => {
                     const target = e.target as HTMLImageElement;
                     if (!target.dataset.triedIcon) {
@@ -510,7 +505,7 @@ const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Floating Tooltip / Menu when collapsed */}
       {hoveredItem && isCollapsed && (
-        <div 
+        <div
           className="fixed z-[990] left-16 ml-1.5 pl-1 animate-in fade-in zoom-in-95 duration-150"
           style={{ top: hoveredItem.top }}
           onMouseEnter={() => { if (hoverTimeout.current) clearTimeout(hoverTimeout.current); }}
@@ -523,7 +518,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                 {hoveredItem.item.label}
               </span>
             </div>
-            
+
             {hoveredItem.item.children ? (
               <div className="space-y-1">
                 {hoveredItem.item.children.map(child => (
