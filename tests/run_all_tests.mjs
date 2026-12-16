@@ -2137,4 +2137,35 @@ assert.ok(
   'Generated Google Apps Script must configure 10-minute trigger and separate Drive folders'
 );
 
+// 22) Null-safe Returns & Challans log handling in NoticeMailInbox (regression test for null amount crash)
+const noticeMailInboxSrc = fs.readFileSync(path.join(process.cwd(), 'pages/LitigationSuite/NoticeMailInbox.tsx'), 'utf8');
+assert.ok(
+  noticeMailInboxSrc.includes('function formatInrAmount') &&
+  noticeMailInboxSrc.includes("Number.isFinite") &&
+  !noticeMailInboxSrc.includes('log.amount.toLocaleString') &&
+  !noticeMailInboxSrc.includes('lit.totalDemandAmount.toLocaleString'),
+  'NoticeMailInbox must safely format nullable amount/demand numbers via formatInrAmount instead of calling .toLocaleString on null'
+);
+
+const challanOnlyRes = await processWebhookMessagesForTenant({
+  itemsColl: mockItemsColl,
+  userMatches: ['u1'],
+  creatorId: 'u1',
+  creatorName: 'tester',
+  messages: [
+    {
+      id: 'mail_challan_no_amt',
+      subject: 'Transaction Alert: GSTIN/ Temporary ID: 09AABCS1234F1Z5',
+      bodyText: 'Payment against CPIN 26120900199999 recorded for GSTIN 09AABCS1234F1Z5.',
+      internalDate: Date.now(),
+      attachments: [],
+    },
+  ],
+});
+assert.equal(challanOnlyRes.challansLogged, 1);
+const challanLogDoc = mockItemsStore.find(d => d.name === 'app_data_clientify_gst_challan_return_mail_log_v1');
+const savedChallanEntry = (challanLogDoc?.data || []).find(x => x?.mailId === 'mail_challan_no_amt');
+assert.ok(savedChallanEntry, 'Challan log entry must be saved');
+assert.equal('amount' in savedChallanEntry, false, 'Challan log entry without parsed amount must omit null amount key');
+
 console.log('ALL_CLIENTIFY_TESTS_PASSED');

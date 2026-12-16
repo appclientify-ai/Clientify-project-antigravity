@@ -28,6 +28,18 @@ interface NoticeMailInboxProps {
   onViewChange?: (view: any) => void;
 }
 
+/** Formats finite numeric INR values safely; returns null for missing, null, or invalid values. */
+function formatInrAmount(val: unknown): string | null {
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return val.toLocaleString('en-IN');
+  }
+  if (typeof val === 'string' && val.trim() !== '') {
+    const num = Number(val.replace(/,/g, ''));
+    if (Number.isFinite(num)) return num.toLocaleString('en-IN');
+  }
+  return null;
+}
+
 export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }) => {
   const queryClient = useQueryClient();
 
@@ -78,7 +90,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
     ]);
     setClients(cList || []);
     setLitigation(lList || []);
-    if (Array.isArray(logs)) setRecentLogs(logs);
+    if (Array.isArray(logs)) setRecentLogs(logs.filter(Boolean));
     const loadedVault = await loadGoogleVaultSettings();
     setVaultSettings(loadedVault);
     if (loadedVault.monitorLookbackDays) {
@@ -112,7 +124,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
         });
 
         setQueueItems(res.queueItems);
-        setRecentLogs(res.recentLogs);
+        setRecentLogs(Array.isArray(res.recentLogs) ? res.recentLogs.filter(Boolean) : []);
         setScanSummary({
           returnsUpdated: res.returnsUpdated,
           challansLogged: res.challansLogged,
@@ -165,7 +177,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
           .then(res => {
             if (cancelled) return;
             setQueueItems(res.queueItems);
-            setRecentLogs(res.recentLogs);
+            setRecentLogs(Array.isArray(res.recentLogs) ? res.recentLogs.filter(Boolean) : []);
             setScanSummary({
               returnsUpdated: res.returnsUpdated,
               challansLogged: res.challansLogged,
@@ -318,6 +330,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
         : item.parsed.emailType === 'REPLY_FILED'
         ? 'GST Reply / Appeal Confirmation'
         : 'GST Notice Alert';
+    const demandStr = formatInrAmount(lit?.totalDemandAmount);
     const lines = [
       `*${kind}*`,
       `Party: ${partyName}`,
@@ -325,7 +338,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
       lit?.formType ? `Form: ${lit.formType}` : '',
       lit?.referenceNo || lit?.oioRefNo ? `Ref/Order No: ${lit?.referenceNo || lit?.oioRefNo}` : '',
       lit?.arn || item.parsed.arn ? `ARN: ${lit?.arn || item.parsed.arn}` : '',
-      lit?.totalDemandAmount !== undefined ? `Demand: Rs. ${lit.totalDemandAmount.toLocaleString('en-IN')}` : '',
+      demandStr ? `Demand: Rs. ${demandStr}` : '',
       lit?.dueDate ? `Reply/Action Due: ${lit.dueDate}` : '',
     ].filter(Boolean);
     const phone = client?.mobile || client?.gstProfile?.stakeholders?.[0]?.mobile;
@@ -358,20 +371,21 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
   };
 
   const handleNotifyReturnLogClient = (log: ChallanReturnMailLogItem) => {
-    const client = clients.find(c => c.id === log.clientId);
+    const client = clients.find(c => c.id === log?.clientId);
     const phone = client?.mobile || client?.gstProfile?.stakeholders?.[0]?.mobile;
+    const amtStr = formatInrAmount(log?.amount);
     const lines = [
-      log.emailType === 'CHALLAN_PAID' ? '*GST Challan Payment Update*' : '*GST Return Filing Update*',
-      `Party: ${log.clientName}`,
-      log.gstin ? `GSTIN: ${log.gstin}` : '',
-      log.returnType ? `Return: ${log.returnType}` : '',
-      log.periodLabel ? `Period: ${log.periodLabel}${log.fy && log.periodLabel !== log.fy ? ` (${log.fy})` : ''}` : log.fy ? `FY: ${log.fy}` : '',
-      log.arn ? `ARN: ${log.arn}` : '',
-      log.cpin ? `CPIN: ${log.cpin}` : '',
-      log.amount !== undefined ? `Amount: Rs. ${log.amount.toLocaleString('en-IN')}` : '',
-      `Status Updated: ${log.appliedToModule || 'Synced'}`,
+      log?.emailType === 'CHALLAN_PAID' ? '*GST Challan Payment Update*' : '*GST Return Filing Update*',
+      `Party: ${log?.clientName || 'Client'}`,
+      log?.gstin ? `GSTIN: ${log.gstin}` : '',
+      log?.returnType ? `Return: ${log.returnType}` : '',
+      log?.periodLabel ? `Period: ${log.periodLabel}${log.fy && log.periodLabel !== log.fy ? ` (${log.fy})` : ''}` : log?.fy ? `FY: ${log.fy}` : '',
+      log?.arn ? `ARN: ${log.arn}` : '',
+      log?.cpin ? `CPIN: ${log.cpin}` : '',
+      amtStr ? `Amount: Rs. ${amtStr}` : '',
+      `Status Updated: ${log?.appliedToModule || 'Synced'}`,
     ].filter(Boolean);
-    openWhatsAppOrCopy(phone, lines.join('\n'), log.clientName);
+    openWhatsAppOrCopy(phone, lines.join('\n'), log?.clientName || 'Client');
   };
 
   const activeQueue = useMemo(
@@ -385,23 +399,24 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
     return activeQueue.filter(item => {
       const cname = item.matchedClient?.tradeName || item.matchedClient?.legalName || '';
       return (
-        item.mail.subject.toLowerCase().includes(s) ||
-        item.parsed.gstin.toLowerCase().includes(s) ||
+        (item.mail?.subject || '').toLowerCase().includes(s) ||
+        (item.parsed?.gstin || '').toLowerCase().includes(s) ||
         cname.toLowerCase().includes(s) ||
-        (item.parsed.litigationData?.referenceNo || '').toLowerCase().includes(s) ||
-        (item.parsed.litigationData?.formType || '').toLowerCase().includes(s) ||
-        item.parsed.arn.toLowerCase().includes(s)
+        (item.parsed?.litigationData?.referenceNo || '').toLowerCase().includes(s) ||
+        (item.parsed?.litigationData?.formType || '').toLowerCase().includes(s) ||
+        (item.parsed?.arn || '').toLowerCase().includes(s)
       );
     });
   }, [activeQueue, search]);
 
   const filteredLogs = useMemo(() => {
+    const safeList = (Array.isArray(recentLogs) ? recentLogs : []).filter(Boolean);
     const s = search.toLowerCase().trim();
-    if (!s) return recentLogs;
-    return recentLogs.filter(
+    if (!s) return safeList;
+    return safeList.filter(
       l =>
-        l.clientName.toLowerCase().includes(s) ||
-        l.gstin.toLowerCase().includes(s) ||
+        (l.clientName || '').toLowerCase().includes(s) ||
+        (l.gstin || '').toLowerCase().includes(s) ||
         (l.returnType || '').toLowerCase().includes(s) ||
         (l.arn || '').toLowerCase().includes(s) ||
         (l.cpin || '').toLowerCase().includes(s)
@@ -746,8 +761,8 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                     <div>
                       <span className="text-[10px] text-slate-400 block uppercase font-bold">Demand / Due</span>
                       <span className="font-bold text-rose-700 dark:text-rose-400">
-                        {lit?.totalDemandAmount !== undefined
-                          ? `₹${lit.totalDemandAmount.toLocaleString('en-IN')}`
+                        {formatInrAmount(lit?.totalDemandAmount) !== null
+                          ? `₹${formatInrAmount(lit?.totalDemandAmount)}`
                           : lit?.dueDate
                           ? `Due ${lit.dueDate}`
                           : '—'}
@@ -896,10 +911,12 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {filteredLogs.map(log => (
-                      <tr key={log.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    {filteredLogs.map((log, idx) => {
+                      const amtText = formatInrAmount(log.amount);
+                      return (
+                      <tr key={log.id || log.mailId || idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                         <td className="px-4 py-3">
-                          <div className="font-bold text-slate-900 dark:text-white">{log.clientName}</div>
+                          <div className="font-bold text-slate-900 dark:text-white">{log.clientName || 'Client'}</div>
                           <div className="font-mono text-[11px] text-slate-500">{log.gstin || '—'}</div>
                         </td>
                         <td className="px-4 py-3">
@@ -919,8 +936,8 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                         <td className="px-4 py-3 font-mono text-[11px] text-slate-700 dark:text-slate-300">
                           {log.arn && <div>ARN: {log.arn}</div>}
                           {log.cpin && <div>CPIN: {log.cpin}</div>}
-                          {log.amount !== undefined && (
-                            <div className="font-bold text-emerald-700">₹{log.amount.toLocaleString('en-IN')}</div>
+                          {amtText !== null && (
+                            <div className="font-bold text-emerald-700">₹{amtText}</div>
                           )}
                         </td>
                         <td className="px-4 py-3 font-bold text-indigo-700 dark:text-indigo-300">
@@ -936,18 +953,21 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                             >
                               Notify
                             </button>
-                            <a
-                              href={log.gmailUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 font-bold text-[11px]"
-                            >
-                              Gmail ↗
-                            </a>
+                            {log.gmailUrl && (
+                              <a
+                                href={log.gmailUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 font-bold text-[11px]"
+                              >
+                                Gmail ↗
+                              </a>
+                            )}
                           </div>
                         </td>
                       </tr>
-                    ))}
+                    );
+                    })}
                   </tbody>
                 </table>
               </div>

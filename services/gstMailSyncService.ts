@@ -628,13 +628,15 @@ export async function applyReturnAndChallanEmailsToAppData(
         gstin: parsed.gstin || client.gstProfile?.gstin || '',
         clientId: client.id,
         clientName,
-        returnType: parsed.returnType || undefined,
-        fy: parsed.fy || undefined,
+        ...(parsed.returnType ? { returnType: parsed.returnType } : {}),
+        ...(parsed.fy ? { fy: parsed.fy } : {}),
         periodLabel: parsed.monthName || parsed.quarterLabel || parsed.fy || '',
-        arn: parsed.arn || undefined,
-        cpin: parsed.cpin || undefined,
-        amount: parsed.challanAmount,
-        eventDate: parsed.eventDate || undefined,
+        ...(parsed.arn ? { arn: parsed.arn } : {}),
+        ...(parsed.cpin ? { cpin: parsed.cpin } : {}),
+        ...(typeof parsed.challanAmount === 'number' && Number.isFinite(parsed.challanAmount)
+          ? { amount: parsed.challanAmount }
+          : {}),
+        ...(parsed.eventDate ? { eventDate: parsed.eventDate } : {}),
         subject: mail.subject,
         gmailUrl: mail.gmailUrl,
         appliedToModule,
@@ -759,7 +761,7 @@ async function buildQueueFromMessages(
     api.getAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY).catch(() => []),
     options?.skipCloudMerge ? Promise.resolve([]) : api.getAppData(CLOUD_MAIL_QUEUE_KEY).catch(() => []),
   ]);
-  const recentLogs: ChallanReturnMailLogItem[] = Array.isArray(recentLogsRaw) ? recentLogsRaw : [];
+  const recentLogs: ChallanReturnMailLogItem[] = Array.isArray(recentLogsRaw) ? recentLogsRaw.filter(Boolean) : [];
   const cloudMsgs: RawGmailMessage[] = Array.isArray(cloudQueueRaw) ? cloudQueueRaw : [];
 
   const mergedById = new Map<string, RawGmailMessage>();
