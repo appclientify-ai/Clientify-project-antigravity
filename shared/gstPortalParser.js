@@ -459,6 +459,10 @@ export function parsePortalProfileText(rawInput) {
   const gstin = gstinMatch ? gstinMatch[1].toUpperCase() : '';
   const pan = gstin.length >= 12 ? gstin.substring(2, 12) : '';
 
+  const isNoiseFieldVal = (v) =>
+    !v ||
+    /^(?:nil|na|-?n\/a-?|-+na-+|-|\(s\)|s\(s\)|status|select)$/i.test(cleanLine(v));
+
   const readLabeled = (regexList) => {
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
@@ -466,9 +470,12 @@ export function parsePortalProfileText(rawInput) {
         const m = line.match(re);
         if (m) {
           const inlineVal = cleanLine((m[1] || '').replace(/^[:|\-\s]+/, ''));
-          if (inlineVal && !/^(nil|na|n\/a|-)$/i.test(inlineVal)) return inlineVal;
+          if (!isNoiseFieldVal(inlineVal)) return inlineVal;
           const next = lines[i + 1];
-          if (next && next.length < 180 && !/:$/.test(next)) return cleanLine(next.replace(/^\|+\s*/, ''));
+          if (next && next.length < 180 && !/:$/.test(next)) {
+            const nextClean = cleanLine(next.replace(/^\|+\s*/, ''));
+            if (!isNoiseFieldVal(nextClean)) return nextClean;
+          }
         }
       }
     }
@@ -1122,6 +1129,26 @@ export function normalizeGstFinancialYear(raw) {
     }
   }
 
+  const shortFyPair = s.match(/\b(?:FY\s*)?([12]\d)\s*[-–/]\s*([12]\d)\b/i);
+  if (shortFyPair) {
+    const startY = 2000 + Number(shortFyPair[1]);
+    const endY = 2000 + Number(shortFyPair[2]);
+    if (startY >= 2017 && endY === startY + 1) {
+      return `${startY}-${String(endY).slice(-2)}`;
+    }
+  }
+
+  // ISO Date e.g. "2026-06-01"
+  const isoDateM = s.match(/\b(20\d{2})[/.-](0?[1-9]|1[0-2])[/.-](0?[1-9]|[12]\d|3[01])\b/);
+  if (isoDateM) {
+    const y = Number(isoDateM[1]);
+    const m = Number(isoDateM[2]);
+    if (y >= 2017 && m >= 1 && m <= 12) {
+      const fyStart = m >= 4 ? y : y - 1;
+      return `${fyStart}-${String(fyStart + 1).slice(-2)}`;
+    }
+  }
+
   // Date range e.g. "01/04/2021 to 31/03/2022" or "Apr 2021 - Mar 2022" or "01/07/2017 to 31/03/2018"
   const mNames = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
   const dateRangeMatch = s.match(
@@ -1171,12 +1198,20 @@ const GST_ARN_TOKEN_RE =
  * downloaded PDF text or copied GST Portal "Additional Notices & Orders" / "Appeals" text.
  */
 export function parseLitigationDocumentText(rawInput, categoryHint = 'Notice') {
-  const lines = stripHtmlToLines(rawInput);
+  const sanitizedInput = String(rawInput || '')
+    .replace(/©\s*20\d{2}\s*[-–]\s*\d{2,4}\s*Goods\s+and\s+Services\s+Tax\s+Network[^\n]*/gi, '')
+    .replace(/Site\s+Last\s+Updated\s+on\s+[^\n]*/gi, '')
+    .replace(/Designed\s*&\s*Developed\s+by\s+GSTN[^\n]*/gi, '');
+  const lines = stripHtmlToLines(sanitizedInput);
   const joined = lines.join('\n');
   const flat = cleanLine(joined);
 
   const gstinMatch = flat.match(/\b([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b/i);
   const gstin = gstinMatch ? gstinMatch[1].toUpperCase() : '';
+
+  const isNoiseFieldVal = (v) =>
+    !v ||
+    /^(?:nil|na|-?n\/a-?|-+na-+|-|\(s\)|s\(s\)|status|select)$/i.test(cleanLine(v));
 
   const readLabeled = (regexList) => {
     for (let i = 0; i < lines.length; i++) {
@@ -1185,9 +1220,12 @@ export function parseLitigationDocumentText(rawInput, categoryHint = 'Notice') {
         const m = line.match(re);
         if (m) {
           const inlineVal = cleanLine((m[1] || '').replace(/^[:|\-\s]+/, ''));
-          if (inlineVal && !/^(nil|na|n\/a|-)$/i.test(inlineVal)) return inlineVal;
+          if (!isNoiseFieldVal(inlineVal)) return inlineVal;
           const next = lines[i + 1];
-          if (next && next.length < 180 && !/:$/.test(next)) return cleanLine(next.replace(/^\|+\s*/, ''));
+          if (next && next.length < 180 && !/:$/.test(next)) {
+            const nextClean = cleanLine(next.replace(/^\|+\s*/, ''));
+            if (!isNoiseFieldVal(nextClean)) return nextClean;
+          }
         }
       }
     }
@@ -1235,7 +1273,15 @@ export function parseLitigationDocumentText(rawInput, categoryHint = 'Notice') {
     /^(?:ARN|A\.R\.N\.?|Application\s+Reference\s+Number|Reply\s+(?:Ref(?:erence)?\s*No\.?|ARN)|APL-?01\s*ARN|Acknowledgment\s*No\.?)\s*[:|\-]?\s*(.*)$/i,
   ]);
   const arnTokenMatch = flat.match(GST_ARN_TOKEN_RE);
-  const arn = (labeledArn ? cleanLine(labeledArn.split('|')[0]) : '') || (arnTokenMatch?.[1]?.toUpperCase() || '');
+  const labeledArnRaw = labeledArn ? cleanLine(labeledArn.split('|')[0]).split(/\s+/)[0] : '';
+  const labeledArnClean =
+    labeledArnRaw &&
+    labeledArnRaw.length >= 8 &&
+    /\d{3,}/.test(labeledArnRaw) &&
+    !/^(?:NA|NIL|NONE|PENDING|REPLY|NOTICE|ORDER|DROP|AGAINST|FILED|TYPE|DATE|DATED|STATUS)$/i.test(labeledArnRaw)
+      ? labeledArnRaw.toUpperCase()
+      : '';
+  const arn = labeledArnClean || (arnTokenMatch?.[1]?.toUpperCase() || '');
 
   // DIN / RFN
   const labeledDin = readLabeled([
@@ -1255,7 +1301,11 @@ export function parseLitigationDocumentText(rawInput, categoryHint = 'Notice') {
   const labeledSection = readLabeled([
     /^(?:Section|Act\s*\/\s*Section|Provision|Under\s+Section)\s*[:|\-]?\s*(.*)$/i,
   ]);
-  const sectionInline = (labeledSection || joined).match(/\b(?:u\/s|under\s+section|section|sec\.?)\s*(73(?:\(\d+\))?|74(?:\(\d+\))?|61(?:\(\d+\))?|107(?:\(\d+\))?|112(?:\(\d+\))?|117|129|130|142|148|46|50)\b/i);
+  const explicitHeadingSecMatch = joined.match(
+    /(?:Show\s+Cause\s+Notice|SCN|Order\s+(?:of|for)\s+(?:Determination|Creation\s+of\s+Demand|Drop)|Summary\s+of\s+(?:the\s+)?(?:Notice|Order)|Adjudication\s+Order|Determination\s+of\s+Tax|Proceedings?)\s*(?:u\/s|under\s+section|section|sec\.?)\s*(73(?:\(\d+\))?|74(?:\(\d+\))?|61(?:\(\d+\))?|107(?:\(\d+\))?|112(?:\(\d+\))?|125|129|130|46)\b/i
+  );
+  const labeledSecMatch = (labeledSection || '').match(/\b(?:u\/s|under\s+section|section|sec\.?)?\s*(73(?:\(\d+\))?|74(?:\(\d+\))?|61(?:\(\d+\))?|107(?:\(\d+\))?|112(?:\(\d+\))?|117|125|129|130|142|148|46|50)\b/i);
+  const sectionInline = joined.match(/\b(?:u\/s|under\s+section|section|sec\.?)\s*(73(?:\(\d+\))?|74(?:\(\d+\))?|61(?:\(\d+\))?|107(?:\(\d+\))?|112(?:\(\d+\))?|117|125|129|130|142|148|46|50)\b/i);
   const sectionFallback = formType === 'ASMT-10' || formType === 'ASMT-12'
     ? '61'
     : formType === 'APL-01' || formType === 'APL-04'
@@ -1265,22 +1315,39 @@ export function parseLitigationDocumentText(rawInput, categoryHint = 'Notice') {
         : categoryHint === 'Appeal'
           ? '107'
           : '';
-  const section = sectionInline?.[1] || (labeledSection ? cleanLine(labeledSection.split('|')[0]) : '') || sectionFallback;
+  let section =
+    labeledSecMatch?.[1] ||
+    explicitHeadingSecMatch?.[1] ||
+    sectionInline?.[1] ||
+    (labeledSection ? cleanLine(labeledSection.split('|')[0]) : '') ||
+    sectionFallback;
+  if (/^74/i.test(String(section || '')) && /\b(?:u\/s|under\s+section|section|sec\.?)\s*73\s*\/\s*74\b|\b73\s*\([^)]*\)/i.test(joined)) {
+    if (!/\b(?:fraud|wilful|willful|suppression\s+of\s+facts|mis-?statement)\b/i.test(joined)) {
+      section = '73';
+    }
+  }
 
-  // Tax Period / Financial Year (normalize "2021-22", "2021-2022", "Apr 2021 - Mar 2022", "01/04/2021 to 31/03/2022")
+  // Tax Period / Financial Year (normalize "2021-22", "2021-2022", "Apr 2021 - Mar 2022", "01/04/2021 to 31/03/2022", etc.)
   const periodLabeled = readLabeled([
-    /^(?:Financial\s*Year|F\.?\s*Y\.?|Tax\s*Period(?:\s*\/\s*F\.?\s*Y\.?)?|Period(?:\s+of\s+(?:Tax|Demand|Dispute|Assessment))?)\s*[:|\-]?\s*(.*)$/i,
+    /^(?:Financial\s*Year(?:\s*\(s\)|s)?|F\.?\s*Y\.?|Tax\s*Period(?:\s*\(s\)|s)?(?:\s*\/\s*F\.?\s*Y\.?)?|Dispute\s*Period|Period(?:\s*\(s\)|s)?(?:\s+of\s+(?:Tax|Demand|Dispute|Assessment|Appeal))?)\s*[:|\-]?\s*(.*)$/i,
   ]);
   const inlinePeriodM =
-    joined.match(/(?:Financial\s*Year|F\.?\s*Y\.?|Tax\s*Period|Period(?:\s+of\s+(?:Demand|Tax|Dispute))?)\s*[:|\-]?\s*([^\n]{4,60})/i) ||
-    joined.match(/\b(0?[1-9]|[12]\d|3[01])[/.-](0?[1-9]|1[0-2])[/.-](20\d{2})\s*(?:to|-|–)\s*(?:0?[1-9]|[12]\d|3[01])[/.-](?:0?[1-9]|1[0-2])[/.-](20\d{2})\b/i);
-  const fyMatch = (periodLabeled || inlinePeriodM?.[1] || joined).match(/\b(20\d{2}\s*[-–]\s*\d{2,4})\b/);
+    joined.match(/(?:Financial\s*Year(?:\s*\(s\)|s)?|F\.?\s*Y\.?|Tax\s*Period(?:\s*\(s\)|s)?|Dispute\s*Period|for\s+the\s+(?:Tax\s*)?Period|pertaining\s+to(?:\s+the)?(?:\s+(?:F\.?\s*Y\.?|Financial\s*Year|Tax\s*Period))?|during\s+(?:the\s+)?(?:F\.?\s*Y\.?|Financial\s*Year)|Period(?:\s+of\s+(?:Demand|Tax|Dispute|Assessment))?)\s*(?:[:|\-]\s*|\n\s*|\s+is\s+|\s+)([^\n]{4,70})/i) ||
+    joined.match(/\b(0?[1-9]|[12]\d|3[01])[/.-](0?[1-9]|1[0-2])[/.-](20\d{2})\s*(?:to|-|–)\s*(?:0?[1-9]|[12]\d|3[01])[/.-](?:0?[1-9]|1[0-2])[/.-](20\d{2})\b/i) ||
+    joined.match(/\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[,\s]+(20\d{2})\s*(?:to|-|–)\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[,\s]+(20\d{2})\b/i);
+  const fyMatch = (periodLabeled || inlinePeriodM?.[1] || joined).match(/\b((?:20\d{2}\s*[-–]\s*\d{2,4})|(?:FY\s*[12]\d\s*[-–]\s*[12]\d))\b/i);
   const normalizedFy =
     normalizeGstFinancialYear(periodLabeled) ||
-    normalizeGstFinancialYear(inlinePeriodM?.[0] || inlinePeriodM?.[1] || '') ||
+    normalizeGstFinancialYear(inlinePeriodM?.[1] || '') ||
+    normalizeGstFinancialYear(inlinePeriodM?.[0] || '') ||
     (fyMatch ? normalizeGstFinancialYear(fyMatch[1]) : '') ||
     '';
-  const taxPeriod = normalizedFy || (periodLabeled ? cleanLine(periodLabeled.split('|')[0]) : '');
+  const cleanLabeledPeriod = periodLabeled ? cleanLine(periodLabeled.split('|')[0]) : '';
+  const taxPeriod =
+    normalizedFy ||
+    (cleanLabeledPeriod && /\b20\d{2}\b/.test(cleanLabeledPeriod) && !isNoiseFieldVal(cleanLabeledPeriod)
+      ? cleanLabeledPeriod
+      : '');
 
   const issuingAuthority = readLabeled([
     /^(?:Issued\s*By|Issuing\s*Authority|Designation(?:\s+of\s+Officer)?|Proper\s*Officer|Jurisdiction|Adjudicating\s*Authority|Appellate\s*Authority)\s*[:|\-]?\s*(.*)$/i,
@@ -1400,11 +1467,22 @@ export function parseLitigationDocumentText(rawInput, categoryHint = 'Notice') {
     /(?:Filing\s*No\.?|Appeal\s*(?:Case\s*)?No\.?|APL-?02\s*Ref(?:\s*No\.?)?|Final\s+Acknowledg(?:e)?ment\s*No\.?)\s*[:|\-]?\s*([A-Z0-9/-]{6,32})\b/i
   )?.[1] || '';
   const oioInline = flat.match(
-    /(?:Impugned\s+Order\s*(?:No\.?|Ref)?|Order[-\s]+in[-\s]+Original\s*(?:No\.?|Ref)?|Against\s+Order\s*(?:No\.?|Ref)?|OIO\s*(?:No\.?|Ref))\s*[:|\-]?\s*([A-Z0-9/-]{6,32})\b/i
+    /(?:Impugned\s+Order\s*(?:No\.?|Ref(?:\s*No\.?)?)?|Order\s+against\s+which\s+appeal\s+(?:is\s+)?filed\s*(?:No\.?|Ref)?|Details\s+of\s+Order\s+Appealed\s+Against|Order[-\s]+in[-\s]+Original\s*(?:No\.?|Ref)?|Against\s+Order\s*(?:No\.?|Ref)?|O\.?\s*I\.?\s*O\.?\s*(?:No\.?|Ref))\s*[:|\-]?\s*([A-Z0-9/-]{6,32})\b/i
   )?.[1] || '';
 
   let suggestedStatus = 'Pending';
-  if (/ASMT-12|DRC-05/i.test(formType) || /\b(order\s+of\s+acceptance|accepted\s+reply|reply\s+accepted|acceptance\s+of\s+reply|proceedings?\s+dropped|demand\s+dropped|order\s+dropped|drop\s+order|appeal\s+allowed|relief\s+granted|no\s+further\s+action)\b/i.test(joined)) {
+  const hasExplicitDropInDoc = Boolean(
+    /ASMT-?12|DRC-?05/i.test(formType) ||
+    /\b(order\s+of\s+acceptance|accepted\s+reply|reply\s+accepted|acceptance\s+of\s+reply|proceedings?\s+(?:are\s+|hereby\s+)?drop(?:ped)?|drop\s*(?:of\s*)?proceeding[s]?|order\s+(?:for|of)\s+drop(?:ping)?(?:\s+of)?\s+proceeding[s]?|demand\s+dropped|order\s+dropped|drop\s+order|appeal\s+allowed|relief\s+granted|complete\s+relief|set\s+aside|quashed|annulled|no\s+further\s+action|nil\s+demand|zero\s+demand|drprc)\b/i.test(
+      joined
+    )
+  );
+  const hasExplicitDemandConfirmed = Boolean(
+    /\b(demand\s*(?:order\s*)?(?:created|confirmed|sustained|determined|upheld)|order\s+for\s+creation\s+of\s+demand|order\s+creating\s+demand|liable\s+to\s+pay)\b/i.test(
+      joined
+    )
+  );
+  if (hasExplicitDropInDoc && !hasExplicitDemandConfirmed) {
     suggestedStatus = 'Drop';
   } else if (/DRC-07|APL-04/i.test(formType) || (isOrderDocument && totalDemandAmount)) {
     suggestedStatus = 'Demand';

@@ -9,6 +9,7 @@ import { archiveItDocToGoogleVault } from '../services/googleWorkspace';
 import { autoBillForReturnFiling } from '../services/returnBillingService';
 import { ayToFy, normalizeAssessmentYear } from '../shared/itPortalParser';
 import { fyToAy } from '../services/itShareHelper';
+import FaIcon from './FaIcon';
 
 const AUDIT_FIN_DATA_KEY = 'clientify_audit_fin_data_v3';
 
@@ -754,7 +755,7 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
             onClick={onClose}
             className="h-9 w-9 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
           >
-            <i className="fas fa-times" />
+            <FaIcon className="fas fa-times" />
           </button>
         </header>
 
@@ -934,7 +935,7 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
                 onClick={() => handleOpenItLogin(false)}
                 className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-sm flex items-center gap-2 cursor-pointer"
               >
-                <i className="fas fa-rocket" />{' '}
+                <FaIcon className="fas fa-rocket" />{' '}
                 {stepProfile && !stepReturns && !stepAudit
                   ? 'Open IT Portal & Fetch Profile Only'
                   : !stepProfile && stepReturns && !stepAudit
@@ -948,7 +949,7 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
                 onClick={() => handleSyncActiveTab()}
                 className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm flex items-center gap-2 cursor-pointer"
               >
-                <i className="fas fa-sync-alt" /> Already Logged In? Sync Open Tab
+                <FaIcon className="fas fa-sync-alt" /> Already Logged In? Sync Open Tab
               </button>
               <button
                 type="button"

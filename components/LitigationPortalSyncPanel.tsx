@@ -12,6 +12,7 @@ import {
   getGoogleVaultSettingsLocal,
 } from '../services/googleWorkspace';
 import { toast } from 'sonner';
+import FaIcon from './FaIcon';
 
 export interface LitigationSyncApplyPayload {
   matchedClientId?: string;
@@ -301,7 +302,7 @@ export const LitigationPortalSyncPanel: React.FC<LitigationPortalSyncPanelProps>
         <div>
           <h4 className="text-xs font-extrabold text-indigo-950 flex items-center gap-2 uppercase tracking-wider">
             <span className="w-6 h-6 rounded-lg bg-indigo-600 text-white flex items-center justify-center text-[11px]">
-              <i className="fas fa-bolt"></i>
+              <FaIcon className="fas fa-bolt" />
             </span>
             GST Portal Login & Notice / Order PDF Sync
           </h4>
@@ -333,7 +334,7 @@ export const LitigationPortalSyncPanel: React.FC<LitigationPortalSyncPanelProps>
                 onClick={() => copyText(portalUsername, 'Portal Username')}
                 className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-[10px] font-bold text-slate-700"
               >
-                <i className="fas fa-copy mr-1"></i>Copy ID
+                <FaIcon className="fas fa-copy mr-1" />Copy ID
               </button>
             </>
           ) : (
@@ -350,14 +351,14 @@ export const LitigationPortalSyncPanel: React.FC<LitigationPortalSyncPanelProps>
                 className="px-1.5 py-1 rounded bg-slate-100 hover:bg-slate-200 text-[10px] text-slate-600"
                 title={showPass ? 'Hide password' : 'Show password'}
               >
-                <i className={`fas ${showPass ? 'fa-eye-slash' : 'fa-eye'}`}></i>
+                <FaIcon className={`fas ${showPass ? 'fa-eye-slash' : 'fa-eye'}`} />
               </button>
               <button
                 type="button"
                 onClick={() => copyText(portalPassword, 'Portal Password')}
                 className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-[10px] font-bold text-slate-700"
               >
-                <i className="fas fa-key mr-1"></i>Copy Pass
+                <FaIcon className="fas fa-key mr-1" />Copy Pass
               </button>
             </>
           )}
@@ -367,7 +368,7 @@ export const LitigationPortalSyncPanel: React.FC<LitigationPortalSyncPanelProps>
           onClick={openGstPortal}
           className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold shadow-sm transition-colors flex items-center gap-1.5"
         >
-          <i className="fas fa-external-link-alt text-[10px]"></i>
+          <FaIcon className="fas fa-external-link-alt text-[10px]" />
           Open GST Portal Login
         </button>
       </div>
@@ -415,18 +416,18 @@ export const LitigationPortalSyncPanel: React.FC<LitigationPortalSyncPanelProps>
           >
             {isParsingPdf ? (
               <>
-                <i className="fas fa-circle-notch fa-spin text-indigo-600"></i>
+                <FaIcon className="fas fa-circle-notch fa-spin text-indigo-600" />
                 <span>Extracting Notice / Order PDF fields...</span>
               </>
             ) : pdfFileName ? (
               <>
-                <i className="fas fa-file-pdf text-rose-500 text-sm"></i>
+                <FaIcon className="fas fa-file-pdf text-rose-500 text-sm" />
                 <span className="truncate max-w-full">{pdfFileName}</span>
                 <span className="text-[10px] text-indigo-600 font-semibold">Click to change PDF</span>
               </>
             ) : (
               <>
-                <i className="fas fa-cloud-upload-alt text-indigo-500 text-sm"></i>
+                <FaIcon className="fas fa-cloud-upload-alt text-indigo-500 text-sm" />
                 <span>Drop / Upload DRC-01, DRC-07, ASMT, APL-01 or APL-04 PDF</span>
               </>
             )}
@@ -434,7 +435,7 @@ export const LitigationPortalSyncPanel: React.FC<LitigationPortalSyncPanelProps>
 
           {effectiveDocType === 'Order' && (existingDocType === 'Notice' || existingDocName) && (
             <div className="text-[10px] bg-amber-50 border border-amber-200 text-amber-800 px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 font-semibold">
-              <i className="fas fa-trash-alt text-amber-600"></i>
+              <FaIcon className="fas fa-trash-alt text-amber-600" />
               <span>
                 Prior Notice copy ({existingDocName || 'Notice PDF'}) will be automatically deleted on Apply.
               </span>
@@ -496,7 +497,7 @@ export const LitigationPortalSyncPanel: React.FC<LitigationPortalSyncPanelProps>
             onClick={() => handleParseText()}
             className="w-full py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-bold transition-colors"
           >
-            <i className="fas fa-magic mr-1.5"></i>Extract Fields from Text
+            <FaIcon className="fas fa-magic mr-1.5" />Extract Fields from Text
           </button>
         </div>
       </div>
@@ -564,9 +565,9 @@ export const LitigationPortalSyncPanel: React.FC<LitigationPortalSyncPanelProps>
               className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors flex items-center gap-1.5"
             >
               {isApplying ? (
-                <i className="fas fa-circle-notch fa-spin"></i>
+                <FaIcon className="fas fa-circle-notch fa-spin" />
               ) : (
-                <i className="fas fa-check-double"></i>
+                <FaIcon className="fas fa-check-double" />
               )}
               <span>
                 {effectiveDocType === 'Order'

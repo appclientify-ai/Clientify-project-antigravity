@@ -214,3 +214,117 @@ export function findExistingLitigationInvoice(invoices, clientId, scope, record)
     return candidateTokens.some((tok) => key === `lit::${tok}::${scope}` || key.includes(`::${tok}::`));
   });
 }
+
+function normalizeToken(val) {
+  return String(val ?? '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Ensures the parent Notice remarks cleanly carry "Relief in Appeal" without duplicating it.
+ * @param {string | undefined} existingRemarks
+ * @param {any} [appealRecord]
+ * @returns {string}
+ */
+export function buildAppealReliefRemark(existingRemarks, appealRecord) {
+  const existing = normalizeToken(existingRemarks);
+  if (/\brelief\s+in\s+appeal\b/i.test(existing)) {
+    return existing;
+  }
+  const refTok = normalizeToken(
+    appealRecord?.aioRefNo || appealRecord?.arn || appealRecord?.referenceNo
+  );
+  const orderDt = normalizeToken(appealRecord?.orderDate || appealRecord?.aioDate).split('T')[0];
+  const metaParts = [refTok ? `Appeal ${refTok}` : '', orderDt].filter(Boolean);
+  const tag = metaParts.length > 0 ? `Relief in Appeal (${metaParts.join(' • ')})` : 'Relief in Appeal';
+  return existing ? `${tag} | ${existing}` : tag;
+}
+
+/**
+ * Finds the linked parent GST Notice (prioritizing Demand Order notices) against which an Appeal was filed.
+ * @param {any} appealRecord
+ * @param {any[]} candidateRecords
+ * @returns {any | null}
+ */
+export function findLinkedParentNoticeForAppeal(appealRecord, candidateRecords) {
+  if (!appealRecord || !Array.isArray(candidateRecords) || candidateRecords.length === 0) {
+    return null;
+  }
+  const targetCid = normalizeToken(appealRecord.clientId);
+  const refSet = new Set(
+    [appealRecord.previousNoticeRef, appealRecord.oioRefNo, appealRecord.demandId]
+      .map((v) => normalizeToken(v).toUpperCase())
+      .filter((v) => v && v.length >= 4)
+  );
+  const fyToken = normalizeToken(appealRecord.taxPeriod).toUpperCase();
+
+  const noticePool = candidateRecords.filter(
+    (r) =>
+      r &&
+      (r.category || 'Notice') === 'Notice' &&
+      (!targetCid || !r.clientId || normalizeToken(r.clientId) === targetCid)
+  );
+
+  const matchesRef = (r) =>
+    [r.referenceNo, r.oioRefNo, r.caseId, r.demandId].some(
+      (tok) => tok && refSet.has(normalizeToken(tok).toUpperCase())
+    );
+
+  if (refSet.size > 0) {
+    const exactDemand = noticePool.find((r) => r.status === 'Demand' && matchesRef(r));
+    if (exactDemand) return exactDemand;
+    const exactAny = noticePool.find(matchesRef);
+    if (exactAny) return exactAny;
+  }
+
+  if (fyToken) {
+    const fyDemand = noticePool.find(
+      (r) => r.status === 'Demand' && normalizeToken(r.taxPeriod).toUpperCase() === fyToken
+    );
+    if (fyDemand) return fyDemand;
+    const fyAny = noticePool.find(
+      (r) => normalizeToken(r.taxPeriod).toUpperCase() === fyToken
+    );
+    if (fyAny) return fyAny;
+  }
+
+  return null;
+}
+
+/**
+ * Builds the patch to shift a linked Parent Notice Demand Order to Drop ("Relief in Appeal")
+ * whenever the corresponding Appeal u/s 107 receives relief (status === 'Drop' && !isDemandPaid).
+ * @param {any} parentNotice
+ * @param {any} appealRecord
+ * @returns {Record<string, any> | null}
+ */
+export function buildParentNoticeAppealReliefPatch(parentNotice, appealRecord) {
+  if (!parentNotice || !appealRecord || appealRecord.status !== 'Drop' || Boolean(appealRecord.isDemandPaid)) {
+    return null;
+  }
+  const nextAioArn =
+    normalizeToken(parentNotice.aioArn) ||
+    normalizeToken(appealRecord.arn) ||
+    normalizeToken(appealRecord.replyReferenceNo) ||
+    normalizeToken(appealRecord.referenceNo) ||
+    '';
+  const nextAioRefNo = normalizeToken(appealRecord.aioRefNo) || normalizeToken(parentNotice.aioRefNo) || '';
+  const nextAppealOrderDate =
+    normalizeToken(appealRecord.orderDate || parentNotice.appealOrderDate).split('T')[0] || undefined;
+  const nextAppealFiled =
+    normalizeToken(appealRecord.filedDate || parentNotice.appealFiledDate).split('T')[0] || undefined;
+  const nextAioDate =
+    nextAppealOrderDate || normalizeToken(parentNotice.aioDate).split('T')[0] || nextAppealFiled || undefined;
+
+  return {
+    status: 'Drop',
+    isDemandPaid: false,
+    challengedInAppeal: true,
+    appealStatus: 'Drop',
+    aioArn: nextAioArn || undefined,
+    aioRefNo: nextAioRefNo || undefined,
+    appealFiledDate: nextAppealFiled,
+    appealOrderDate: nextAppealOrderDate,
+    aioDate: nextAioDate,
+    remarks: buildAppealReliefRemark(parentNotice.remarks, appealRecord),
+  };
+}

@@ -30,6 +30,7 @@ import {
 import { findExistingReturnInvoice, resolveFeeForClientScope } from '../../../services/returnBillingService';
 import { downloadStoredItFile, parseItUploadedFile, readFileAsDataUrl } from '../../../services/itMailSyncService';
 import { archiveItDocToGoogleVault } from '../../../services/googleWorkspace';
+import FaIcon from '../../../components/FaIcon';
 
 const ITRReturn: React.FC = () => {
   const queryClient = useQueryClient();
@@ -546,7 +547,7 @@ const ITRReturn: React.FC = () => {
             className="h-9 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer shrink-0 whitespace-nowrap active:scale-95"
             title="Fetch Client Personal Details, DOB, Father Name, Contact & Bank from IT Portal"
           >
-            <i className="fas fa-user-check text-[11px]" />
+            <FaIcon className="fas fa-user-check text-[11px]" />
             <span>Profile Fetch</span>
           </button>
 
@@ -560,7 +561,7 @@ const ITRReturn: React.FC = () => {
             className="h-9 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer shrink-0 whitespace-nowrap active:scale-95"
             title="Fetch Filed ITR from IT Portal, Set Fetched AY & Mark Filed"
           >
-            <i className="fas fa-sync-alt text-[11px]" />
+            <FaIcon className="fas fa-sync-alt text-[11px]" />
             <span>ITR Fetch (Ext)</span>
           </button>
 
@@ -737,7 +738,7 @@ const ITRReturn: React.FC = () => {
                         className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 shrink-0"
                         title={`Fetch Filed ITR Copy Only for AY ${selectedAY}`}
                       >
-                        <i className="fas fa-sync-alt text-[11px]" />
+                        <FaIcon className="fas fa-sync-alt text-[11px]" />
                       </button>
                       <button
                         type="button"
@@ -1075,7 +1076,7 @@ const ITRReturn: React.FC = () => {
                               className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 shrink-0"
                               title={`Fetch Filed ITR Copy Only for AY ${selectedAY}`}
                             >
-                              <i className="fas fa-sync-alt text-[11px]" />
+                              <FaIcon className="fas fa-sync-alt text-[11px]" />
                             </button>
                             <button
                               type="button"
@@ -1246,7 +1247,7 @@ const ITRReturn: React.FC = () => {
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-8 w-8 rounded-lg bg-sky-50 dark:bg-sky-950/60 flex items-center justify-center text-sky-600 dark:text-sky-400 shadow-xs shrink-0">
-                  <i className="fas fa-user-check text-xs" />
+                  <FaIcon className="fas fa-user-check text-xs" />
                 </div>
                 <div className="min-w-0">
                   <span className="text-xs font-semibold text-sky-700 dark:text-sky-300 block truncate">Fetch IT Client Profile Only</span>
@@ -1265,7 +1266,7 @@ const ITRReturn: React.FC = () => {
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-8 w-8 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shadow-xs shrink-0">
-                  <i className="fas fa-sync-alt text-xs" />
+                  <FaIcon className="fas fa-sync-alt text-xs" />
                 </div>
                 <div className="min-w-0">
                   <span className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 block truncate">Fetch Filed ITR (Set AY &amp; Mark Filed)</span>
@@ -1283,7 +1284,7 @@ const ITRReturn: React.FC = () => {
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shadow-xs shrink-0">
-                  <i className="fas fa-file-upload text-xs" />
+                  <FaIcon className="fas fa-file-upload text-xs" />
                 </div>
                 <div className="min-w-0">
                   <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 block truncate">Upload ITR Copy (Manual PDF)</span>
@@ -1300,7 +1301,7 @@ const ITRReturn: React.FC = () => {
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-cyan-50 dark:hover:bg-cyan-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-8 w-8 rounded-lg bg-cyan-50 dark:bg-cyan-950/60 flex items-center justify-center text-cyan-600 dark:text-cyan-400 shadow-xs shrink-0">
-                  <i className="fas fa-upload text-xs" />
+                  <FaIcon className="fas fa-upload text-xs" />
                 </div>
                 <div className="min-w-0">
                   <span className="text-xs font-semibold text-cyan-700 dark:text-cyan-300 block truncate">Upload Computation (PDF / Excel)</span>
@@ -1330,7 +1331,7 @@ const ITRReturn: React.FC = () => {
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shadow-xs shrink-0">
-                  <i className="fas fa-file-pdf text-xs" />
+                  <FaIcon className="fas fa-file-pdf text-xs" />
                 </div>
                 <div className="min-w-0">
                   <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 block truncate">Share Filed ITR</span>
@@ -1358,7 +1359,7 @@ const ITRReturn: React.FC = () => {
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-purple-50 dark:hover:bg-purple-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-8 w-8 rounded-lg bg-purple-50 dark:bg-purple-950/60 flex items-center justify-center text-purple-600 dark:text-purple-400 shadow-xs shrink-0">
-                  <i className="fas fa-calculator text-xs" />
+                  <FaIcon className="fas fa-calculator text-xs" />
                 </div>
                 <div className="min-w-0">
                   <span className="text-xs font-semibold text-purple-700 dark:text-purple-400 block truncate">Share Computation</span>

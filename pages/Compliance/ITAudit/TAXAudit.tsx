@@ -37,6 +37,7 @@ import {
   hasGoogleDriveScope,
 } from '../../../services/googleWorkspace';
 import { fyToAy, shareItDocument } from '../../../services/itShareHelper';
+import FaIcon from '../../../components/FaIcon';
 
 const TAXAudit: React.FC = () => {
   const queryClient = useQueryClient();
@@ -607,7 +608,7 @@ const TAXAudit: React.FC = () => {
             className="h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer shrink-0 whitespace-nowrap active:scale-95"
             title="Step-by-Step Fetch Filed Tax Audit 3CA/3CD & Balance Sheet from IT Portal"
           >
-            <i className="fas fa-sync-alt text-[11px]" />
+            <FaIcon className="fas fa-sync-alt text-[11px]" />
             <span>Fetch Audit &amp; BS (Ext)</span>
           </button>
 
@@ -743,7 +744,7 @@ const TAXAudit: React.FC = () => {
                           className="h-6 px-1.5 rounded-md border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 cursor-pointer"
                           title="Share Audited Balance Sheet"
                         >
-                          <i className="fas fa-share-alt text-[10px]" />
+                          <FaIcon className="fas fa-share-alt text-[10px]" />
                         </button>
                       </>
                     ) : (
@@ -772,7 +773,7 @@ const TAXAudit: React.FC = () => {
                           className="h-6 px-1.5 rounded-md border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 cursor-pointer"
                           title="Share Tax Audit Report"
                         >
-                          <i className="fas fa-share-alt text-[10px]" />
+                          <FaIcon className="fas fa-share-alt text-[10px]" />
                         </button>
                       </>
                     ) : (
@@ -798,7 +799,7 @@ const TAXAudit: React.FC = () => {
                         className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 shrink-0"
                         title="Fetch Audited BS & 3CD from IT Portal"
                       >
-                        <i className="fas fa-sync-alt text-[11px]" />
+                        <FaIcon className="fas fa-sync-alt text-[11px]" />
                       </button>
                       <button
                         type="button"
@@ -982,7 +983,7 @@ const TAXAudit: React.FC = () => {
                                   className="h-7 w-6 rounded-md border border-emerald-200 dark:border-emerald-800 text-emerald-600 hover:bg-emerald-50 text-[10px] cursor-pointer flex items-center justify-center"
                                   title="Share Audited Balance Sheet"
                                 >
-                                  <i className="fas fa-share-alt" />
+                                  <FaIcon className="fas fa-share-alt" />
                                 </button>
                                 <button
                                   type="button"
@@ -1028,7 +1029,7 @@ const TAXAudit: React.FC = () => {
                                   className="h-7 w-6 rounded-md border border-indigo-200 dark:border-indigo-800 text-indigo-600 hover:bg-indigo-50 text-[10px] cursor-pointer flex items-center justify-center"
                                   title="Share Tax Audit Report (3CA/3CD)"
                                 >
-                                  <i className="fas fa-share-alt" />
+                                  <FaIcon className="fas fa-share-alt" />
                                 </button>
                                 <button
                                   type="button"
@@ -1065,7 +1066,7 @@ const TAXAudit: React.FC = () => {
                               className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 shrink-0"
                               title="Fetch Audited BS & Form 3CA/3CD from IT Portal"
                             >
-                              <i className="fas fa-sync-alt text-[11px]" />
+                              <FaIcon className="fas fa-sync-alt text-[11px]" />
                             </button>
                             <button
                               type="button"
@@ -1209,7 +1210,7 @@ const TAXAudit: React.FC = () => {
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-8 w-8 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shadow-xs shrink-0">
-                  <i className="fas fa-sync-alt text-xs" />
+                  <FaIcon className="fas fa-sync-alt text-xs" />
                 </div>
                 <div className="min-w-0">
                   <span className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 block truncate">Fetch Audited BS &amp; 3CD (Portal)</span>
@@ -1226,7 +1227,7 @@ const TAXAudit: React.FC = () => {
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shadow-xs shrink-0">
-                  <i className="fas fa-file-upload text-xs" />
+                  <FaIcon className="fas fa-file-upload text-xs" />
                 </div>
                 <div className="min-w-0">
                   <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 block truncate">Upload Audited Balance Sheet</span>
@@ -1243,7 +1244,7 @@ const TAXAudit: React.FC = () => {
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shadow-xs shrink-0">
-                  <i className="fas fa-share-alt text-xs" />
+                  <FaIcon className="fas fa-share-alt text-xs" />
                 </div>
                 <div className="min-w-0">
                   <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 block truncate">Share Audited Balance Sheet</span>
@@ -1260,7 +1261,7 @@ const TAXAudit: React.FC = () => {
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-purple-50 dark:hover:bg-purple-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-8 w-8 rounded-lg bg-purple-50 dark:bg-purple-950/60 flex items-center justify-center text-purple-600 dark:text-purple-400 shadow-xs shrink-0">
-                  <i className="fas fa-file-pdf text-xs" />
+                  <FaIcon className="fas fa-file-pdf text-xs" />
                 </div>
                 <div className="min-w-0">
                   <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 block truncate">Upload Tax Audit Report (3CA/3CD)</span>
@@ -1277,7 +1278,7 @@ const TAXAudit: React.FC = () => {
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-purple-50 dark:hover:bg-purple-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-8 w-8 rounded-lg bg-purple-50 dark:bg-purple-950/60 flex items-center justify-center text-purple-600 dark:text-purple-400 shadow-xs shrink-0">
-                  <i className="fas fa-paper-plane text-xs" />
+                  <FaIcon className="fas fa-paper-plane text-xs" />
                 </div>
                 <div className="min-w-0">
                   <span className="text-xs font-semibold text-purple-700 dark:text-purple-400 block truncate">Share Tax Audit Report (3CD)</span>

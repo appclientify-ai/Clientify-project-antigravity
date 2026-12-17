@@ -48,3 +48,15 @@ export declare function findExistingLitigationInvoice(
   scope: LitigationBillingScope,
   record: Partial<LitigationRecord>
 ): InvoiceRecord | undefined;
+export declare function buildAppealReliefRemark(
+  existingRemarks?: string,
+  appealRecord?: Partial<LitigationRecord> | null
+): string;
+export declare function findLinkedParentNoticeForAppeal(
+  appealRecord?: Partial<LitigationRecord> | null,
+  candidateRecords?: Partial<LitigationRecord>[]
+): Partial<LitigationRecord> | null;
+export declare function buildParentNoticeAppealReliefPatch(
+  parentNotice?: Partial<LitigationRecord> | null,
+  appealRecord?: Partial<LitigationRecord> | null
+): Partial<LitigationRecord> | null;

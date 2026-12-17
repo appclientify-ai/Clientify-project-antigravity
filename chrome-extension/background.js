@@ -942,8 +942,12 @@ async function fillLoginCredentialsCleanly(tabId, username, password) {
       let userEl = null;
       let passEl = null;
       for (let i = 0; i < 25; i++) {
-        userEl = document.getElementById('username');
-        passEl = document.getElementById('user_pass');
+        userEl =
+          document.getElementById('username') ||
+          document.querySelector('input[name="user_name"], input[name="username"], input[placeholder*="Username" i]');
+        passEl =
+          document.getElementById('user_pass') ||
+          document.querySelector('input[name="user_pass"], input[type="password"]');
         if (userEl && passEl) break;
         await wait(300);
       }
@@ -3675,12 +3679,20 @@ async function navigateViaMenuOrAssign(gstTabId, pathFragments, targetUrl, timeo
  */
 async function clickAndCaptureGstDocument(gstTabId, triggerSelectorOrIndex) {
   let capturedDownloadUrl = null;
-  let capturedDownloadFilename = 'GST_Document.pdf';
+  const optTriggerIdx =
+    typeof triggerSelectorOrIndex === 'object' && Number.isInteger(triggerSelectorOrIndex?.triggerIndex) && triggerSelectorOrIndex.triggerIndex >= 0
+      ? triggerSelectorOrIndex.triggerIndex
+      : null;
+  let capturedDownloadFilename =
+    (typeof triggerSelectorOrIndex === 'object' &&
+      ((optTriggerIdx !== null && triggerSelectorOrIndex?.attachmentNames?.[optTriggerIdx]) ||
+        triggerSelectorOrIndex?.attachmentNames?.[0])) ||
+    'GST_Document.pdf';
   let openedPopupTabId = null;
 
   const onDownloadCreated = (dlItem) => {
     const u = dlItem?.finalUrl || dlItem?.url || '';
-    if (u && (/gst\.gov\.in|incometax\.gov\.in/i.test(u) || /\.pdf/i.test(dlItem.filename || '') || !capturedDownloadUrl)) {
+    if (u && (/gst\.gov\.in|incometax\.gov\.in|^blob:/i.test(u) || /\.pdf/i.test(dlItem.filename || '') || !capturedDownloadUrl)) {
       capturedDownloadUrl = u;
       if (dlItem.filename) {
         const base = dlItem.filename.split(/[\\/]/).pop();
@@ -3700,7 +3712,16 @@ async function clickAndCaptureGstDocument(gstTabId, triggerSelectorOrIndex) {
       gstTabId,
       async (arg) => {
         const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const specificIdx =
+          typeof arg === 'object' && Number.isInteger(arg?.triggerIndex) && arg.triggerIndex >= 0
+            ? arg.triggerIndex
+            : null;
         window.__clientifyDocCapture = null;
+        window.__clientifyPreferredFileName =
+          (typeof arg === 'object' &&
+            Array.isArray(arg?.attachmentNames) &&
+            ((specificIdx !== null && arg.attachmentNames[specificIdx]) || arg.attachmentNames[0])) ||
+          'GST_Document.pdf';
         try {
           window.onbeforeunload = null;
           window.print = () => {};
@@ -3715,18 +3736,38 @@ async function clickAndCaptureGstDocument(gstTabId, triggerSelectorOrIndex) {
             fr.readAsDataURL(blob);
           });
 
-        const inspectBlob = async (blob, nameHint) => {
+        const bytesToPdfCapture = async (bufOrBlob, nameHint) => {
           try {
-            if (!blob || blob.size < 250) return;
-            const head = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
-            if (String.fromCharCode(...head) === '%PDF' || /pdf/i.test(blob.type || '')) {
+            if (!bufOrBlob) return;
+            const blob =
+              bufOrBlob instanceof Blob
+                ? bufOrBlob
+                : new Blob([bufOrBlob], { type: 'application/pdf' });
+            if (!blob || blob.size < 200) return;
+            const head = new Uint8Array(await blob.slice(0, 5).arrayBuffer());
+            const headStr = String.fromCharCode(...head);
+            if (headStr.startsWith('%PDF') || /pdf/i.test(blob.type || '')) {
               const dataUrl = await toDataUrl(blob);
               if (typeof dataUrl === 'string' && dataUrl.startsWith('data:')) {
                 window.__clientifyDocCapture = {
                   base64: dataUrl.replace(/^data:[^;]+;/, 'data:application/pdf;'),
-                  fileName: nameHint || 'GST_Document.pdf',
+                  fileName: nameHint || window.__clientifyPreferredFileName || 'GST_Document.pdf',
                 };
               }
+            }
+          } catch {}
+        };
+
+        const inspectPossibleJsonPdf = (txt, nameHint) => {
+          try {
+            const s = String(txt || '').trim();
+            if (!s) return;
+            const b64M = s.match(/(JVBERi0[0-9A-Za-z+/=]{120,})/);
+            if (b64M?.[1]) {
+              window.__clientifyDocCapture = {
+                base64: `data:application/pdf;base64,${b64M[1]}`,
+                fileName: nameHint || window.__clientifyPreferredFileName || 'GST_Document.pdf',
+              };
             }
           } catch {}
         };
@@ -3735,22 +3776,90 @@ async function clickAndCaptureGstDocument(gstTabId, triggerSelectorOrIndex) {
           window.__clientifyDocHooksInstalled = true;
           const origCreateObj = URL.createObjectURL.bind(URL);
           URL.createObjectURL = function (obj) {
-            if (window.__clientifyCapturingDocNow && obj instanceof Blob) inspectBlob(obj, 'GST_Document.pdf');
+            if (window.__clientifyCapturingDocNow && obj instanceof Blob) {
+              bytesToPdfCapture(obj, window.__clientifyPreferredFileName);
+            }
             return origCreateObj(obj);
+          };
+          if (typeof navigator.msSaveOrOpenBlob === 'function') {
+            const origMsSave = navigator.msSaveOrOpenBlob.bind(navigator);
+            navigator.msSaveOrOpenBlob = function (blob, fn) {
+              if (window.__clientifyCapturingDocNow && blob instanceof Blob) {
+                bytesToPdfCapture(blob, fn || window.__clientifyPreferredFileName);
+              }
+              return origMsSave(blob, fn);
+            };
+          }
+          if (typeof window.fetch === 'function') {
+            const origFetch = window.fetch.bind(window);
+            window.fetch = async function (...fArgs) {
+              const resp = await origFetch(...fArgs);
+              try {
+                if (window.__clientifyCapturingDocNow && resp?.ok) {
+                  const u = typeof fArgs[0] === 'string' ? fArgs[0] : fArgs[0]?.url || '';
+                  const ct = (resp.headers?.get('content-type') || '').toLowerCase();
+                  if (/pdf|octet-stream/i.test(ct) || /\/(?:document|bodocument)\/|download|pdf|getdoc|viewdoc|attach/i.test(u)) {
+                    const cd = resp.headers?.get('content-disposition') || '';
+                    const fn = cd.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i)?.[1] || window.__clientifyPreferredFileName;
+                    const cl = resp.clone();
+                    if (/json|text/i.test(ct)) {
+                      inspectPossibleJsonPdf(await cl.text(), fn);
+                    } else {
+                      await bytesToPdfCapture(await cl.blob(), fn);
+                    }
+                  }
+                }
+              } catch {}
+              return resp;
+            };
+          }
+          const origXhrOpen = XMLHttpRequest.prototype.open;
+          const origXhrSend = XMLHttpRequest.prototype.send;
+          XMLHttpRequest.prototype.open = function (method, url) {
+            try { this.__clientifyXhrUrl = String(url || ''); } catch {}
+            return origXhrOpen.apply(this, arguments);
+          };
+          XMLHttpRequest.prototype.send = function () {
+            try {
+              this.addEventListener('load', function () {
+                try {
+                  if (!window.__clientifyCapturingDocNow || this.status < 200 || this.status >= 400) return;
+                  const u = this.__clientifyXhrUrl || '';
+                  const ct = (this.getResponseHeader('content-type') || '').toLowerCase();
+                  const cd = this.getResponseHeader('content-disposition') || '';
+                  const fn = cd.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i)?.[1] || window.__clientifyPreferredFileName;
+                  if (this.response instanceof Blob) {
+                    bytesToPdfCapture(this.response, fn);
+                  } else if (this.response instanceof ArrayBuffer) {
+                    bytesToPdfCapture(this.response, fn);
+                  } else if (
+                    (/pdf|octet-stream/i.test(ct) || /\/(?:document|bodocument)\/|download|pdf|getdoc|viewdoc|attach|file/i.test(u)) &&
+                    typeof this.responseText === 'string'
+                  ) {
+                    if (this.responseText.startsWith('%PDF')) {
+                      bytesToPdfCapture(new Blob([this.responseText], { type: 'application/pdf' }), fn);
+                    } else {
+                      inspectPossibleJsonPdf(this.responseText, fn);
+                    }
+                  }
+                } catch {}
+              });
+            } catch {}
+            return origXhrSend.apply(this, arguments);
           };
           const origOpen = window.open;
           window.open = function (url) {
             if (
               window.__clientifyCapturingDocNow &&
               typeof url === 'string' &&
-              /\/(?:document|bodocument)\/|download|pdf/i.test(url) &&
+              /\/(?:document|bodocument)\/|download|pdf|getdoc|viewdoc|attach/i.test(url) &&
               !/fowelcome|\/services\/auth\/notices|adnotices|\/services\/login/i.test(url)
             ) {
               fetch(url, { credentials: 'include' })
                 .then(async (r) => {
                   const cd = r.headers.get('content-disposition') || '';
-                  const fn = cd.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i)?.[1] || 'GST_Document.pdf';
-                  await inspectBlob(await r.blob(), fn);
+                  const fn = cd.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i)?.[1] || window.__clientifyPreferredFileName;
+                  await bytesToPdfCapture(await r.blob(), fn);
                 })
                 .catch(() => {});
               return null;
@@ -3765,7 +3874,7 @@ async function clickAndCaptureGstDocument(gstTabId, triggerSelectorOrIndex) {
               // so normal Angular navigation / Return / Reply / Case forms NEVER lose CSRF/Angular state!
               if (
                 window.__clientifyCapturingDocNow &&
-                /\/(?:document|bodocument)\/|downloaddoc|downloadpdf|\.pdf(?:$|\?)/i.test(action)
+                /\/(?:document|bodocument)\/|download|pdf|getdoc|viewdoc|attach/i.test(action)
               ) {
                 const method = (this.getAttribute('method') || 'GET').toUpperCase();
                 const fd = new FormData(this);
@@ -3780,8 +3889,8 @@ async function clickAndCaptureGstDocument(gstTabId, triggerSelectorOrIndex) {
                 fetch(u, opts)
                   .then(async (r) => {
                     const cd = r.headers.get('content-disposition') || '';
-                    const fn = cd.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i)?.[1] || 'GST_Document.pdf';
-                    await inspectBlob(await r.blob(), fn);
+                    const fn = cd.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i)?.[1] || window.__clientifyPreferredFileName;
+                    await bytesToPdfCapture(await r.blob(), fn);
                   })
                   .catch(() => {});
                 return;
@@ -3797,8 +3906,8 @@ async function clickAndCaptureGstDocument(gstTabId, triggerSelectorOrIndex) {
                 fetch(href, { credentials: 'include' })
                   .then(async (r) => {
                     const cd = r.headers.get('content-disposition') || '';
-                    const fn = cd.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i)?.[1] || this.getAttribute('download') || 'GST_Document.pdf';
-                    await inspectBlob(await r.blob(), fn);
+                    const fn = cd.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i)?.[1] || this.getAttribute('download') || window.__clientifyPreferredFileName;
+                    await bytesToPdfCapture(await r.blob(), fn);
                   })
                   .catch(() => {});
               }
@@ -3807,78 +3916,173 @@ async function clickAndCaptureGstDocument(gstTabId, triggerSelectorOrIndex) {
           };
         }
 
-        // Find target clickable link/button marked with data-clientify-dl-id OR CSS selector string
-        let targetEl = null;
-        if (typeof arg === 'string') {
-          targetEl = document.querySelector(arg);
-        } else if (arg?.markerId) {
-          targetEl = document.querySelector(`[data-clientify-dl-id="${arg.markerId}"]`);
-        }
-        if (targetEl && !['A', 'BUTTON'].includes(targetEl.tagName)) {
-          targetEl = targetEl.closest('a, button') || targetEl;
-        }
-        if (!targetEl) return { cap: null, textFallback: '', docPortalError: false };
+        const getClickablePdfTriggersInScope = (rootEl) => {
+          if (!rootEl) return [];
+          const findDocColIdx = (tbl) => {
+            if (!tbl) return -1;
+            const hr0 = tbl.querySelector('thead tr');
+            if (!hr0) return -1;
+            let colCursor = 0;
+            let hitIdx = -1;
+            Array.from(hr0.querySelectorAll('th, td')).forEach((cell) => {
+              const span = Math.max(1, Number(cell.colSpan) || 1);
+              const t = (cell.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+              if (/document|view\s*doc|attachment|notice.*copy|order.*copy/i.test(t) && !/action/i.test(t)) {
+                hitIdx = colCursor;
+              }
+              colCursor += span;
+            });
+            return hitIdx;
+          };
+          return Array.from(
+            rootEl.querySelectorAll(
+              'a, button, span[ng-click], span[data-ng-click], div[ng-click], div[data-ng-click], i[ng-click], i[data-ng-click], [onclick], [role="button"]'
+            )
+          ).filter((el) => {
+            if (el.closest('header, nav.navbar, footer')) return false;
+            const st = window.getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden' || el.offsetParent === null) return false;
+            const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+            const meta = `${el.className || ''} ${el.innerHTML || ''} ${txt} ${el.getAttribute('title') || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('ng-click') || ''} ${el.getAttribute('data-ng-click') || ''} ${el.getAttribute('href') || ''}`;
+            const hasIcon = /fa-file-pdf|fa-download|glyphicon-download/i.test(meta);
+            if (/\b(?:initiate\s*rectification|reply|file\s+appeal|adjourn|submit|edit|delete|cancel|back|pay|create|apply|print|view\s+case)\b/i.test(txt) && !hasIcon && !/\.pdf\b/i.test(txt)) {
+              return false;
+            }
+            const td = el.closest('td');
+            const tr = td?.closest('tr');
+            const tbl = tr?.closest('table');
+            let isInDocCell = false;
+            if (td && tr && tbl) {
+              const tdIdx = Array.from(tr.children).indexOf(td);
+              const docColIdx = findDocColIdx(tbl);
+              if (docColIdx >= 0 && tdIdx >= docColIdx && tdIdx < tr.children.length - (/action/i.test((tbl.querySelector('thead tr th:last-child')?.textContent || '')) ? 1 : 0)) {
+                isInDocCell = true;
+              }
+            }
+            return (
+              hasIcon ||
+              isInDocCell ||
+              /\.pdf\b|\b(?:download|pdf|document|preview|view\s+(?:pdf|doc|notice|order|document)|gst\s*apl-?0[1245]|notice\s+for\s+personal\s+hearing)\b|getdoc|downloaddoc/i.test(meta)
+            );
+          });
+        };
 
-        const directHref = targetEl.getAttribute?.('href') || '';
+        // Re-locate target triggers cleanly even when AngularJS re-rendered the tab DOM and stripped data-clientify-dl-id!
+        const candidateTriggers = [];
+        const addTrigger = (el) => {
+          if (!el) return;
+          const clickable = ['A', 'BUTTON'].includes(el.tagName) ? el : el.closest('a, button') || el;
+          if (!candidateTriggers.includes(clickable)) candidateTriggers.push(clickable);
+        };
+
+        if (typeof arg === 'string') {
+          addTrigger(document.querySelector(arg));
+        } else if (arg && typeof arg === 'object') {
+          const marked = arg.markerId ? document.querySelector(`[data-clientify-dl-id="${arg.markerId}"]`) : null;
+          const rowByMarker = arg.rowMarker ? document.querySelector(`[data-clientify-row-id="${arg.rowMarker}"]`) : null;
+          const normTxt = (v) => String(v || '').replace(/\s+/g, ' ').trim().toLowerCase();
+          const rowRefUp = String(arg.rowRef || '').replace(/\s+/g, '').toUpperCase();
+          const attNames = Array.isArray(arg.attachmentNames) ? arg.attachmentNames.filter(Boolean) : [];
+          const activePane =
+            document.querySelector('.tab-pane.active, [ng-view], [data-ng-view], main') || document.body;
+          const visibleTrs = Array.from(activePane.querySelectorAll('table tbody tr')).filter(
+            (tr) => !tr.closest('header, nav.navbar, footer') && tr.offsetParent !== null
+          );
+          const matchedTr =
+            rowByMarker ||
+            (marked && marked.closest('tr')) ||
+            (attNames.length > 0 && visibleTrs.find((tr) => attNames.some((n) => normTxt(tr.innerText).includes(normTxt(n))))) ||
+            (rowRefUp && visibleTrs.find((tr) => String(tr.innerText || '').replace(/\s+/g, '').toUpperCase().includes(rowRefUp))) ||
+            null;
+
+          if (matchedTr) {
+            const rowTriggers = getClickablePdfTriggersInScope(matchedTr);
+            // Prefer exact attachment filenames (already sorted statutory-first), then other row triggers
+            for (const an of attNames) {
+              const hit = rowTriggers.find((el) => normTxt(el.textContent).includes(normTxt(an)));
+              if (hit) addTrigger(hit);
+            }
+            if (marked && document.contains(marked)) addTrigger(marked);
+            rowTriggers.forEach(addTrigger);
+          } else {
+            if (marked && document.contains(marked)) addTrigger(marked);
+            getClickablePdfTriggersInScope(activePane).slice(0, 3).forEach(addTrigger);
+          }
+        }
+
+        if (candidateTriggers.length === 0) return { cap: null, textFallback: '', docPortalError: false };
+        if (specificIdx !== null && specificIdx >= candidateTriggers.length) {
+          return { cap: null, textFallback: '', docPortalError: false, outOfRange: true };
+        }
+
         const errRe = /Service\s*Error|Service\s*Unavailable|Error\s*Page|HTTP\s*Status\s*5\d{2}|Internal\s*Server\s*Error|An\s+error\s+occurred\s+while\s+processing|Sorry\s+for\s+the\s+inconvenience|Unable\s+to\s+process\s+your\s+request|Request\s*Rejected|Access\s*Denied/i;
         let docPortalError = false;
 
-        // Always execute native portal click FIRST with active capture flag so GST session/CSRF headers stay intact
-        window.__clientifyCapturingDocNow = true;
-        try {
+        const startIdx = specificIdx !== null ? specificIdx : 0;
+        const endIdx = specificIdx !== null ? specificIdx + 1 : Math.min(2, candidateTriggers.length);
+        for (let tIdx = startIdx; tIdx < endIdx; tIdx++) {
+          const targetEl = candidateTriggers[tIdx];
+          if (window.__clientifyDocCapture?.base64 || docPortalError) break;
+          const clickedLabel = (targetEl.textContent || '').replace(/\s+/g, ' ').trim();
+          const pdfNameM = clickedLabel.match(/([^|\n\r;,]{2,120}?\.pdf)\b/i);
+          const cleanClickedPdfName = pdfNameM?.[1]?.replace(/^(?:download|view|open)\s+/i, '').trim() || '';
+          const fallbackLabelPdf = clickedLabel ? `${clickedLabel.replace(/[^\w.\-\s()]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80)}.pdf` : '';
+          window.__clientifyPreferredFileName = cleanClickedPdfName || fallbackLabelPdf || '';
+          const directHref = targetEl.getAttribute?.('href') || '';
+
+          window.__clientifyCapturingDocNow = true;
           try {
-            targetEl.scrollIntoView?.({ block: 'center' });
-            targetEl.click();
-          } catch {}
-          const w0 = Date.now();
-          while (!window.__clientifyDocCapture && Date.now() - w0 < 4500) {
-            if (errRe.test(`${window.location.href} ${document.body?.innerText || ''}`)) {
-              docPortalError = true;
-              break;
+            try {
+              targetEl.scrollIntoView?.({ block: 'center' });
+              targetEl.click();
+            } catch {}
+            const w0 = Date.now();
+            while (!window.__clientifyDocCapture && Date.now() - w0 < 6500) {
+              if (errRe.test(`${window.location.href} ${document.body?.innerText || ''}`)) {
+                docPortalError = true;
+                break;
+              }
+              const frame = document.querySelector('.modal.in iframe[src], .modal.show iframe[src], iframe[src*="/document/"], iframe[src^="blob:"], embed[src], object[data]');
+              const fSrc = frame?.getAttribute('src') || frame?.getAttribute('data') || '';
+              if (fSrc && (fSrc.startsWith('blob:') || /\/document\/|\/bodocument\/|pdf/i.test(fSrc))) {
+                try {
+                  const fr = await fetch(fSrc, { credentials: 'include' });
+                  if (fr.ok) {
+                    await bytesToPdfCapture(await fr.blob(), window.__clientifyPreferredFileName);
+                    if (window.__clientifyDocCapture) break;
+                  }
+                } catch {}
+              }
+              await wait(300);
             }
-            // Also check if GST Portal rendered an inline modal PDF iframe/embed/object
-            const frame = document.querySelector('.modal.in iframe[src], .modal.show iframe[src], iframe[src*="/document/"], iframe[src^="blob:"], embed[src], object[data]');
-            const fSrc = frame?.getAttribute('src') || frame?.getAttribute('data') || '';
-            if (fSrc && (fSrc.startsWith('blob:') || /\/document\/|\/bodocument\/|pdf/i.test(fSrc))) {
+
+            if (
+              !window.__clientifyDocCapture &&
+              !docPortalError &&
+              directHref &&
+              !/^(?:javascript:|#)/i.test(directHref) &&
+              /\/(?:document|bodocument)\/|download|pdf|getdoc|viewdoc|attach/i.test(directHref)
+            ) {
               try {
-                const fr = await fetch(fSrc, { credentials: 'include' });
-                if (fr.ok) {
-                  await inspectBlob(await fr.blob(), 'GST_Portal_Document.pdf');
-                  if (window.__clientifyDocCapture) break;
+                const r = await fetch(directHref, { credentials: 'include' });
+                if (r.ok) {
+                  const cd = r.headers.get('content-disposition') || '';
+                  const fn = cd.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i)?.[1] || targetEl.getAttribute?.('download') || window.__clientifyPreferredFileName;
+                  await bytesToPdfCapture(await r.blob(), fn);
                 }
               } catch {}
             }
-            await wait(320);
-          }
 
-          // Only if native click/iframe did not populate a blob yet, try direct explicit document href fetch (never generic /services/api/)
-          if (
-            !window.__clientifyDocCapture &&
-            !docPortalError &&
-            directHref &&
-            /\/(?:document|bodocument)\/|downloaddoc|downloadpdf|\.pdf(?:$|\?)/i.test(directHref) &&
-            !/^(?:javascript:|#)/i.test(directHref)
-          ) {
-            try {
-              const r = await fetch(directHref, { credentials: 'include' });
-              if (r.ok) {
-                const cd = r.headers.get('content-disposition') || '';
-                const fn = cd.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i)?.[1] || targetEl.getAttribute?.('download') || 'GST_Document.pdf';
-                await inspectBlob(await r.blob(), fn);
-              }
-            } catch {}
+            document.querySelectorAll('.modal.in button.close, .modal.show button.close, .modal [data-dismiss="modal"]').forEach((b) => {
+              try { b.click(); } catch {}
+            });
+            document.body?.classList?.remove('modal-open');
+            document.querySelectorAll('.modal-backdrop').forEach((bd) => {
+              try { bd.remove(); } catch {}
+            });
+          } finally {
+            window.__clientifyCapturingDocNow = false;
           }
-
-          // Close any preview modal & lingering backdrop opened on GST Portal so the Case Folder stays clean for next tab
-          document.querySelectorAll('.modal.in button.close, .modal.show button.close, .modal [data-dismiss="modal"]').forEach((b) => {
-            try { b.click(); } catch {}
-          });
-          document.body?.classList?.remove('modal-open');
-          document.querySelectorAll('.modal-backdrop').forEach((bd) => {
-            try { bd.remove(); } catch {}
-          });
-        } finally {
-          window.__clientifyCapturingDocNow = false;
         }
 
         let textFallback = '';
@@ -3889,7 +4093,7 @@ async function clickAndCaptureGstDocument(gstTabId, triggerSelectorOrIndex) {
         return { cap: window.__clientifyDocCapture, textFallback, docPortalError };
       },
       [triggerSelectorOrIndex],
-      16000,
+      18000,
       'Capture GST Document'
     ).catch(() => ({ cap: null, textFallback: '', docPortalError: false }));
 
@@ -3901,19 +4105,20 @@ async function clickAndCaptureGstDocument(gstTabId, triggerSelectorOrIndex) {
     }
 
     const dlWaitStart = Date.now();
-    while (!capturedDownloadUrl && !openedPopupTabId && Date.now() - dlWaitStart < 2200) {
-      await sleep(280);
+    while (!capturedDownloadUrl && !openedPopupTabId && Date.now() - dlWaitStart < 2500) {
+      await sleep(250);
     }
 
     if (openedPopupTabId && !capturedDownloadUrl) {
       await waitForTabComplete(openedPopupTabId, 6000).catch(() => {});
       const popupTab = await chrome.tabs.get(openedPopupTabId).catch(() => null);
-      if (popupTab?.url && /^https?:\/\//i.test(popupTab.url)) {
-        capturedDownloadUrl = popupTab.url;
+      const cleanPopupUrl = (popupTab?.url || '').replace(/^chrome-extension:\/\/[^/]+\//i, '');
+      if (cleanPopupUrl && /^https?:\/\//i.test(cleanPopupUrl)) {
+        capturedDownloadUrl = cleanPopupUrl;
       }
     }
 
-    if (capturedDownloadUrl && !capturedDownloadUrl.startsWith('blob:')) {
+    if (capturedDownloadUrl && /^https?:\/\//i.test(capturedDownloadUrl)) {
       const dlCap = await execMainTimeout(
         gstTabId,
         async (dlUrl, fnHint) => {
@@ -3921,9 +4126,9 @@ async function clickAndCaptureGstDocument(gstTabId, triggerSelectorOrIndex) {
             const r = await fetch(dlUrl, { credentials: 'include' });
             if (!r.ok) return null;
             const b = await r.blob();
-            if (!b || b.size < 250) return null;
-            const head = new Uint8Array(await b.slice(0, 4).arrayBuffer());
-            if (String.fromCharCode(...head) !== '%PDF' && !/pdf/i.test(b.type || '')) return null;
+            if (!b || b.size < 200) return null;
+            const head = new Uint8Array(await b.slice(0, 5).arrayBuffer());
+            if (!String.fromCharCode(...head).startsWith('%PDF') && !/pdf/i.test(b.type || '')) return null;
             const dataUrl = await new Promise((resolve) => {
               const fr = new FileReader();
               fr.onloadend = () => resolve(fr.result || '');
@@ -4091,7 +4296,9 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
     }
 
     const targetNotice = fallbackInput?.targetNotice || null;
-    const scopeCategory = fallbackInput?.scopeCategory === 'Appeal' ? 'Appeal' : 'Notice';
+    const scopeCategory = ['Notice', 'Appeal', 'Both'].includes(fallbackInput?.scopeCategory)
+      ? fallbackInput.scopeCategory
+      : 'Notice';
     const cutoffNoticeIso =
       !fallbackInput?.forceFullResync && !targetNotice
         ? String(fallbackInput?.lastNoticeSyncDate || '').trim()
@@ -4100,12 +4307,26 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
       !fallbackInput?.forceFullResync && !targetNotice
         ? String(fallbackInput?.lastAppealSyncDate || '').trim()
         : '';
-    const cutoffIso = scopeCategory === 'Appeal' ? cutoffAppealIso : cutoffNoticeIso;
+    const cutoffIso =
+      scopeCategory === 'Appeal'
+        ? cutoffAppealIso
+        : scopeCategory === 'Both'
+          ? ([cutoffNoticeIso, cutoffAppealIso].filter(Boolean).sort()[0] || '')
+          : cutoffNoticeIso;
     const isFullOrInitialScan = Boolean(fallbackInput?.forceFullResync) || !cutoffNoticeIso || !cutoffAppealIso;
     const knownCases = Array.isArray(fallbackInput?.knownCases) ? fallbackInput.knownCases : [];
     const collectedByKey = new Map();
     const visitedCaseKeys = new Set();
     const scannedSections = [];
+    const portalSkippedItems = [];
+    const pushPortalSkip = (item) => {
+      if (!item) return;
+      const rNo = String(item.referenceNo || 'Case').trim() || 'Case';
+      const rsn = String(item.reason || 'Skipped').trim();
+      if (!portalSkippedItems.some((x) => x.referenceNo === rNo && x.reason === rsn)) {
+        portalSkippedItems.push({ referenceNo: rNo, date: item.date || '', reason: rsn });
+      }
+    };
     let skippedCount = 0;
 
     // Step-by-step on the unified "View Notices and Orders" page (no My Applications jumps, no date-range loops):
@@ -4189,7 +4410,59 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
         return true;
       }
 
-      if (useDashboardReset || curState.isErr || curState.stillFolder) {
+      // If we are already on the target Notices/Orders URL and table rows are still loading, wait calmly instead of bouncing to Dashboard!
+      if (curState.matchesUrl && !curState.isErr && !curState.stillFolder) {
+        for (let w = 0; w < 6; w++) {
+          await sleep(650);
+          const settledState = await checkSectionState();
+          if (settledState.isErr) break;
+          if (settledState.hasList && !settledState.stillFolder) return true;
+        }
+      }
+
+      // If still inside a Case Folder without an error, try clicking Back / section breadcrumb directly first (avoid Dashboard loop!)
+      if (!useDashboardReset && !curState.isErr && curState.stillFolder) {
+        const directBackOk = await execMain(
+          gstTabId,
+          async (frags) => {
+            const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+            const backBtn = Array.from(document.querySelectorAll('a, button, input[type="button"], input[type="submit"]')).find((el) => {
+              if (el.closest('header, nav.navbar, table, .modal') || el.offsetParent === null) return false;
+              const txt = (el.textContent || el.value || '').replace(/\s+/g, ' ').trim();
+              return (
+                /^\s*(?:<\s*|«\s*|←\s*)?(?:back(?:\s+to\s+(?:list|search|cases|notices?))?|go\s*back|return\s+to\s+list)\s*$/i.test(txt) ||
+                Boolean(el.querySelector('.fa-arrow-left, .glyphicon-arrow-left, .fa-chevron-left'))
+              );
+            });
+            if (backBtn) {
+              backBtn.click();
+            } else {
+              const bcHit = Array.from(document.querySelectorAll('.breadcrumb a, ol.breadcrumb a')).find((a) =>
+                frags.some((f) => String(f || '').startsWith('/') && (a.getAttribute('href') || '').includes(f))
+              );
+              if (bcHit) {
+                bcHit.setAttribute('target', '_self');
+                bcHit.click();
+              } else {
+                return false;
+              }
+            }
+            for (let t = 0; t < 16; t++) {
+              await wait(400);
+              const rows = Array.from(document.querySelectorAll('table tbody tr')).filter((tr) => tr.offsetParent !== null);
+              const hasFilters = Array.from(document.querySelectorAll('table thead input')).some((el) => el.offsetParent !== null);
+              if (hasFilters && rows.length > 0) return true;
+            }
+            return false;
+          },
+          [sec.frags]
+        ).catch(() => false);
+        if (directBackOk) {
+          return true;
+        }
+      }
+
+      if (useDashboardReset || curState.isErr) {
         await recoverToDashboardCleanly();
       }
 
@@ -4238,6 +4511,16 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
         returnToDashboardFirst: false,
         timeoutMs: 26000,
       }).catch(() => false);
+      if (!viaMenu) {
+        const afterMenuTry = await checkSectionState();
+        if (afterMenuTry.matchesUrl && !afterMenuTry.isErr && !afterMenuTry.stillFolder) {
+          for (let w = 0; w < 6; w++) {
+            await sleep(600);
+            const st = await checkSectionState();
+            if (st.hasList && !st.stillFolder) return true;
+          }
+        }
+      }
       if (!viaMenu && !onDashboard) {
         await recoverToDashboardCleanly();
         viaMenu = await navigateViaServicesMenu(gstTabId, {
@@ -4268,7 +4551,12 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
     for (let secIdx = 0; secIdx < portalSections.length; secIdx++) {
       const sec = portalSections[secIdx];
       if (sec.skip) continue;
-      const secCutoffIso = sec.sectionKind === 'Appeal' ? cutoffAppealIso : cutoffNoticeIso;
+      const secCutoffIso =
+        sec.sectionKind === 'Appeal'
+          ? cutoffAppealIso
+          : scopeCategory === 'Both'
+            ? ([cutoffNoticeIso, cutoffAppealIso].filter(Boolean).sort()[0] || '')
+            : cutoffNoticeIso;
 
       if (!sec.required) {
         // Visit View Additional Notices and Orders only when its link is visibly enabled cleanly
@@ -4313,7 +4601,7 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
         }
         continue;
       }
-      await sleep(1400);
+      await sleep(1900);
 
       // Modular timeout-safe list scan on "View Notices and Orders":
       // 1) Sets 100 entries/page cleanly (without corrupting Angular ng-options) & discovers distinct Types
@@ -4431,13 +4719,18 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
           return '';
         };
 
-        const matchKnown = (rowRef, rowSec, rowIss) => {
+        const matchKnown = (rowRef, rowSec, rowIss, isAppealRow = false) => {
           const refClean = String(rowRef || '').trim().toUpperCase();
+          const isStrictTok = (s) => /^(?:ZD|ZA|AD|AA|AB|MA|MB)[0-9A-Z]{8,}$/i.test(s);
           return knownList.find((k) => {
+            const kIsApp = k.category === 'Appeal';
+            if (isAppealRow ? !kIsApp : kIsApp) return false;
             const kids = [k.referenceNo, k.caseNo, k.arn, k.oioRefNo, k.replyReferenceNo]
               .map((x) => String(x || '').trim().toUpperCase())
               .filter(Boolean);
             if (refClean && kids.includes(refClean)) return true;
+            // Never collapse two different strict GST Reference/Order IDs just because both share the same date
+            if (isStrictTok(refClean) && kids.some(isStrictTok)) return false;
             if (rowIss && k.issuedDate === rowIss && rowSec && k.section && String(rowSec).includes(k.section)) return true;
             return false;
           });
@@ -4514,17 +4807,24 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
               const issuedDate = toIso(issuedRaw) || allDatesInRow[0] || '';
               const dueDate = toIso(dueRaw) || '';
               const orderDate = toIso(orderDateRaw) || (/order|drc-?07|asmt-?12|apl-?04/i.test(`${typeVal} ${descVal}`) ? issuedDate : '');
-              const replyDate = toIso(replyDateRaw) || (/appeal|apl-?01/i.test(`${typeVal} ${descVal} ${secLabel}`) ? issuedDate : '');
+              const replyDate =
+                toIso(replyDateRaw) ||
+                (!/order|apl-?04|hearing|adjourn|reminder/i.test(`${typeVal} ${descVal} ${statusVal}`) &&
+                /apl-?01|appeal\s*filed/i.test(`${typeVal} ${descVal} ${statusVal}`)
+                  ? issuedDate
+                  : '');
               const hearingDate = toIso(hearingDateRaw) || '';
               const maxEventDate = [issuedDate, orderDate, replyDate, hearingDate].filter(Boolean).sort().pop() || '';
 
-              const secM = `${descVal} ${typeVal} ${fullRowText}`.match(/\b(?:u\/s|sec(?:tion)?\.?)\s*(\d+[A-Z]?(?:\(\d+\))?)/i);
+              const explicitSec73InRow = /\b(?:u\/s|under\s*section|sec(?:tion)?\.?)\s*73\b/i.test(`${typeVal} ${descVal} ${statusVal} ${fullRowText}`);
+              const explicitSec74InRow = /\b(?:u\/s|under\s*section|sec(?:tion)?\.?)\s*74\b/i.test(`${typeVal} ${descVal} ${statusVal} ${fullRowText}`);
+              const secM = `${descVal} ${typeVal} ${fullRowText}`.match(/\b(?:u\/s|under\s*section|sec(?:tion)?\.?)\s*(\d+[A-Z]?(?:\(\d+\))?)/i);
               const inferredSection =
-                secM?.[1] ||
+                (explicitSec73InRow ? '73' : secM?.[1]) ||
                 (/scrutiny\s+of\s+returns|asmt-?1[012]/i.test(`${typeVal} ${descVal}`)
                   ? '61'
                   : /determination\s+of\s+tax|drc-?01/i.test(`${typeVal} ${descVal}`)
-                    ? (/74/i.test(fullRowText) ? '74' : '73')
+                    ? (explicitSec74InRow && !explicitSec73InRow ? '74' : '73')
                     : /general\s*penalty|\bpenalty\b.*\b125\b|\bsec(?:tion)?\s*125\b/i.test(`${typeVal} ${descVal}`)
                       ? '125'
                       : '');
@@ -4537,14 +4837,51 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                     ? 'DRC-01'
                     : '');
 
-              // Strictly skip Return Defaulter notices (Section 46 / Form GSTR-3A / Assessment of Non Filers): never fetch and never open!
+              // Strictly skip Section 46 Defaulter, Enforcement Case (MOV / Sec 129/130), Voluntary Payment (DRC-03), and Registration/Amendment Orders: never fetch and never open!
               const isSec46Defaulter = Boolean(
                 inferredSection === '46' ||
                 /\bGSTR-?3A\b|return\s*defaulter|notice\s+to\s+(?:a\s+)?(?:return\s+)?defaulter|defaulter\s+notice|assessment\s+of\s+non[\s-]*filers|\b(?:u\/s|sec(?:tion)?\.?|section)\s*46\b/i.test(
                   `${typeVal} ${descVal} ${fullRowText}`
                 )
               );
-              if (isSec46Defaulter) return;
+              const isEnforcementRow = Boolean(
+                inferredSection === '129' ||
+                inferredSection === '130' ||
+                (/\benforcement\s*case\b|\bMOV-?\d{1,2}\b|\b(?:u\/s|sec(?:tion)?\.?|section)\s*(?:129|130)\b/i.test(
+                  `${typeVal} ${descVal} ${fullRowText}`
+                ) &&
+                  !/^(?:61|73|74|107|112|125)$/i.test(inferredSection) &&
+                  !/\b(?:drc-?01\b|drc-?07|asmt-?1[02]|apl-?0[14])\b/i.test(inferredFormType))
+              );
+              const isVoluntaryPaymentRow = Boolean(
+                /(?:intimation\s+(?:of|for)\s+)?voluntary\s*payment|\bform\s*(?:gst\s*)?drc-?03[a-b]?\b|\bDRC-?03\b/i.test(
+                  `${typeVal} ${descVal} ${statusVal}`
+                ) &&
+                !/\b(?:show\s*cause\s*notice|asmt-?1[02]|drc-?01\b|drc-?07|apl-?0[14])\b/i.test(`${typeVal} ${descVal}`)
+              );
+              const isRegistrationOrderRow = Boolean(
+                (/\bREG-?(?:0[1-9]|1[0-689]|2\d|30)\b|\b(?:new\s+|suo\s*moto\s+)?registration\b|\border\s*(?:for|of)\s*(?:new\s*)?(?:registration|amendment|cancellation\s+of\s+registration|revocation)\b|\bamendment\s+of\s+(?:core|non[-\s]?core|registration)\b|\bapplication\s+for\s+(?:new\s+)?(?:registration|amendment)\b|\bapproval\s+of\s+registration\b|\bregistration\s*certificate\b/i.test(
+                  `${typeVal} ${descVal} ${statusVal} ${fullRowText}`
+                ) || /^\s*(?:new\s*registration|registration|amendment)\s*$/i.test(typeVal)) &&
+                !/\b(?:show\s*cause\s*notice|drc-?01[a-c]?\b|drc-?07|asmt-?1[02]|apl-?0[14]|demand\s*order|order\s*(?:for|of)\s*determination|order\s*creating\s*demand|determination\s*of\s*tax|scrutiny\s*of\s*returns|general\s*penalty|audit|summon)\b/i.test(
+                  `${inferredFormType} ${typeVal} ${descVal} ${statusVal}`
+                )
+              );
+              if (isSec46Defaulter || isEnforcementRow || isVoluntaryPaymentRow || isRegistrationOrderRow) {
+                rowsOut.push({
+                  skippedByPolicy: true,
+                  referenceNo: refVal || strictIdCellRaw || typeVal || 'Row',
+                  date: orderDate || issuedDate || '',
+                  skipReason: isSec46Defaulter
+                    ? 'Excluded: Return Defaulter (Sec 46 / GSTR-3A)'
+                    : isEnforcementRow
+                      ? 'Excluded: Enforcement Case (MOV / Sec 129-130)'
+                      : isVoluntaryPaymentRow
+                        ? 'Excluded: Voluntary Payment (DRC-03)'
+                        : 'Excluded: Registration / Amendment Order',
+                });
+                return;
+              }
 
               const amtM = fullRowText.match(/(?:Rs\.?|INR|₹|Demand)\s*[:\-]?\s*([\d,]+(?:\.\d{1,2})?)/i);
               const dmdM = fullRowText.match(/\b(?:Demand\s*ID)\s*[:\-]?\s*([A-Z0-9/-]{6,26})\b/i);
@@ -4555,33 +4892,37 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                     'a, button, span[ng-click], span[data-ng-click], i[ng-click], td[ng-click], td[data-ng-click], [onclick], [role="button"]'
                   )
                 );
+                const isMyAppTrigger = (c) =>
+                  /myapp|my\s*applications?|openApp|viewApp|appStatus|appTrack|trackApp/i.test(
+                    `${c.getAttribute('href') || ''} ${c.getAttribute('ng-click') || ''} ${c.getAttribute('data-ng-click') || ''} ${c.getAttribute('onclick') || ''} ${c.getAttribute('title') || ''} ${c.textContent || ''}`
+                  );
                 const isDlOnly = (c) =>
                   /download|fa-download|fa-file-pdf|\bpdf\b/i.test(
                     `${c.className || ''} ${c.innerHTML || ''} ${c.getAttribute('ng-click') || ''} ${c.getAttribute('title') || ''} ${c.getAttribute('href') || ''}`
-                  ) && !/view|open|detail|case|notice|redirect/i.test(`${c.textContent || ''} ${c.getAttribute('title') || ''} ${c.getAttribute('ng-click') || ''} ${c.getAttribute('data-ng-click') || ''}`);
-                const nonDl = candidates.filter((c) => !isDlOnly(c));
+                  ) && !/view|open|detail|case|notice/i.test(`${c.textContent || ''} ${c.getAttribute('title') || ''} ${c.getAttribute('ng-click') || ''} ${c.getAttribute('data-ng-click') || ''}`);
+                const nonDl = candidates.filter((c) => !isDlOnly(c) && !isMyAppTrigger(c));
                 const refNormStr = String(refVal || strictIdCellRaw || '').replace(/\s+/g, '').toUpperCase();
                 return (
                   nonDl.find((c) => /^\s*view(?:\s+case|\s+details)?\s*$/i.test((c.textContent || '').trim())) ||
-                  (refNormStr && refNormStr.length >= 6
-                    ? nonDl.find((c) => String(c.textContent || '').replace(/\s+/g, '').toUpperCase().includes(refNormStr))
-                    : null) ||
+                  nonDl.find((c) => Boolean(c.querySelector('i.fa-eye, span.glyphicon-eye-open'))) ||
                   nonDl.find((c) =>
-                    /view|case|detail|redirect|proceed|openNotice|noticeDetail|getNotice|getOrder|folder/i.test(
+                    /view|case|detail|proceed|openNotice|noticeDetail|getNotice|getOrder|folder/i.test(
                       `${c.getAttribute('ng-click') || ''} ${c.getAttribute('data-ng-click') || ''} ${c.getAttribute('onclick') || ''} ${c.getAttribute('title') || ''}`
                     )
                   ) ||
-                  nonDl.find((c) => Boolean(c.querySelector('i.fa-eye, span.glyphicon-eye-open'))) ||
-                  nonDl.find((c) => /case|notice|order|adjud|appeal|detail/i.test(c.getAttribute('href') || '')) ||
+                  nonDl.find((c) => /case|notice|order|adjud|detail/i.test(c.getAttribute('href') || '')) ||
+                  (refNormStr && refNormStr.length >= 6
+                    ? nonDl.find((c) => String(c.textContent || '').replace(/\s+/g, '').toUpperCase().includes(refNormStr))
+                    : null) ||
                   nonDl[0] ||
                   null
                 );
               };
 
               const findRowDownloadFallback = (trEl) =>
-                trEl.querySelector('a[href*="/document/"], a[href*="/bodocument/"], a[ng-click*="download" i], button[ng-click*="download" i]') ||
-                Array.from(trEl.querySelectorAll('a, button')).find((c) =>
-                  /download|fa-download|fa-file-pdf/i.test(`${c.className || ''} ${c.innerHTML || ''} ${c.getAttribute('title') || ''} ${c.getAttribute('ng-click') || ''}`)
+                trEl.querySelector('a[href*="/document/"], a[href*="/bodocument/"], a[ng-click*="download" i], a[data-ng-click*="download" i], button[ng-click*="download" i]') ||
+                Array.from(trEl.querySelectorAll('a, button, span[ng-click], span[data-ng-click], div[ng-click], i[ng-click], [onclick], [role="button"]')).find((c) =>
+                  /\.pdf\b|download|fa-download|fa-file-pdf|getdoc/i.test(`${c.textContent || ''} ${c.className || ''} ${c.innerHTML || ''} ${c.getAttribute('title') || ''} ${c.getAttribute('ng-click') || ''} ${c.getAttribute('data-ng-click') || ''}`)
                 ) ||
                 null;
 
@@ -4602,20 +4943,33 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                 .map((x) => String(x || '').replace(/\s+/g, ' ').trim())
                 .filter((x) => x && x.length >= 3);
 
-              const known = matchKnown(effectiveRef, inferredSection, issuedDate);
+              const rowIsAppeal = Boolean(
+                /Filter:(?:Type:)?Appeal/i.test(subTabName) ||
+                /\bappeal\b|appeal\s*admitted|apl-?0[1245]/i.test(`${typeVal} ${descVal} ${statusVal}`)
+              );
+              const known = matchKnown(effectiveRef, inferredSection, issuedDate, rowIsAppeal);
               const knownStage = known ? (known.status === 'Drop' || known.status === 'Demand' ? 3 : known.status === 'Filed' ? 2 : 1) : 0;
               const rowStatusStage = /order|drop|demand|adjudicat|drc-?07|asmt-?12|apl-?04/i.test(`${statusVal} ${typeVal}`)
                 ? 3
-                : /reply\s*filed|submitted|hearing|appeal\s*filed|apl-?01/i.test(`${statusVal} ${typeVal}`)
+                : /reply\s*filed|submitted|hearing|appeal\s*(?:filed|admitted)|apl-?0[12]/i.test(`${statusVal} ${typeVal}`)
                   ? 2
                   : 1;
               const isStatusUpgrade = Boolean(known && rowStatusStage > knownStage);
               const isAfterCutoff = !cutoff || (maxEventDate && maxEventDate > cutoff);
+              const rowLooksDropClosed = /\b(?:ASMT-?12|DRC-?05|DRPRC|drop(?:ped)?|drop\s*order|order\s+of\s+acceptance|accepted\s+reply|appeal\s+allowed)\b/i.test(
+                `${statusVal} ${typeVal} ${descVal}`
+              );
+              const needsOutcomeOrMultiAttRefresh = Boolean(
+                known &&
+                ((known.status === 'Demand' && rowLooksDropClosed) ||
+                  (!known.syncedMultiOrder && Number(known.orderDocCount || 0) <= 1))
+              );
               const isKnownFullyClosedAndComplete = Boolean(
                 known &&
                 (known.status === 'Drop' || known.status === 'Demand') &&
                 known.hasOrderDoc &&
-                known.taxPeriod
+                known.taxPeriod &&
+                !needsOutcomeOrMultiAttRefresh
               );
               const rowStatusClean = String(statusVal || '').trim().toLowerCase();
               const knownPortalClean = String(known?.portalStatus || '').trim().toLowerCase();
@@ -4627,16 +4981,13 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                 !known.taxPeriod ||
                 (!cutoff && known.status !== 'Drop' && known.status !== 'Demand') ||
                 portalStatusChanged ||
+                needsOutcomeOrMultiAttRefresh ||
                 (rowShowsOrderOrEscalate && !known.hasOrderDoc)
               );
 
               let isTargetRelevant = false;
               let matchedTargetId = '';
               let targetMatchRank = 0;
-              const rowIsAppeal = Boolean(
-                /Filter:(?:Type:)?Appeal/i.test(subTabName) ||
-                /\bappeal\b|appeal\s*admitted|apl-?0[1245]/i.test(`${typeVal} ${descVal} ${statusVal}`)
-              );
               if (targetRec) {
                 const normTok = (v) => String(v || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
                 const targetIdsRaw = [
@@ -4704,8 +5055,8 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
               );
               const isAppealAdmittedRow = Boolean(
                 rowIsAppeal &&
-                !/\bnot\s+admitted\b|\brejected\b|\bwithdrawn\b|\bdeficiency\b/i.test(`${typeVal} ${descVal} ${statusVal}`) &&
-                /(?:\bappeal\s*admitted\b|\bapl-?02\b|\bpending\s+for\s+(?:personal\s+)?hearing\b|\bhearing\s+fixed\b)/i.test(
+                !/\bnot\s+admitted\b|\bdeficiency\b|\brejected\s+as\s+deficien|\bwithdrawn\b/i.test(`${typeVal} ${descVal} ${statusVal}`) &&
+                /(?:\bappeal\s*(?:admitted|submitted|filed|pending|under\s*process)\b|\badmitted\b|\bapl-?0[12]\b|\bpending(?:\s+for\s+(?:personal\s+)?(?:hearing|order))?\b|\bhearing\s*(?:fixed|scheduled|notice)?\b|\bnotice\s+issued\b|\bsubmitted\b)/i.test(
                   `${typeVal} ${descVal} ${statusVal} ${fullRowText}`
                 )
               );
@@ -4713,13 +5064,21 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                 rowIsAppeal &&
                 (orderDate ||
                   rowStatusStage >= 3 ||
-                  /order\s*(?:passed|issued)|appellate\s*order|disposed|decided|apl-?04/i.test(`${typeVal} ${descVal} ${statusVal}`))
+                  /order\s*(?:passed|issued|confirmed|modified)|appellate\s*order|order\s*(?:in|for)\s*appeal|disposed|adjudicated|decided|apl-?04|appeal\s*(?:allowed|rejected|dismissed|partly\s*allowed|remanded)/i.test(`${typeVal} ${descVal} ${statusVal}`))
+              );
+              const isAppealHearingOnlyRow = Boolean(
+                rowIsAppeal &&
+                !isAppealOrderRow &&
+                !/\bappeal\s*(?:admitted|submitted|filed)\b|\bapl-?0[124]\b/i.test(`${typeVal} ${descVal}`) &&
+                /\b(?:personal\s+hearing|hearing\s*(?:notice|fixed|scheduled)|adjourn|reminder)\b/i.test(`${typeVal} ${descVal} ${statusVal}`)
               );
               const isAppealAlreadyCompleted = Boolean(
                 rowIsAppeal &&
                 known &&
                 (known.status === 'Drop' || known.status === 'Demand') &&
-                known.hasOrderDoc
+                known.hasOrderDoc &&
+                known.taxPeriod &&
+                (known.syncedMultiOrder || Number(known.orderDocCount || 0) >= 2)
               );
               const isOpenAppealAdmitted = Boolean(
                 rowIsAppeal &&
@@ -4737,13 +5096,13 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                 isOpenAppealAdmitted
               );
 
-              // NEVER skip open / incomplete notices just by cutoff ("bahar se dekhna")!
+              // NEVER skip open / incomplete / post-cutoff rows ("jb last date ke baad koi bhi new column dikhe usko open kr ke check kre")!
               const needsInspect = targetRec
                 ? isTargetRelevant
                 : rowIsAppeal
                   ? Boolean(
                       !isAppealAlreadyCompleted &&
-                      (isAppealAdmittedRow || isAppealOrderRow || isReminderRow)
+                      (isAfterCutoff || isAppealAdmittedRow || isAppealOrderRow || isReminderRow)
                     )
                   : Boolean(
                       inspectAllRows ||
@@ -4753,6 +5112,18 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                       !isKnownFullyClosedAndComplete ||
                       isKnownOpenOrIncomplete
                     );
+
+              const skipReason = needsInspect
+                ? ''
+                : isKnownFullyClosedAndComplete
+                  ? `Already complete in Vault (${known.status}${known.taxPeriod ? ` • FY ${known.taxPeriod}` : ''})`
+                  : isAppealAlreadyCompleted
+                    ? `Appeal already complete (${known.status})`
+                    : rowIsAppeal
+                      ? `Appeal status "${statusVal || 'Excluded'}" did not need open-folder scan`
+                      : cutoff && !isAfterCutoff
+                        ? `Older than cutoff <= ${cutoff}`
+                        : 'Skipped by filter';
 
               rowsOut.push({
                 markerId: viewEl ? markerId : '',
@@ -4781,9 +5152,13 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                 demandAmount: amtM ? Number(amtM[1].replace(/,/g, '')) : undefined,
                 sourceSection: `${secLabel}${subTabName ? ` (${subTabName})` : ''}${pageNum > 1 ? ` p${pageNum}` : ''}`,
                 isReminderRow,
+                isAppealHearingOnlyRow,
+                isAppealOrderRow,
+                isAfterCutoff,
                 isOpenAppealAdmitted,
                 incrementalAppealHearingOnly,
                 needsInspect,
+                skipReason,
                 isStatusUpgrade,
                 knownCaseSummary: known || null,
               });
@@ -4905,6 +5280,20 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                 await waitTableSettled('', 5000);
               } catch {}
             }
+          } else {
+            const btn100 = Array.from(document.querySelectorAll('a, button')).find((b) => {
+              if (b.closest('header, nav, footer, .modal') || b.offsetParent === null) return false;
+              if (!/^\s*100\s*$/.test((b.textContent || '').trim())) return false;
+              const pTxt = (b.parentElement?.innerText || '').replace(/\s+/g, ' ');
+              return /\b10\b/.test(pTxt) && /\b25\b/.test(pTxt) && /\b50\b/.test(pTxt);
+            });
+            if (btn100 && !btn100.classList.contains('active') && btn100.getAttribute('disabled') === null) {
+              try {
+                btn100.click();
+                await wait(900);
+                await waitTableSettled('', 5000);
+              } catch {}
+            }
           }
 
           const discoverDistinctTypes = () => {
@@ -4922,7 +5311,7 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                 const tds = Array.from(tr.querySelectorAll('td'));
                 const val = (tds[typeColIdx]?.textContent || '').replace(/\s+/g, ' ').trim();
                 if (!val || emptyMsgRe.test(val)) return;
-                if (/return\s*defaulter|assessment\s+of\s+non[\s-]*filers|\bsec(?:tion)?\.?\s*46\b/i.test(val)) return;
+                if (/return\s*defaulter|assessment\s+of\s+non[\s-]*filers|\bsec(?:tion)?\.?\s*46\b|\benforcement\s*case\b|voluntary\s*payment|\bdrc-?03\b/i.test(val)) return;
                 const low = val.toLowerCase();
                 if (!seenLow.has(low)) {
                   seenLow.add(low);
@@ -4946,7 +5335,7 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
             return /^(?:2|next|›|»|>)$/i.test(t) || /\bnext\b/i.test(lbl);
           });
           const refInp = visibleTableForFilters
-            ? findColFilterInput(visibleTableForFilters, /ref(?:erence)?\s*(?:no|number|id)|case\s*id|\barn\b|notice\s*\/?\s*(?:demand\s*)?id/i)
+            ? findColFilterInput(visibleTableForFilters, /ref(?:erence)?\s*(?:no|number|id)|case\s*id|\barn\b|notice\s*\/?\s*(?:demand\s*|order\s*)?(?:id|ref)|(?:notice|order)\s*(?:id|ref)/i)
             : null;
           const tabNames = Array.from(document.querySelectorAll('.nav-tabs a, [role="tab"]'))
             .filter((el) => {
@@ -4957,6 +5346,10 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
             .map((el) => (el.textContent || '').trim())
             .filter(Boolean);
 
+          const postCutoffRows = cutoff
+            ? parseVisibleRows('Main', 1).filter((r) => Boolean(r && r.isAfterCutoff))
+            : [];
+
           return {
             blocked: false,
             hasTypeInp: Boolean(typeInp),
@@ -4965,6 +5358,7 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
             hasNextPage,
             discoveredTypes,
             tabNames: Array.from(new Set(tabNames)),
+            postCutoffRows,
             rows: [],
             totalPagesScanned: 1,
           };
@@ -4972,14 +5366,16 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
 
         if (phaseCfg.kind === 'ref' && phaseCfg.val) {
           const refInp = visibleTableForFilters
-            ? findColFilterInput(visibleTableForFilters, /ref(?:erence)?\s*(?:no|number|id)|case\s*id|\barn\b|notice\s*\/?\s*(?:demand\s*)?id/i)
+            ? findColFilterInput(visibleTableForFilters, /ref(?:erence)?\s*(?:no|number|id)|case\s*id|\barn\b|notice\s*\/?\s*(?:demand\s*|order\s*)?(?:id|ref)|(?:notice|order)\s*(?:id|ref)/i)
             : null;
           if (refInp) {
             setFilterVal(refInp, String(phaseCfg.val));
-            await wait(650);
+            await wait(1100);
+            await waitTableSettled('', 4500);
             const collected = await collectAllPagesForView('Main');
             setFilterVal(refInp, '');
-            await wait(450);
+            await wait(900);
+            await waitTableSettled('', 3500);
             return {
               blocked: portalErrRe.test(`${window.location.href} ${document.body?.innerText || ''}`),
               rows: collected.rows,
@@ -4992,13 +5388,14 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
         if (phaseCfg.kind === 'type' && typeInp) {
           const tp = String(phaseCfg.val || '');
           setFilterVal(typeInp, tp);
-          await wait(650);
+          await wait(1100);
+          await waitTableSettled('', 4500);
           const tagCol = /appeal/i.test(tp) ? `Filter:Type:Appeal` : `Filter:Type:${tp}`;
           const collected = await collectAllPagesForView(tagCol, { col: 'type', val: tp });
           if (!phaseCfg.skipClearAfter) {
             setFilterVal(typeInp, '');
-            await wait(450);
-            await waitTableSettled('', 2200);
+            await wait(900);
+            await waitTableSettled('', 3500);
           }
           return {
             blocked: portalErrRe.test(`${window.location.href} ${document.body?.innerText || ''}`),
@@ -5010,12 +5407,13 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
         if (phaseCfg.kind === 'desc' && descInp) {
           const dv = String(phaseCfg.val || 'Notice');
           setFilterVal(descInp, dv);
-          await wait(750);
+          await wait(1100);
+          await waitTableSettled('', 4500);
           const descTag = /^notice$/i.test(dv) ? 'Filter:Notice' : `Filter:${dv}`;
           const collected = await collectAllPagesForView(descTag, { col: 'desc', val: dv });
           setFilterVal(descInp, '');
-          await wait(600);
-          await waitTableSettled('', 3200);
+          await wait(950);
+          await waitTableSettled('', 3800);
           return {
             blocked: portalErrRe.test(`${window.location.href} ${document.body?.innerText || ''}`),
             rows: collected.rows,
@@ -5029,7 +5427,8 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
           );
           if (tb) {
             try { tb.click(); } catch {}
-            await wait(900);
+            await wait(1300);
+            await waitTableSettled('', 4500);
             const collected = await collectAllPagesForView(phaseCfg.tabName);
             return {
               blocked: portalErrRe.test(`${window.location.href} ${document.body?.innerText || ''}`),
@@ -5126,7 +5525,17 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
           Array.from(mergedRowMap.values()).some((r) => Boolean(r.matchedTargetId || (r.targetMatchRank && r.targetMatchRank >= 2)));
         const isTargetOnlyAppeal = targetNotice?.category === 'Appeal';
         const isTargetOnlyNotice = Boolean(targetNotice && targetNotice.category !== 'Appeal');
+        const allowNotices = targetNotice ? !isTargetOnlyAppeal : (scopeCategory === 'Notice' || scopeCategory === 'Both');
+        const allowAppeals = targetNotice ? !isTargetOnlyNotice : (scopeCategory === 'Appeal' || scopeCategory === 'Both');
         const discoveredTypes = Array.isArray(prep?.discoveredTypes) ? prep.discoveredTypes : [];
+        if (Array.isArray(prep?.postCutoffRows) && prep.postCutoffRows.length > 0) {
+          const matchingPostCutoff = prep.postCutoffRows.filter((r) => {
+            if (!r || r.skippedByPolicy) return true;
+            const rApp = /appeal|appeal\s*admitted|apl-?0[1245]/i.test(`${r.type || ''} ${r.description || ''} ${r.statusText || ''}`);
+            return rApp ? allowAppeals : allowNotices;
+          });
+          mergePhaseRows(matchingPostCutoff);
+        }
 
         if (targetNotice && prep?.hasRefInp) {
           const targetRefToken = targetNotice.referenceNo || targetNotice.oioRefNo || targetNotice.arn || '';
@@ -5148,7 +5557,7 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
           };
           const hasTypeMatching = (rx) => discoveredTypes.some((t) => rx.test(t));
 
-          if (!isTargetOnlyAppeal) {
+          if (allowNotices) {
             if (discoveredTypes.length === 0 || hasTypeMatching(/scrutiny\s+of\s+returns/i)) {
               addTypePass('Scrutiny Of Returns');
             }
@@ -5156,12 +5565,16 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
               addTypePass('Determination Of Tax');
             }
             for (const dt of discoveredTypes) {
-              if (!/scrutiny\s+of\s+returns|determination\s+of\s+tax|\bappeal\b/i.test(dt)) {
+              if (
+                !/scrutiny\s+of\s+returns|determination\s+of\s+tax|\bappeal\b|new\s*registration|registration|amendment|enforcement|voluntary\s*payment|refund|lut|letter\s*of\s*undertaking|return\s*defaulter/i.test(
+                  dt
+                )
+              ) {
                 addTypePass(dt);
               }
             }
           }
-          if (!isTargetOnlyNotice && (discoveredTypes.length === 0 || hasTypeMatching(/\bappeal\b/i))) {
+          if (allowAppeals && (discoveredTypes.length === 0 || prep.hasNextPage || hasTypeMatching(/\bappeal\b/i))) {
             addTypePass('Appeal');
           }
 
@@ -5176,7 +5589,7 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
             totalPagesScanned = Math.max(totalPagesScanned, Number(res?.totalPagesScanned || 1));
             mergePhaseRows(res?.rows);
           }
-        } else if (prep?.hasDescInp && !isTargetOnlyAppeal && !(targetNotice && hasRelevantTargetFound())) {
+        } else if (prep?.hasDescInp && allowNotices && !(targetNotice && hasRelevantTargetFound())) {
           await progress(`Step 1/4: Filtering "${sec.label}" by Notice...`);
           const res = await execPhase({ kind: 'desc', val: 'Notice', label: 'Desc:Notice' }, 24000);
           if (res?.blocked) return res;
@@ -5184,11 +5597,11 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
           mergePhaseRows(res?.rows);
         }
 
-        // Only run unfiltered Main sweep if Type column filter didn't exist, returned 0 rows, multiple pages existed (>100 rows), or targeted notice wasn't matched yet
+        // Only run unfiltered Main sweep when Type filter wasn't active, returned 0 rows, >100 rows existed, or target wasn't found yet
         const needMainFallbackSweep =
           !prep?.hasTypeInp ||
-          mergedRowMap.size === 0 ||
-          Boolean(prep?.hasNextPage) ||
+          (mergedRowMap.size === 0 && (allowNotices || !prep?.hasTypeInp)) ||
+          Boolean(prep?.hasNextPage && allowNotices) ||
           Boolean(targetNotice && !hasRelevantTargetFound());
         if (needMainFallbackSweep) {
           await progress(`Step 1/4: Reading remaining "${sec.label}" rows...`);
@@ -5228,7 +5641,7 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
       if (listScan?.blocked) {
         stepWarnings.push(`"${sec.label}" showed GST Portal Service Error / unavailable.`);
         await recoverToDashboardCleanly();
-        if (sec.required) {
+        if (sec.required && collectedByKey.size === 0) {
           throw new Error(`GST Portal "${sec.label}" returned Service Error / Access Denied. Please reopen Dashboard and retry.`);
         }
         continue;
@@ -5237,8 +5650,14 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
       scannedSections.push(sec.label);
       const rawAllRows = Array.isArray(listScan?.rows) ? listScan.rows : [];
       // Preserve Filter:Appeal sourceSectionKind ('Appeal') cleanly so Notices & Appeals never clash
+      const scopeAllowsNotices = targetNotice ? targetNotice.category !== 'Appeal' : (scopeCategory === 'Notice' || scopeCategory === 'Both');
+      const scopeAllowsAppeals = targetNotice ? targetNotice.category === 'Appeal' : (scopeCategory === 'Appeal' || scopeCategory === 'Both');
       const allRows = [];
       for (const r of rawAllRows) {
+        if (r?.skippedByPolicy) {
+          pushPortalSkip({ referenceNo: r.referenceNo, date: r.date, reason: r.skipReason });
+          continue;
+        }
         const rawId = String(r.referenceNo || r.caseId || r.demandId || `${r.issuedDate}|${r.section}|${r.type}`)
           .replace(/\s+/g, '')
           .toUpperCase();
@@ -5248,11 +5667,35 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
           (/appeal|appeal\s*admitted|apl-?0[1245]/i.test(`${r.type || ''} ${r.description || ''} ${r.statusText || ''}`)
             ? 'Appeal'
             : sec.sectionKind || 'Notice');
+        if (!targetNotice) {
+          if (effectiveKind === 'Appeal' && !scopeAllowsAppeals) continue;
+          if (effectiveKind !== 'Appeal' && !scopeAllowsNotices) continue;
+        }
         const cKey = `${effectiveKind}::${rawId}`;
         if (collectedByKey.has(cKey) || visitedCaseKeys.has(cKey)) continue;
         allRows.push({ ...r, sourceSectionKind: effectiveKind, _canonKey: cKey });
       }
-      const rawToInspect = allRows.filter((r) => r.needsInspect);
+      const rawToInspectAll = allRows.filter((r) => r.needsInspect);
+      const hasPrimaryAppealInList = rawToInspectAll.some((r) => r.sourceSectionKind === 'Appeal' && !r.isAppealHearingOnlyRow);
+      // Do NOT open redundant standalone Personal Hearing rows under Type=Appeal when Primary Appeal (Admitted / Order) rows already exist —
+      // UNLESS a post-cutoff hearing row has no primary Appeal in this batch (e.g., new PH issued after last sync date for an old Appeal)!
+      let rawToInspect = rawToInspectAll;
+      if (!targetNotice) {
+        const nonHearingOrPrimary = rawToInspectAll.filter((r) => !(r.sourceSectionKind === 'Appeal' && r.isAppealHearingOnlyRow));
+        const postCutoffAppealHearings = hasPrimaryAppealInList
+          ? []
+          : rawToInspectAll.filter((r) => r.sourceSectionKind === 'Appeal' && r.isAppealHearingOnlyRow && r.isAfterCutoff);
+        if (hasPrimaryAppealInList) {
+          rawToInspect = nonHearingOrPrimary;
+        } else if (postCutoffAppealHearings.length > 0) {
+          rawToInspect = [...nonHearingOrPrimary, ...postCutoffAppealHearings];
+        } else {
+          const soloAppealHearings = rawToInspectAll
+            .filter((r) => r.sourceSectionKind === 'Appeal' && r.isAppealHearingOnlyRow)
+            .sort((a, b) => (b.hearingDate || b.issuedDate || '').localeCompare(a.hearingDate || a.issuedDate || ''));
+          rawToInspect = soloAppealHearings.length > 0 ? [...nonHearingOrPrimary, soloAppealHearings[0]] : nonHearingOrPrimary;
+        }
+      }
       let toInspect = rawToInspect;
       if (targetNotice && rawToInspect.length > 0) {
         const bestRank = Math.max(...rawToInspect.map((r) => Number(r.targetMatchRank || 0)));
@@ -5265,19 +5708,26 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
       } else {
         // Ordered Phase Workflow:
         // Phase 1: Scrutiny Of Returns (Sec 61 ASMT-10 first)
-        // Phase 2: Determination Of Tax (Sec 73/74 DRC-01 first)
-        // Phase 3: Other Notice Types (Sec 125 / Audit / Summons / Enforcement)
-        // Phase 4: Appeal (Appeal Admitted / APL-04)
+        // Phase 2: Determination Of Tax (Sec 73/74 DRC-01 SCN -> Demand/Drop Order -> PH Reminder)
+        // Phase 3: Other Notice Types (Sec 125 / Audit / Summons)
+        // Phase 4: Appeal (Order Passed / Appeal Admitted FIRST -> never re-open older Hearings)
         const getPhaseWeight = (r) => {
-          if (r.sourceSectionKind === 'Appeal') return 40;
+          if (r.sourceSectionKind === 'Appeal') {
+            if (/\bappeal\s*admitted\b|\badmitted\b/i.test(`${r.description || ''} ${r.statusText || ''}`)) return 40;
+            if (r.isAppealOrderRow) return 42;
+            if (!r.isAppealHearingOnlyRow) return 41;
+            return 45;
+          }
           const meta = `${r.type || ''} ${r.description || ''} ${r.formType || ''} Sec${r.section || ''}`;
           if (/scrutiny\s+of\s+returns|\bsec\s*61\b|Sec61\b|ASMT-?1[012]/i.test(meta)) {
             return /intimating\s+discrepancies|ASMT-?10/i.test(meta) ? 10 : 12;
           }
           if (/determination\s+of\s+tax|\bsec\s*7[34]\b|Sec7[34]\b|DRC-?0[17]/i.test(meta)) {
-            return /show\s*cause\s*notice|DRC-?01\b/i.test(meta) ? 20 : 22;
+            if (/show\s*cause\s*notice|DRC-?01\b/i.test(meta)) return 20;
+            if (r.isReminderRow && !r.orderDate) return 28;
+            return 22;
           }
-          return 30;
+          return r.isReminderRow && !r.orderDate ? 35 : 30;
         };
         toInspect = [...rawToInspect].sort((a, b) => {
           const wa = getPhaseWeight(a);
@@ -5288,53 +5738,91 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
           return aDate.localeCompare(bDate);
         });
       }
-      const skippedHere = allRows.length - toInspect.length;
+      const skippedHere = allRows.length - rawToInspectAll.length;
       skippedCount += skippedHere;
+      if (skippedHere > 0) {
+        const inspectedSet = new Set(toInspect);
+        for (const r of allRows) {
+          if (!inspectedSet.has(r)) {
+            pushPortalSkip({
+              referenceNo: r.referenceNo || r.caseId || 'Case',
+              date: r.orderDate || r.issuedDate || '',
+              reason: r.skipReason || (secCutoffIso ? `Skipped <= ${secCutoffIso}` : 'Skipped'),
+            });
+          }
+        }
+      }
 
       await progress(
         `"${sec.label}" (${listScan.totalPagesScanned || 1} page(s)): Found ${allRows.length} unique item(s), inspecting ${toInspect.length} one-by-one (skipped ${skippedHere} <= ${secCutoffIso || 'none'})...`
       );
 
+      const coveredFolderCaseIds = new Set();
+      const coveredFolderRefKeys = new Set();
+      const coveredAppealCaseIds = new Set();
+      const coveredAppealChildRefs = new Set();
+
       for (let i = 0; i < toInspect.length; i++) {
         const row = toInspect[i];
         const rowCanonKey = row._canonKey || String(row.referenceNo || row.caseId || i).toUpperCase();
+        const rowCidUp = String(row.caseId || '').replace(/\s+/g, '').toUpperCase();
+        const rowRefCleanUp = String(row.referenceNo || '').replace(/\s+/g, '').toUpperCase();
         if (visitedCaseKeys.has(rowCanonKey) || collectedByKey.has(rowCanonKey)) continue;
+        if (row.sourceSectionKind !== 'Appeal' && (coveredFolderRefKeys.has(rowCanonKey) || (rowCidUp && coveredFolderCaseIds.has(rowCidUp)))) continue;
+        if (
+          row.sourceSectionKind === 'Appeal' &&
+          ((rowCidUp && coveredAppealCaseIds.has(rowCidUp)) ||
+            (rowRefCleanUp && coveredAppealChildRefs.has(rowRefCleanUp)))
+        ) {
+          continue;
+        }
         visitedCaseKeys.add(rowCanonKey);
 
+        try {
         await progress(
           `Step 2/4: Opening Case Folder ${i + 1}/${toInspect.length} (${row.referenceNo || row.type || 'Case'}${row.pageNum > 1 ? ` • Page ${row.pageNum}` : ''})...`
         );
 
-        const listReadyCheck = await execMainTimeout(
-          gstTabId,
-          () => {
-            const txt = document.body?.innerText || '';
-            const portalError = /Service\s*Error|Service\s*Unavailable|Error\s*Page|HTTP\s*Status\s*5\d{2}|Internal\s*Server\s*Error|An\s+error\s+occurred\s+while\s+processing|Sorry\s+for\s+the\s+inconvenience|Unable\s+to\s+process\s+your\s+request|Access\s*Denied|Request\s*Rejected|\/error\/|\/services\/error|\/litserv\/error/i.test(
-              `${window.location.href} ${txt}`
-            );
-            const hasListFilters = Array.from(document.querySelectorAll('table thead input')).some((el) => el.offsetParent !== null);
-            const folderTabHit = Array.from(
-              document.querySelectorAll('.left-menu a, .side-menu a, .nav-tabs a, .nav-pills a, .list-group a, .list-group li, [role="tab"]')
-            ).some((el) => !el.closest('header, nav.navbar') && el.offsetParent !== null && /\b(?:intimation|replies|hearing|orders)\b/i.test(el.textContent || ''));
-            const hasBackOnly = Array.from(document.querySelectorAll('a, button, input[type="button"], input[type="submit"]')).some(
-              (el) => !el.closest('header, nav.navbar, table') && el.offsetParent !== null && /^\s*(?:<\s*)?back(?:\s+to\s+(?:list|search|cases|notices?))?\s*$/i.test((el.textContent || el.value || '').trim())
-            );
-            const stillInFolder = Boolean((folderTabHit && !hasListFilters) || (hasBackOnly && /Case\s*(?:Details|Reference|ID)|Proceeding\s*Details/i.test(txt) && !hasListFilters));
-            const visibleRows = Array.from(document.querySelectorAll('table tbody tr')).filter((tr) => tr.offsetParent !== null);
-            const hasEmptyMsg = /no\s+(?:matching\s+)?(?:record|notice|order|appeal|case|data)s?/i.test(txt);
-            return {
-              portalError,
-              hasRows: !stillInFolder && (visibleRows.length > 0 || hasEmptyMsg),
-              stillInFolder,
-            };
-          },
-          [],
-          12000,
-          'Check List Ready'
-        ).catch(() => ({ portalError: false, hasRows: false, stillInFolder: false }));
+        let listReadyCheck = { portalError: false, hasRows: false, stillInFolder: false };
+        for (let lr = 0; lr < 4; lr++) {
+          listReadyCheck = await execMainTimeout(
+            gstTabId,
+            () => {
+              const txt = document.body?.innerText || '';
+              const portalError = /Service\s*Error|Service\s*Unavailable|Error\s*Page|HTTP\s*Status\s*5\d{2}|Internal\s*Server\s*Error|An\s+error\s+occurred\s+while\s+processing|Sorry\s+for\s+the\s+inconvenience|Unable\s+to\s+process\s+your\s+request|Access\s*Denied|Request\s*Rejected|\/error\/|\/services\/error|\/litserv\/error/i.test(
+                `${window.location.href} ${txt}`
+              );
+              const hasListFilters = Array.from(document.querySelectorAll('table thead input')).some((el) => el.offsetParent !== null);
+              const folderTabHit = Array.from(
+                document.querySelectorAll('.left-menu a, .side-menu a, .nav-tabs a, .nav-pills a, .list-group a, .list-group li, [role="tab"]')
+              ).some((el) => !el.closest('header, nav.navbar') && el.offsetParent !== null && /\b(?:intimation|replies|hearing|orders)\b/i.test(el.textContent || ''));
+              const hasBackOnly = Array.from(document.querySelectorAll('a, button, input[type="button"], input[type="submit"]')).some(
+                (el) => !el.closest('header, nav.navbar, table') && el.offsetParent !== null && /^\s*(?:<\s*)?back(?:\s+to\s+(?:list|search|cases|notices?))?\s*$/i.test((el.textContent || el.value || '').trim())
+              );
+              const stillInFolder = Boolean((folderTabHit && !hasListFilters) || (hasBackOnly && /Case\s*(?:Details|Reference|ID)|Proceeding\s*Details/i.test(txt) && !hasListFilters));
+              const visibleRows = Array.from(document.querySelectorAll('table tbody tr')).filter((tr) => tr.offsetParent !== null);
+              const hasEmptyMsg = /no\s+(?:matching\s+)?(?:record|notice|order|appeal|case|data)s?/i.test(txt);
+              return {
+                portalError,
+                hasRows: !stillInFolder && (visibleRows.length > 0 || hasEmptyMsg || hasListFilters),
+                stillInFolder,
+              };
+            },
+            [],
+            12000,
+            'Check List Ready'
+          ).catch(() => ({ portalError: false, hasRows: false, stillInFolder: false }));
+          if (listReadyCheck.portalError || listReadyCheck.stillInFolder || listReadyCheck.hasRows) break;
+          await sleep(600);
+        }
 
         if (listReadyCheck.portalError || listReadyCheck.stillInFolder || !listReadyCheck.hasRows) {
-          await navigateToNoticeSection(sec, Boolean(listReadyCheck.portalError));
+          const recMove = await navigateToNoticeSection(sec, Boolean(listReadyCheck.portalError));
+          if (recMove === 'SERVICE_ERROR') {
+            await recoverToDashboardCleanly();
+            await sleep(1000);
+            await navigateToNoticeSection(sec, false);
+          }
           await sleep(900);
         }
 
@@ -5453,6 +5941,22 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                 }
               }
 
+              // Clear stale column filters BEFORE selecting 100 rows so an old Ref filter doesn't hide remaining notices
+              const tblForFilter = Array.from(document.querySelectorAll('table')).find((t) => !t.querySelector('table') && t.offsetParent !== null);
+              if (!findRefRowEl() && tblForFilter) {
+                let clearedAny = false;
+                tblForFilter.querySelectorAll('thead input').forEach((inp) => {
+                  if (inp.value) {
+                    applyInputSafe(inp, '');
+                    clearedAny = true;
+                  }
+                });
+                if (clearedAny) {
+                  await wait(650);
+                  await waitSettledQuick(3000);
+                }
+              }
+
               // Re-select 100/50/max rows per page cleanly without breaking Angular ng-options select values
               if (!findRefRowEl()) {
                 const pgSel = Array.from(document.querySelectorAll('select')).find((sel) => {
@@ -5477,25 +5981,23 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                       const sc = window.angular.element(pgSel).scope?.();
                       if (sc && typeof sc.$applyAsync === 'function') sc.$applyAsync();
                     }
-                    await wait(800);
-                    await waitSettledQuick(4000);
+                    await wait(1150);
+                    await waitSettledQuick(4500);
                   } catch {}
-                }
-              }
-
-              // Always clear leftover thead filters first if row not mounted so stale Type filter doesn't hide next row
-              const tblForFilter = Array.from(document.querySelectorAll('table')).find((t) => !t.querySelector('table') && t.offsetParent !== null);
-              if (!findRefRowEl() && tblForFilter) {
-                let clearedAny = false;
-                tblForFilter.querySelectorAll('thead input').forEach((inp) => {
-                  if (inp.value) {
-                    applyInputSafe(inp, '');
-                    clearedAny = true;
+                } else if (!pgSel) {
+                  const btn100 = Array.from(document.querySelectorAll('a, button')).find((b) => {
+                    if (b.closest('header, nav, footer, .modal') || b.offsetParent === null) return false;
+                    if (!/^\s*100\s*$/.test((b.textContent || '').trim())) return false;
+                    const pTxt = (b.parentElement?.innerText || '').replace(/\s+/g, ' ');
+                    return /\b10\b/.test(pTxt) && /\b25\b/.test(pTxt) && /\b50\b/.test(pTxt);
+                  });
+                  if (btn100 && !btn100.classList.contains('active') && btn100.getAttribute('disabled') === null) {
+                    try {
+                      btn100.click();
+                      await wait(1150);
+                      await waitSettledQuick(4500);
+                    } catch {}
                   }
-                });
-                if (clearedAny) {
-                  await wait(650);
-                  await waitSettledQuick(3000);
                 }
               }
 
@@ -5505,18 +6007,18 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                 const inp = findHeaderInp(tblForFilter, colRe);
                 if (inp) {
                   applyInputSafe(inp, filterValHint);
-                  await wait(750);
-                  await waitSettledQuick(3500);
+                  await wait(1100);
+                  await waitSettledQuick(4500);
                 }
               }
 
-              // Shortcut: filter directly by Reference No / Case ID column if still not found on Page 1
+              // Shortcut: filter directly by Reference No / Case ID / Notice-Order ID column if still not found on Page 1
               if (!findRefRowEl() && refNoHint && !/^ROW-/i.test(String(refNoHint)) && tblForFilter) {
-                const refInp = findHeaderInp(tblForFilter, /ref(?:erence)?\s*(?:no|number|id)|case\s*id|\barn\b|notice\s*\/?\s*(?:demand\s*)?id/i);
+                const refInp = findHeaderInp(tblForFilter, /ref(?:erence)?\s*(?:no|number|id)|case\s*id|\barn\b|notice\s*\/?\s*(?:demand\s*|order\s*)?(?:id|ref)|(?:notice|order)\s*(?:id|ref)/i);
                 if (refInp) {
                   applyInputSafe(refInp, refNoHint);
-                  await wait(750);
-                  await waitSettledQuick(3000);
+                  await wait(1100);
+                  await waitSettledQuick(4000);
                 }
               }
 
@@ -5573,21 +6075,26 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
               if (!el || el.offsetParent === null) {
                 const trHit = findRefRowEl();
                 if (trHit) {
-                  const candidates = Array.from(
+                  const rawCandidates = Array.from(
                     trHit.querySelectorAll(
                       'a, button, span[ng-click], span[data-ng-click], i[ng-click], td[ng-click], td[data-ng-click], [onclick], [role="button"]'
                     )
                   ).filter((c) => c.offsetParent !== null && !isDownloadTrigger(c));
+                  const isMyAppCandidate = (c) =>
+                    /myapp|my\s*applications?|openApp|viewApp|appStatus|appTrack|trackApp/i.test(
+                      `${c.getAttribute('href') || ''} ${c.getAttribute('ng-click') || ''} ${c.getAttribute('data-ng-click') || ''} ${c.getAttribute('onclick') || ''} ${c.getAttribute('title') || ''} ${c.textContent || ''}`
+                    );
+                  const candidates = rawCandidates.filter((c) => !isMyAppCandidate(c));
                   const refUpper = norm(refNoHint);
                   el =
                     candidates.find((c) => /^\s*view(?:\s+case|\s+details)?\s*$/i.test((c.textContent || '').trim())) ||
-                    (refUpper && !/^ROW-/.test(refUpper) ? candidates.find((c) => norm(c.textContent).includes(refUpper)) : null) ||
+                    candidates.find((c) => Boolean(c.querySelector('i.fa-eye, span.glyphicon-eye-open'))) ||
                     candidates.find((c) =>
-                      /view|caseDetail|openCase|proceed|openNotice|noticeDetail|getNotice|getOrder|redirect/i.test(
+                      /view|caseDetail|openCase|proceed|openNotice|noticeDetail|getNotice|getOrder/i.test(
                         `${c.getAttribute('ng-click') || ''} ${c.getAttribute('data-ng-click') || ''} ${c.getAttribute('onclick') || ''} ${c.getAttribute('title') || ''}`
                       )
                     ) ||
-                    candidates.find((c) => Boolean(c.querySelector('i.fa-eye, span.glyphicon-eye-open'))) ||
+                    (refUpper && !/^ROW-/.test(refUpper) ? candidates.find((c) => norm(c.textContent).includes(refUpper)) : null) ||
                     candidates[0] ||
                     null;
                 }
@@ -5598,15 +6105,15 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
               return true;
             },
             [row.markerId, row.referenceNo, row.rowMatchTokens || [], row.subTabName || 'Main', row.pageNum || 1, row.filterCol || '', row.filterVal || ''],
-            25000,
+            38000,
             'Open Case Folder Row'
           ).catch(() => false);
 
           if (clickedView) {
-            await sleep(450);
+            await sleep(1100);
             const postClickTab = await chrome.tabs.get(gstTabId).catch(() => null);
             if (postClickTab && postClickTab.status !== 'complete') {
-              await waitForTabComplete(gstTabId, 14000).catch(() => {});
+              await waitForTabComplete(gstTabId, 16000).catch(() => {});
             }
 
             const caseFolderScan = await execMainTimeout(
@@ -5621,43 +6128,53 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                 } catch {}
                 const folderErrRe = /Service\s*Error|Service\s*Unavailable|Error\s*Page|HTTP\s*Status\s*5\d{2}|Internal\s*Server\s*Error|An\s+error\s+occurred\s+while\s+processing|Sorry\s+for\s+the\s+inconvenience|Unable\s+to\s+process\s+your\s+request|Access\s*Denied|Request\s*Rejected|\/error\/|\/services\/error|\/litserv\/error/i;
                 const checkHasFolderDom = () => {
+                  const hrefNow = window.location.href;
                   const txt = document.body?.innerText || '';
-                  const hasListFilters = Array.from(document.querySelectorAll('table thead input')).some((el) => el.offsetParent !== null);
-                  const folderTabHit = Array.from(
-                    document.querySelectorAll('.left-menu a, .side-menu a, .nav-tabs a, .nav-pills a, .list-group a, .list-group li, [role="tab"]')
-                  ).some(
-                    (el) =>
-                      !el.closest('header, nav.navbar') &&
-                      el.offsetParent !== null &&
-                      (/\b(?:intimation|repl(?:y|ies)|hearing|submissions?)\b/i.test(el.textContent || '') ||
-                        (Boolean(el.closest('.left-menu, .side-menu')) && /\b(?:notices?|orders?|appeal)\b/i.test(el.textContent || '')))
+                  const visibleTabs = Array.from(
+                    document.querySelectorAll('.left-menu a, .side-menu a, .nav-tabs a, .nav-pills a, .nav-stacked a, .tab-left a, .list-group a, .list-group li, [role="tab"], aside a, .sidebar a')
+                  ).filter((el) => !el.closest('header, nav.navbar, footer, table') && el.offsetParent !== null);
+                  const explicitFolderTabs = visibleTabs.filter((el) =>
+                    /\b(?:applications?|intimation|notices?|repl(?:y|ies)|hearing|submissions?|orders?|appeal)\b/i.test(el.textContent || '')
                   );
+                  const folderTabHit =
+                    explicitFolderTabs.some((el) => /\b(?:intimation|repl(?:y|ies)|hearing|submissions?|applications?)\b/i.test(el.textContent || '')) ||
+                    explicitFolderTabs.length >= 2 ||
+                    visibleTabs.some((el) => Boolean(el.closest('.left-menu, .side-menu, .nav-stacked')) && /\b(?:notices?|orders?|appeal|applications?)\b/i.test(el.textContent || ''));
+                  if (
+                    /\/services\/auth\/myapps\b/i.test(hrefNow) ||
+                    (!folderTabHit && /\bSelect\s+Application\s+Type\b|\bApplication\s+Status\b.*\bSearch\b/i.test(txt))
+                  ) {
+                    return { txt, hasListFilters: true, inFolderNow: false, redirectedToMyApps: true };
+                  }
+                  const hasListFilters = Array.from(document.querySelectorAll('table thead input')).some((el) => el.offsetParent !== null);
                   const hasBackBtnNow = Array.from(document.querySelectorAll('a, button, input[type="button"], input[type="submit"]')).some(
                     (b) => b.offsetParent !== null && !b.closest('header, nav, table') && /^\s*(?:<\s*)?(?:back(?:\s+to\s+(?:list|search|cases|notices?))?|go\s*back)\s*$/i.test((b.textContent || b.value || '').trim())
                   );
-                  const strictHeading = /Case\s*(?:Reference|Details)|Proceeding\s*Details|Tax\s*Period\s*[:|\-]|Date\s+of\s+Filing|Order\s*Details/i.test(txt);
+                  const strictHeading = /Case\s*(?:Reference|Details|ID)|Proceeding\s*Details|Tax\s*Period(?:\s*\(s\))?|\bTax\s*Period\b|Date\s+of\s+Filing|Order\s*Details|Order\s+against\s+which\s+appeal|Appeal\s*(?:Details|Admitted)|Application\s*Details|\bAPL-?0[1245]\b|Show\s+Cause\s+Notice/i.test(txt);
+                  const urlIsDetail = /\/(?:case|folder|notice|order|appeal|view)\b/i.test(hrefNow) && !/\/services\/auth\/notices(?:$|\?)/i.test(hrefNow);
                   const notMainList = !hasListFilters || (folderTabHit && hasBackBtnNow);
                   return {
                     txt,
                     hasListFilters,
-                    inFolderNow: notMainList && (folderTabHit || (hasBackBtnNow && strictHeading)),
+                    inFolderNow: notMainList && (folderTabHit || ((hasBackBtnNow || urlIsDetail) && strictHeading)),
                   };
                 };
 
                 let bodyTxt = '';
                 let portalErrorHit = false;
-                for (let t = 0; t < 14; t++) {
+                for (let t = 0; t < 16; t++) {
                   const st = checkHasFolderDom();
                   bodyTxt = st.txt;
+                  if (st.redirectedToMyApps) return { inFolder: false, redirectedToMyApps: true };
                   if (folderErrRe.test(`${window.location.href} ${bodyTxt}`)) {
                     portalErrorHit = true;
                     break;
                   }
                   if (st.inFolderNow) break;
-                  await wait(450);
+                  await wait(600);
                 }
                 if (portalErrorHit) return { inFolder: false, portalError: true };
-                await wait(550);
+                await wait(1000);
                 const finalDomCheck = checkHasFolderDom();
                 bodyTxt = finalDomCheck.txt;
                 if (folderErrRe.test(`${window.location.href} ${bodyTxt}`)) {
@@ -5694,7 +6211,7 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                 const getTabButtons = () => {
                   let rawTabs = Array.from(
                     document.querySelectorAll(
-                      '.nav-tabs a, .nav-pills a, .left-menu a, .side-menu a, .list-group a, .list-group li, [role="tab"], aside a, .sidebar a'
+                      '.nav-tabs a, .nav-pills a, .nav-stacked a, .tab-left a, .left-menu a, .side-menu a, .list-group a, .list-group li, [role="tab"], aside a, .sidebar a'
                     )
                   ).filter((el) => !el.closest('header, nav.navbar, footer, table, .breadcrumb'));
                   if (rawTabs.length === 0) {
@@ -5706,7 +6223,13 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                   const out = [];
                   const seenLabel = new Set();
                   const classify = (txt) => {
-                    if (/^\s*(?:back|close|cancel|home|dashboard|services|download|print|search|logout)\b/i.test(txt)) return null;
+                    if (
+                      /^\s*(?:back|close|cancel|home|dashboard|services|download|print|search|logout|rectification|additional\s*document|withdrawal|remand|upload\s*offline)\b/i.test(
+                        txt
+                      )
+                    ) {
+                      return null;
+                    }
                     if (
                       /^\s*(?:personal\s+)?hearings?(?:\s*(?:details|notices?|schedule|intimation))?\b|\b(?:personal\s+)?hearing\s*(?:notices?|schedule|intimation|details)\b|\bnotice\s+(?:for|of)\s+(?:personal\s+)?hearing\b|\bph\s*notices?\b|\badjournment\b/i.test(
                         txt
@@ -5719,15 +6242,18 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                       return 'Notice';
                     }
                     if (/^\s*repl(?:y|ies)(?:\s*details)?\b|\bsubmissions?\b|\bcounter\s*reply\b|\bwritten\s*submission/i.test(txt)) return 'Reply';
-                    if (/^\s*appeal(?:\s*application|\s*details|\s*form|\s*admitted)?\b|\bapl-?0[125]\b|\bapplications?\b/i.test(txt)) return 'Appeal';
-                    if (/^\s*orders?(?:\s*details)?\b|\badjudication\s*orders?\b|\bappellate\s*orders?\b|\bapl-?04\b|\brectification\b/i.test(txt)) return 'Order';
+                    if (/^\s*appeal(?:\s*application|\s*details|\s*form|\s*admitted)?\b|\bapl-?0[125]\b/i.test(txt)) return 'Appeal';
+                    if (/^\s*applications?\b/i.test(txt)) {
+                      return isAppealRowHint || /\bapl-?0[1245]\b|appeal\s*admitted/i.test(bodyTxt) ? 'Appeal' : 'Notice';
+                    }
+                    if (/^\s*orders?(?:\s*details)?\s*$|^\s*adjudication\s*orders?\s*$|^\s*appellate\s*orders?\s*$/i.test(txt)) return 'Order';
                     return null;
                   };
                   rawTabs.forEach((el, idx) => {
                     const st = window.getComputedStyle(el);
                     if (st.display === 'none' || st.visibility === 'hidden' || el.offsetParent === null) return;
                     const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
-                    if (!txt || txt.length > 42) return;
+                    if (!txt || txt.length > 64) return;
                     const href = (el.getAttribute('href') || '').trim();
                     if (/^https?:\/\//i.test(href) && !href.includes('#')) return;
                     const kind = classify(txt);
@@ -5764,7 +6290,7 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                   return {
                     issuedDate: pull(/(?:Notice\s*Date|Issue\s*Date|Date\s+of\s+(?:Issue|Issuance)|SCN\s*Date)\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s-]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+\d{4})/i),
                     dueDate: pull(/(?:Due\s*Date(?:\s+for\s+(?:Reply|Filing))?|Reply\s+Due\s*Date)\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s-]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+\d{4})/i),
-                    filedDate: pull(/(?:Date\s+of\s+Filing(?:\s+of\s+(?:Reply|Appeal))?|Reply\s*(?:Filed\s*)?Date|Submission\s*Date|Appeal\s*Filing\s*Date|Application\s*Date|ARN\s*Date)\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s-]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+\d{4})/i),
+                    filedDate: pull(/(?:Date\s+[Oo]f\s+Application(?:\s*\/\s*Case\s*Creation)?|Date\s+of\s+Filing(?:\s+of\s+(?:Reply|Appeal))?|Reply\s*(?:Filed\s*)?Date|Submission\s*Date|Appeal\s*Filing\s*Date|Application\s*Date|ARN\s*Date)\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s-]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+\d{4})/i),
                     hearingDate: hearingMatches.sort().pop() || '',
                     orderDate: pull(/(?:Order\s*Date|Date\s+of\s+(?:the\s+)?Order(?:\s+in\s+(?:Original|Appeal))?|Adjudication\s*Order\s*Date|Appellate\s*Order\s*Date|OIA\s*Date|APL-?04\s*Date|DRC-?07\s*Date)\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s-]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+\d{4})/i),
                   };
@@ -5779,11 +6305,43 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                     return st.display !== 'none' && st.visibility !== 'hidden' && tbl.offsetParent !== null;
                   });
                   tables.forEach((tbl, tIdx) => {
-                    const headers = Array.from(tbl.querySelectorAll('thead th, thead td')).map((th) =>
-                      (th.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase()
+                    // Build colSpan/rowSpan-aware visual header titles (e.g. Hearing [colspan=2] -> Date | Place)
+                    const headerRows = Array.from(tbl.querySelectorAll('thead tr'));
+                    const colTitles = [];
+                    const occupied = [];
+                    headerRows.forEach((hr, rIdx) => {
+                      if (!occupied[rIdx]) occupied[rIdx] = [];
+                      let colCursor = 0;
+                      Array.from(hr.querySelectorAll('th, td')).forEach((cell) => {
+                        while (occupied[rIdx][colCursor]) colCursor++;
+                        const cs = Math.max(1, Number(cell.colSpan) || 1);
+                        const rs = Math.max(1, Number(cell.rowSpan) || 1);
+                        const label = (cell.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                        for (let r = 0; r < rs; r++) {
+                          if (!occupied[rIdx + r]) occupied[rIdx + r] = [];
+                          for (let c = 0; c < cs; c++) {
+                            if (r === 0) {
+                              colTitles[colCursor + c] = colTitles[colCursor + c]
+                                ? `${colTitles[colCursor + c]} ${label}`.trim()
+                                : label;
+                            }
+                            occupied[rIdx + r][colCursor + c] = true;
+                          }
+                        }
+                        colCursor += cs;
+                      });
+                    });
+                    const headers = colTitles.length > 0
+                      ? colTitles
+                      : Array.from(tbl.querySelectorAll('thead th, thead td')).map((th) =>
+                          (th.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase()
+                        );
+                    const docsColIdx = headers.findIndex(
+                      (h) => /document|view\s*doc|attachment|notice.*copy|order.*copy/i.test(h) && !/^action/i.test(h)
                     );
-                    const pickCol = (cells, patterns) => {
-                      const idx = headers.findIndex((h) => patterns.some((p) => p.test(h)));
+                    const actionColIdx = headers.findIndex((h) => /^\s*actions?\s*$/i.test(h));
+                    const pickCol = (cells, patterns, excludeRe = null) => {
+                      const idx = headers.findIndex((h) => patterns.some((p) => p.test(h)) && (!excludeRe || !excludeRe.test(h)));
                       return idx >= 0 && cells[idx] !== undefined ? cells[idx] : '';
                     };
                     tbl.querySelectorAll('tbody tr').forEach((tr, rIdx) => {
@@ -5796,29 +6354,81 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                       if (!cells.length || /no\s+record|no\s+data/i.test(fullRowTxt)) return;
 
                       const rowDates = extractAllIso(fullRowTxt);
-                      const colIssued = toIso(pickCol(cells, [/issu.*date|notice\s*date|scn\s*date/i]));
+                      const colIssued = toIso(pickCol(cells, [/issued\s*on|issu.*date|notice\s*date|scn\s*date/i], /previous/i));
                       const colDue = toIso(pickCol(cells, [/due\s*date|reply\s*by/i]));
                       const colFiled = toIso(pickCol(cells, [/filing\s*date|date\s+of\s+filing|reply\s*date|submission\s*date|arn\s*date|application\s*date/i]));
-                      const colHearing = toIso(pickCol(cells, [/hearing\s*date|date\s+of\s+(?:personal\s+)?hearing|adjourned|next\s*date/i]));
+                      const colHearing = toIso(pickCol(cells, [/^hearing(?:\s*date)?$|date\s+of\s+(?:personal\s+)?hearing|adjourned|next\s*date/i], /previous|place|status/i));
                       const colOrder = toIso(pickCol(cells, [/order\s*date|date\s+of\s+order|oia\s*date|apl-?04/i]));
-                      const colRef = pickCol(cells, [/ref.*no|notice.*no|order.*no|arn|case.*id|oio/i]).split(/\s+/)[0] || '';
+                      const rawColRef = pickCol(cells, [/ref.*no|notice.*no|order.*no|reply\s*filed\s*against|arn|case.*id|oio/i]).split(/\s+/)[0] || '';
+                      const strictRowRefM = fullRowTxt.match(/\b(ZD\d{2}[0-9A-Z]{8,16}|ZA\d{2}[0-9A-Z]{8,16}|AD\d{2}[0-9A-Z]{8,16}|(?:AA|AB|MA|MB)[0-9A-Z]{10,18})\b/i);
+                      const isCleanId = (tok) =>
+                        Boolean(
+                          tok &&
+                          tok.length >= 7 &&
+                          !/\s/.test(tok) &&
+                          /(?:.*\d){3,}/.test(tok) &&
+                          !/^(?:REPLY|NOTICE|ORDERS?|DROP|ADJOURN|INTIMATION|ASMT|DRC|APL|MOV)-?/i.test(tok)
+                        );
+                      const colRef = isCleanId(rawColRef.toUpperCase())
+                        ? rawColRef.toUpperCase()
+                        : strictRowRefM?.[1]?.toUpperCase() || '';
                       const colDemandId = pickCol(cells, [/demand\s*id/i]);
-                      const colStatus = pickCol(cells, [/status|stage|action\s*taken/i]);
+                      const colStatus = pickCol(cells, [/status|stage|action\s*taken/i], /previous/i);
 
-                      const dlEl =
-                        tr.querySelector('a[href*="/document/"], a[href*="/bodocument/"], a[ng-click*="download" i], button[ng-click*="download" i], a[ng-click*="pdf" i], button[ng-click*="pdf" i]') ||
-                        Array.from(tr.querySelectorAll('a, button')).find((el) => {
-                          const cls = `${el.className || ''} ${el.innerHTML || ''}`;
-                          const txt = (el.textContent || '').trim();
-                          const ttl = `${el.getAttribute('title') || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('ng-click') || ''}`;
-                          const meta = `${cls} ${txt} ${ttl}`;
-                          const hasPdfOrDlIcon = /fa-file-pdf|fa-download|glyphicon-download/i.test(meta);
-                          const isActionFormBtn = /\b(?:reply|file\s+appeal|adjourn|submit|edit|delete|cancel|back|pay|create|apply|print)\b/i.test(txt);
-                          if (isActionFormBtn && !hasPdfOrDlIcon) return false;
-                          return hasPdfOrDlIcon || /\b(?:download|pdf|document|preview|view\s+(?:pdf|doc|notice|order|document))\b/i.test(meta);
-                        }) ||
-                        null;
+                      const rowTriggerEls = Array.from(
+                        tr.querySelectorAll(
+                          'a, button, span[ng-click], span[data-ng-click], div[ng-click], div[data-ng-click], i[ng-click], i[data-ng-click], [onclick], [role="button"]'
+                        )
+                      ).filter((el) => {
+                        const td = el.closest('td');
+                        const tdIdx = td ? Array.from(tr.children).indexOf(td) : -1;
+                        if (actionColIdx >= 0 && tdIdx === actionColIdx) return false;
+                        const cls = `${el.className || ''} ${el.innerHTML || ''}`;
+                        const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+                        const ttl = `${el.getAttribute('title') || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('ng-click') || ''} ${el.getAttribute('data-ng-click') || ''} ${el.getAttribute('href') || ''}`;
+                        const meta = `${cls} ${txt} ${ttl}`;
+                        const hasPdfOrDlIcon = /fa-file-pdf|fa-download|glyphicon-download/i.test(meta);
+                        const isExplicitDocAction = /\b(?:download|view|open)\s+(?:order|oio|document|pdf|notice|apl(?:-?0[1245])?|attachment)\b|getdoc|downloaddoc|downloadorder|openpdf/i.test(meta);
+                        const isActionFormBtn = /\b(?:initiate\s*rectification|reply|file\s+appeal|adjourn|submit|edit|delete|cancel|back|pay|create|apply|print|view\s+case)\b/i.test(txt);
+                        if (isActionFormBtn && !hasPdfOrDlIcon && !isExplicitDocAction && !/\.pdf\b/i.test(txt)) return false;
+                        const inDocsColumn = Boolean(docsColIdx >= 0 && tdIdx === docsColIdx);
+                        return (
+                          hasPdfOrDlIcon ||
+                          isExplicitDocAction ||
+                          inDocsColumn ||
+                          /\.pdf\b|\b(?:download|pdf|document|preview|view\s+(?:pdf|doc|notice|order|document)|gst\s*apl-?0[1245]|notice\s+for\s+personal\s+hearing)\b/i.test(meta)
+                        );
+                      });
+                      const sortTriggerEls = [...rowTriggerEls].sort((a, b) => {
+                        const ta = (a.textContent || '').trim();
+                        const tb = (b.textContent || '').trim();
+                        const score = (t) =>
+                          /\bapl-?04\b/i.test(t)
+                            ? 0
+                            : /^(?:SR_|DOT_|DRC|AMYDT_|ADJDT_|MOV|APL)/i.test(t)
+                              ? 1
+                              : /\.pdf\b/i.test(t)
+                                ? 2
+                                : /\border\b/i.test(t)
+                                  ? 3
+                                  : 4;
+                        return score(ta) - score(tb);
+                      });
+                      const attachmentNames = Array.from(
+                        new Set(
+                          sortTriggerEls
+                            .map((el) => {
+                              const rawT = (el.textContent || '').replace(/\s+/g, ' ').trim();
+                              const pdfM = rawT.match(/([^|\n\r;,]{2,120}?\.pdf)\b/i)?.[1] || '';
+                              return (pdfM || rawT).replace(/^(?:download|view|open)\s+/i, '').trim();
+                            })
+                            .filter(Boolean)
+                        )
+                      );
+                      const dlEl = sortTriggerEls[0] || null;
                       const markerId = `${prefix}_${tIdx}_${rIdx}_${Date.now().toString(36).slice(-3)}`;
+                      const rowMarker = `row_${prefix}_${tIdx}_${rIdx}_${Date.now().toString(36).slice(-3)}`;
+                      tr.setAttribute('data-clientify-row-id', rowMarker);
                       if (dlEl) dlEl.setAttribute('data-clientify-dl-id', markerId);
 
                       items.push({
@@ -5826,6 +6436,9 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                         cells,
                         text: fullRowTxt,
                         rowDates,
+                        attachmentNames,
+                        triggerCount: sortTriggerEls.length,
+                        rowMarker,
                         colFields: {
                           referenceNo: colRef,
                           demandId: colDemandId,
@@ -5844,21 +6457,31 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                   const panelTxt = readActivePanelText();
                   const cardFields = parsePanelCardDates(panelTxt);
 
-                  // Also detect standalone PDF download links on non-table Case Details views (e.g., Appeal APL-01 cards)
-                  if (items.length === 0) {
+                  // Detect standalone PDF download links on Case Details cards/panels (especially Appeal APPLICATIONS attached 73/74 OIO & APL-01 PDFs!)
+                  if (items.length === 0 || tabKind === 'Appeal' || tabKind === 'Order') {
+                    const activeScope =
+                      document.querySelector('.tab-pane.active, [ng-view], [data-ng-view], main') || document.body;
                     const standaloneDl = Array.from(
-                      document.querySelectorAll('a[href*="/document/"], a[href*="/bodocument/"], a[ng-click*="download" i], button[ng-click*="download" i], button[ng-click*="pdf" i]')
-                    ).filter((el) => !el.closest('header, nav.navbar, footer'));
+                      activeScope.querySelectorAll('a[href*="/document/"], a[href*="/bodocument/"], a[ng-click*="download" i], a[data-ng-click*="download" i], a[ng-click*="pdf" i], a[ng-click*="order" i], button[ng-click*="download" i], button[ng-click*="pdf" i], span[ng-click*="download" i], a')
+                    ).filter((el) => {
+                      if (el.closest('header, nav.navbar, footer, .left-menu, .side-menu') || el.offsetParent === null) return false;
+                      if (el.closest('table tbody tr') && items.length > 0) return false;
+                      if (el.getAttribute('data-clientify-dl-id')) return false;
+                      const meta = `${el.textContent || ''} ${el.className || ''} ${el.innerHTML || ''} ${el.getAttribute('href') || ''} ${el.getAttribute('ng-click') || ''} ${el.getAttribute('data-ng-click') || ''} ${el.getAttribute('title') || ''}`;
+                      return /fa-file-pdf|fa-download|glyphicon-download|\.pdf\b|\/document\/|\/bodocument\/|download|getdoc|openpdf|view\s+(?:order|oio|document|pdf|apl)/i.test(meta);
+                    });
                     standaloneDl.forEach((dlEl, sIdx) => {
                       const markerId = `${prefix}_solo_${sIdx}_${Date.now().toString(36).slice(-3)}`;
                       dlEl.setAttribute('data-clientify-dl-id', markerId);
                       const parentTxt = (dlEl.closest('.panel, .card, tr, .row')?.innerText || dlEl.textContent || panelTxt || '').replace(/\s+/g, ' ').trim();
                       const cardFromParent = parsePanelCardDates(parentTxt);
+                      const soloName = (dlEl.textContent || '').match(/([^\s|]+\.pdf)\b/i)?.[1] || '';
                       items.push({
                         tabLabel,
                         cells: [parentTxt.slice(0, 120)],
                         text: parentTxt.slice(0, 1200),
                         rowDates: extractAllIso(parentTxt),
+                        attachmentNames: soloName ? [soloName] : [],
                         colFields: {
                           issuedDate: cardFromParent.issuedDate || cardFields.issuedDate,
                           dueDate: cardFromParent.dueDate || cardFields.dueDate,
@@ -5871,13 +6494,27 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                     });
                   }
 
-                  // Even if there is NO table AND NO download link, capture summary card dates (Appeal Filed Date, Last Hearing Date, Order Date)
-                  if (items.length === 0 && panelTxt && /Date\s+of\s+Filing|Hearing|Order\s*Date|APL-?0[14]|ARN|DRC-?0[167]/i.test(panelTxt)) {
+                  // Capture summary card dates ONLY when real dates/filing exist and NEVER on "No Records Found" empty tabs
+                  const looksEmptyPanel = /\bno\s+(?:matching\s+)?(?:record|data)s?\s*(?:found|available)?\b/i.test(panelTxt);
+                  const hasConcreteSummaryEvidence = Boolean(
+                    cardFields.filedDate ||
+                    cardFields.hearingDate ||
+                    cardFields.orderDate ||
+                    (/\b((?:AA|AB|MA|MB)[0-9A-Z]{10,18})\b/i.test(panelTxt) && !looksEmptyPanel)
+                  );
+                  const cleanedSummaryTxt = panelTxt.replace(/\bOption\s+for\s+Personal\s+Hearing\b/gi, '');
+                  if (
+                    items.length === 0 &&
+                    panelTxt &&
+                    !looksEmptyPanel &&
+                    (hasConcreteSummaryEvidence || /Date\s+of\s+Filing|Order\s*Date|APL-?0[14]|DRC-?0[167]/i.test(cleanedSummaryTxt))
+                  ) {
                     items.push({
                       tabLabel,
                       cells: [],
                       text: panelTxt.slice(0, 1800),
                       rowDates: extractAllIso(panelTxt),
+                      attachmentNames: [],
                       colFields: cardFields,
                       markerId: '',
                     });
@@ -5894,20 +6531,23 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                       };
                     });
                   }
-                  return items.slice(0, 10);
+                  return items;
                 };
 
-                // Read top yellow Case Details summary banner / table / label-value cards directly for Tax Period (FY) and full Status
+                // Read top yellow Case Details summary banner / table / label-value cards directly for Tax Period (FY), Date Of Application & full Status
                 const readSummaryHeader = () => {
                   let hdrCaseRef = '';
                   let hdrStatus = '';
                   let hdrTaxPeriod = '';
+                  let hdrFiledDate = '';
                   const cleanHdrVal = (raw) =>
                     String(raw || '')
                       .replace(/\s+/g, ' ')
-                      .split(/\b(?:Tax\s*Period|Financial\s*Year|Case\s*(?:ID|Ref(?:erence)?)|Reference\s*No\.?|SCN\s*No\.?|Due\s*Date|Issued\s*Date|GSTIN|Legal\s*Name|Trade\s*Name)\b/i)[0]
+                      .split(/\b(?:Tax\s*Period(?:\s*\(s\)|s)?|Financial\s*Year|Case\s*(?:ID|Ref(?:erence)?)|Reference\s*No\.?|SCN\s*No\.?|Due\s*Date|Issued\s*Date|Date\s+[Oo]f\s+Application|Appeal\s*Assigned|Taxpayer\s*(?:Administration|Jurisdiction)|GSTIN|Legal\s*Name|Trade\s*Name)\b/i)[0]
                       .replace(/^[:|\-\s]+/, '')
                       .trim();
+                  const isUsableHdrPeriod = (v) =>
+                    Boolean(v && v.length >= 4 && !/^(?:\(s\)|s\(s\)|-?na-?|n\/a|nil|none|-+|status|select)$/i.test(v));
 
                   // 1) Yellow / highlighted summary cards & label-adjacent DOM pairs at top of Case Folder
                   const summaryContainers = Array.from(
@@ -5918,7 +6558,7 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                     const labels = Array.from(scopeNode.querySelectorAll('label, th, strong, b, span, dt, p, div')).filter((el) => {
                       if (!el.offsetParent || el.closest('header, nav.navbar, footer, .left-menu, .side-menu')) return false;
                       const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
-                      return t.length > 0 && t.length <= 36;
+                      return t.length > 0 && t.length <= 46;
                     });
                     for (const lblEl of labels) {
                       const lblTxt = (lblEl.textContent || '').replace(/\s+/g, ' ').trim();
@@ -5928,16 +6568,19 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                         null;
                       const valTxt = cleanHdrVal(nextEl?.innerText || nextEl?.textContent || '');
                       if (!valTxt || valTxt.length < 2) continue;
-                      if (!hdrTaxPeriod && /^(?:tax\s*period|financial\s*year|f\.?\s*y\.?|period)\s*[:\-]?$/i.test(lblTxt)) {
-                        hdrTaxPeriod = valTxt.slice(0, 60);
+                      if (!hdrTaxPeriod && /^(?:tax\s*period(?:\s*\(s\)|s)?|financial\s*year(?:\s*\(s\)|s)?|f\.?\s*y\.?|period(?:\s*\(s\))?)\s*[:\-]?$/i.test(lblTxt)) {
+                        if (isUsableHdrPeriod(valTxt)) hdrTaxPeriod = valTxt.slice(0, 60);
                       } else if (!hdrStatus && /^(?:case\s*status|current\s*status|status(?:\s+of\s+(?:the\s+)?case)?)\s*[:\-]?$/i.test(lblTxt)) {
                         hdrStatus = valTxt.slice(0, 180);
                       } else if (!hdrCaseRef && /^(?:case\s*(?:id|ref(?:erence)?\s*(?:no|number)?)|reference\s*no\.?|scn\s*no\.?|arn)\s*[:\-]?$/i.test(lblTxt)) {
                         const tok = valTxt.split(/\s+/)[0] || '';
                         if (tok.length >= 6) hdrCaseRef = tok;
+                      } else if (!hdrFiledDate && /^date\s+of\s+application(?:\s*\/\s*case\s*creation)?\s*[:\-]?$/i.test(lblTxt)) {
+                        const iso = toIso(valTxt);
+                        if (iso) hdrFiledDate = iso;
                       }
                     }
-                    if (hdrTaxPeriod && hdrStatus) break;
+                    if (hdrTaxPeriod && hdrStatus && hdrFiledDate) break;
                   }
 
                   // 2) Top summary tables (both thead->tbody and borderless key-value <td> pairs)
@@ -5957,7 +6600,7 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                         const tpIdx = ths.findIndex((h) => /tax\s*period|financial\s*year|\bfy\b|\bperiod\b/i.test(h));
                         const stIdx = ths.findIndex((h) => /case\s*status|\bstatus\b|stage/i.test(h));
                         const refIdx = ths.findIndex((h) => /case\s*(?:id|ref)|reference\s*no|arn|notice.*id/i.test(h));
-                        if (!hdrTaxPeriod && tpIdx >= 0 && tds[tpIdx]) hdrTaxPeriod = tds[tpIdx];
+                        if (!hdrTaxPeriod && tpIdx >= 0 && isUsableHdrPeriod(tds[tpIdx])) hdrTaxPeriod = tds[tpIdx];
                         if (!hdrStatus && stIdx >= 0 && tds[stIdx]) hdrStatus = tds[stIdx].slice(0, 180);
                         if (!hdrCaseRef && refIdx >= 0 && tds[refIdx]) hdrCaseRef = tds[refIdx];
                       }
@@ -5969,7 +6612,9 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                           const kTxt = (cells[cIdx]?.textContent || '').replace(/\s+/g, ' ').trim();
                           const vTxt = cleanHdrVal(cells[cIdx + 1]?.textContent || '');
                           if (!vTxt) continue;
-                          if (!hdrTaxPeriod && /^(?:tax\s*period|financial\s*year|f\.?\s*y\.?)\s*[:\-]?$/i.test(kTxt)) hdrTaxPeriod = vTxt.slice(0, 60);
+                          if (!hdrTaxPeriod && /^(?:tax\s*period(?:\s*\(s\)|s)?|financial\s*year(?:\s*\(s\)|s)?|f\.?\s*y\.?)\s*[:\-]?$/i.test(kTxt) && isUsableHdrPeriod(vTxt)) {
+                            hdrTaxPeriod = vTxt.slice(0, 60);
+                          }
                           if (!hdrStatus && /^(?:case\s*status|current\s*status|\bstatus\b)\s*[:\-]?$/i.test(kTxt)) hdrStatus = vTxt.slice(0, 180);
                           if (!hdrCaseRef && /^(?:case\s*(?:id|ref)|reference\s*no\.?|arn)\s*[:\-]?$/i.test(kTxt) && vTxt.length >= 6) hdrCaseRef = vTxt.split(/\s+/)[0];
                         }
@@ -5978,11 +6623,12 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                     if (hdrTaxPeriod && hdrStatus) break;
                   }
 
-                  // 3) Top text fallback (supports colon/dash OR newline separation and full status length)
+                  // 3) Top text fallback (supports Tax Period(s), colon/dash OR newline separation)
                   const topTxt = bodyTxt.slice(0, 2200);
                   if (!hdrTaxPeriod) {
-                    const tpM = topTxt.match(/(?:Tax\s*Period|Financial\s*Year|F\.?\s*Y\.?)\s*(?:[:|\-]\s*|\n\s*|\s{2,})([^\n|]{4,55})/i);
-                    if (tpM?.[1]) hdrTaxPeriod = cleanHdrVal(tpM[1]);
+                    const tpM = topTxt.match(/(?:Tax\s*Period(?:\s*\(s\)|s)?|Financial\s*Year(?:\s*\(s\)|s)?|F\.?\s*Y\.?)\s*(?:[:|\-]\s*|\n\s*|\s{2,})([^\n|]{4,55})/i);
+                    const cand = tpM?.[1] ? cleanHdrVal(tpM[1]) : '';
+                    if (isUsableHdrPeriod(cand)) hdrTaxPeriod = cand;
                   }
                   if (!hdrStatus) {
                     const stM = topTxt.match(/(?:Case\s*Status|Status\s+of\s+(?:the\s+)?Case|Current\s*Status|\bStatus\b)\s*(?:[:|\-]\s*|\n\s*|\s{2,})([^\n|]{3,180})/i);
@@ -5992,14 +6638,19 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                     const rfM = topTxt.match(/(?:Case\s*(?:ID|Reference\s*Number)|Reference\s*No\.?|SCN\s*No\.?|ARN)\s*(?:[:|\-]\s*|\n\s*)([A-Z0-9/-]{6,26})/i);
                     if (rfM?.[1]) hdrCaseRef = rfM[1].trim();
                   }
-                  return { hdrCaseRef, hdrStatus, hdrTaxPeriod };
+                  if (!hdrFiledDate) {
+                    const fdM = topTxt.match(/(?:Date\s+[Oo]f\s+Application(?:\s*\/\s*Case\s*Creation)?)\s*(?:[:|\-]\s*|\n\s*)(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})/i);
+                    if (fdM?.[1]) hdrFiledDate = toIso(fdM[1]);
+                  }
+                  return { hdrCaseRef, hdrStatus, hdrTaxPeriod, hdrFiledDate };
                 };
 
                 const hdrSummary = readSummaryHeader();
                 const headerStatusStr = String(hdrSummary.hdrStatus || '');
-                const headerLooksRecommended73 = /\brecommend(?:ed|ation)?\b.*\b(?:73|74|u\/s\s*7[34]|adjudicat|drc-?01)\b|\b(?:73|74)\s+initiated/i.test(headerStatusStr);
-                const headerLooksDropped = !headerLooksRecommended73 && /(?:order\s+of\s+acceptance|accepted\s+reply|reply\s+accepted|proceedings?\s+dropped|order\s+dropped|drop\s+order|no\s+further\s+action|\bASMT-?12\b|\bDRC-?05\b|appeal\s+allowed|relief\s+granted|set\s+aside|\bdrop(?:ped)?\b)/i.test(headerStatusStr);
-                const headerLooksDemand = !headerLooksRecommended73 && !headerLooksDropped && /(?:demand\s*(?:order|created|confirmed)|order\s+of\s+determination|order\s+creating\s+demand|\bDRC-?07\b|\bDRC-?08\b|\bAPL-?04\b)/i.test(headerStatusStr);
+                const headerHasExplicitOrderToken = /(?:order\s+of\s+acceptance|accepted\s+reply|\bASMT-?12\b|\bDRC-?05\b|\bDRC-?07\b|\bDRC-?08\b|\bAPL-?04\b|demand\s*(?:created|confirmed)|drop(?:ped)?\s*proceeding)/i.test(headerStatusStr);
+                const headerLooksRecommended73 = !headerHasExplicitOrderToken && /(?:\b(?:recommend(?:ed|ation)?|refer(?:red|ral)?|forward(?:ed)?|initiat(?:ed|ion)|transfer(?:red)?|intimat(?:ed|ion))\b.{0,50}\b(?:73|74|u\/s\s*7[34]|adjudicat|drc-?01)\b|\b(?:u\/s|sec(?:tion)?\.?)\s*7[34]\s*(?:initiat|recommend|proceed|issued|refer)|\b(?:73|74)\s+initiated)/i.test(headerStatusStr);
+                const headerLooksDropped = !headerLooksRecommended73 && /(?:order\s+of\s+acceptance|accepted\s+reply|reply\s+accepted|proceedings?\s+dropped|order\s+dropped|drop\s+order|no\s+further\s+action|\bASMT-?12\b|\bDRC-?05\b|appeal\s+allowed|relief\s+granted|set\s+aside|quashed|demand\s*dropped|\bdrop(?:ped)?\b)/i.test(headerStatusStr);
+                const headerLooksDemand = !headerLooksRecommended73 && !headerLooksDropped && /(?:demand\s*(?:order|created|confirmed|sustained|upheld|reduced)|order\s+of\s+determination|order\s+creating\s+demand|\bDRC-?07\b|\bDRC-?08\b|\bAPL-?04\b|appeal\s*(?:rejected|dismissed|disallowed|disposed|partly\s+allowed|partially\s+allowed|remanded)|appellate\s*order|order\s*(?:in|for)\s*appeal|order\s*(?:passed|issued|confirmed|upheld|modified)|\bOIA\b\s*issued|adjudicated)/i.test(headerStatusStr);
                 const headerHasFinalOrder = Boolean(headerLooksDropped || headerLooksDemand);
                 const headerLooksOnlyPending = Boolean(
                   !headerHasFinalOrder &&
@@ -6018,36 +6669,71 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                 };
 
                 if (tabsFound.length > 0) {
-                  // Inspect Orders FIRST; skip irrelevant tabs strictly based on top yellow Summary Status
-                  const orderedTabs = [
-                    ...tabsFound.filter((tb) => tb.kind === 'Order'),
-                    ...tabsFound.filter((tb) => tb.kind !== 'Order'),
-                  ];
+                  const appealOrderPassedInHeader = Boolean(
+                    isAppealRowHint &&
+                    (headerHasFinalOrder ||
+                      /\b(?:appeal\s*order|appellate\s*order|order\s*(?:in|for)\s*appeal|apl-?04|order\s*(?:passed|issued|confirmed|modified)|appeal\s*(?:allowed|rejected|dismissed|partly\s*allowed|remanded|disposed|confirmed|upheld)|\boia\b\s*issued|adjudicated)\b/i.test(
+                        headerStatusStr
+                      ))
+                  );
+                  const appealOrderClearlyPending = Boolean(
+                    isAppealRowHint &&
+                    !appealOrderPassedInHeader &&
+                    /\b(?:admitted|pending\s+for\s+(?:hearing|order)|hearing|submitted|under\s*(?:consideration|process)|apl-?0[12])\b/i.test(
+                      headerStatusStr
+                    )
+                  );
+                  void appealOrderClearlyPending;
+                  // Appeal workflow:
+                  // 1) APPLICATIONS (attached 73/74 OIO for Tax Period) FIRST
+                  // 2) ORDERS tab ALWAYS checked next — if Appeal Order exists (or header says passed), STOP immediately (DO NOT check NOTICES / Hearing Dates!)
+                  // 3) ONLY when ORDERS is empty AND Order not passed -> check NOTICES / HEARING tab for latest Personal Hearing Date!
+                  const orderedTabs = isAppealRowHint
+                    ? [
+                        ...tabsFound.filter((tb) => tb.kind === 'Appeal'),
+                        ...tabsFound.filter((tb) => tb.kind === 'Order'),
+                        ...tabsFound.filter((tb) => tb.kind === 'Notice' || tb.kind === 'Hearing'),
+                      ]
+                    : [
+                        ...tabsFound.filter((tb) => tb.kind === 'Order'),
+                        ...tabsFound.filter((tb) => tb.kind !== 'Order'),
+                      ];
+                  const isFinalAppealOrderItem = (it) => {
+                    const s = `${it?.text || ''} ${(it?.attachmentNames || []).join(' ')}`;
+                    if (/\badmit\s+appeal\b|\bapl-?02\b/i.test(s) && !/\bappeal\s*order\b|\bapl-?04\b/i.test(s)) return false;
+                    return /\bappeal\s*order\b|\bapl-?04\b|\bappellate\s*order\b|\bappeal\s*(?:allowed|rejected|dismissed|partly\s*allowed|remanded)\b/i.test(s);
+                  };
                   for (const tb of orderedTabs) {
-                    if (headerLooksRecommended73 && (tb.kind === 'Order' || tb.kind === 'Hearing' || tb.kind === 'Appeal')) {
-                      continue;
-                    }
-                    if (!isTargetedCaseHint && headerLooksOnlyPending && (tb.kind === 'Order' || tb.kind === 'Hearing' || tb.kind === 'Appeal')) {
-                      continue;
-                    }
-                    if (
-                      !isTargetedCaseHint &&
-                      tb.kind !== 'Order' &&
-                      isAppealRowHint &&
-                      (buckets.Order.length > 0 || headerHasFinalOrder)
-                    ) {
-                      continue;
-                    }
-                    if (!isTargetedCaseHint && !isAppealRowHint && headerHasFinalOrder && buckets.Order.length > 0 && tb.kind !== 'Order') {
-                      if (!(tb.kind === 'Reply' && !hasListReplyDateHint)) continue;
-                    }
-                    if (!isTargetedCaseHint && tb.kind === 'Intimation' && buckets.Notice.length > 0) {
-                      continue;
+                    if (isAppealRowHint) {
+                      if (appealOrderPassedInHeader && tb.kind !== 'Appeal' && tb.kind !== 'Order') {
+                        continue;
+                      }
+                      if (tb.kind !== 'Appeal' && tb.kind !== 'Order' && buckets.Order.some(isFinalAppealOrderItem)) {
+                        continue;
+                      }
+                    } else {
+                      if (headerLooksRecommended73 && (tb.kind === 'Order' || tb.kind === 'Hearing' || tb.kind === 'Appeal')) {
+                        continue;
+                      }
+                      if (!isTargetedCaseHint && headerLooksOnlyPending && (tb.kind === 'Order' || tb.kind === 'Hearing' || tb.kind === 'Appeal')) {
+                        continue;
+                      }
+                      if (!isTargetedCaseHint && tb.kind === 'Intimation' && buckets.Notice.length > 0) {
+                        continue;
+                      }
                     }
                     const el = document.querySelector(`[data-clientify-tab-id="${tb.tabMarker}"]`);
                     if (el) {
                       try { el.click(); } catch {}
-                      await wait(420);
+                      await wait(950);
+                      const tabWaitStart = Date.now();
+                      while (Date.now() - tabWaitStart < 3500) {
+                        const dm = document.getElementById('dimmer') || document.querySelector('.dimmer-holder');
+                        const dmHide = !dm || ['none', 'hidden', '0'].includes(window.getComputedStyle(dm).display) || window.getComputedStyle(dm).opacity === '0' || dm.offsetParent === null;
+                        if (dmHide) break;
+                        await wait(250);
+                      }
+                      await wait(350);
                     }
                     const items = scrapeTabTableAndMarkDl(`tb_${tb.kind.toLowerCase()}`, tb.label, tb.kind);
                     for (const it of items) {
@@ -6070,6 +6756,7 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                   caseRefFromHeader: hdrSummary.hdrCaseRef || '',
                   caseStatusFromHeader: hdrSummary.hdrStatus || '',
                   taxPeriodFromHeader: hdrSummary.hdrTaxPeriod || '',
+                  filedDateFromHeader: hdrSummary.hdrFiledDate || '',
                   headerLooksRecommended73,
                   headerHasFinalOrder,
                   bodySnippet: bodyTxt.slice(0, 3500),
@@ -6125,7 +6812,7 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                   },
                   [tabMarker]
                 ).catch(() => {});
-                await sleep(750);
+                await sleep(1250);
               };
 
               const portalDocuments = [];
@@ -6167,80 +6854,176 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                       ? Boolean(skipBinaryDownload({ item: it, bestDocIso, isHearingOrReminderDoc, isNewAfterCutoffDoc }))
                       : Boolean(skipBinaryDownload));
 
-                  let doc = null;
-                  if (it.markerId && !shouldSkipThisDownload) {
-                    if (it.tabMarker) await activateTabByMarker(it.tabMarker);
-                    await progress(`Step 3/4: Downloading ${docTabName} PDF ${k + 1}/${items.length}...`);
-                    doc = await clickAndCaptureGstDocument(gstTabId, { markerId: it.markerId }).catch(() => null);
-                    if (doc?.portalError) {
-                      folderDocPortalError = true;
-                      folderPortalError = true;
-                      stepWarnings.push(
-                        `PDF download inside "${row.referenceNo || 'Case'}" (${docTabName}) hit GST Service Error — skipped remaining PDFs for this folder.`
+                  const maxAttachmentsForRow =
+                    !shouldSkipThisDownload && (docTabName === 'Order' || docTabName === 'Notice' || docTabName === 'Appeal')
+                      ? Math.min(4, Math.max(it.triggerCount || 1, (it.attachmentNames || []).length || 1))
+                      : 1;
+                  const seenRowPayloadSigs = new Set();
+                  let pushedRowAny = false;
+
+                  for (let attIdx = 0; attIdx < maxAttachmentsForRow; attIdx++) {
+                    if (attIdx > 0 && folderDocPortalError) break;
+                    let doc = null;
+                    if (it.markerId && !shouldSkipThisDownload) {
+                      if (it.tabMarker) await activateTabByMarker(it.tabMarker);
+                      if (attIdx > 0) await sleep(220);
+                      await progress(
+                        `Step 3/4: Downloading ${docTabName} PDF ${k + 1}/${items.length}${maxAttachmentsForRow > 1 ? ` (Attachment ${attIdx + 1}/${maxAttachmentsForRow})` : ''}...`
                       );
+                      doc = await clickAndCaptureGstDocument(gstTabId, {
+                        markerId: attIdx === 0 ? it.markerId : '',
+                        rowMarker: it.rowMarker || '',
+                        rowRef: it.colFields?.referenceNo || row.referenceNo || '',
+                        attachmentNames: it.attachmentNames || [],
+                        triggerIndex: maxAttachmentsForRow > 1 ? attIdx : undefined,
+                        docTabName,
+                      }).catch(() => null);
+                      if (doc?.portalError) {
+                        folderDocPortalError = true;
+                        folderPortalError = true;
+                        stepWarnings.push(
+                          `PDF download inside "${row.referenceNo || 'Case'}" (${docTabName}) hit GST Service Error — skipped remaining PDFs for this folder.`
+                        );
+                      }
                     }
+                    const pdfBase64 = doc?.base64 || '';
+                    if (attIdx > 0 && !pdfBase64) continue;
+
+                    const payloadSig =
+                      pdfBase64 && pdfBase64.length > 80
+                        ? `${pdfBase64.length}|${pdfBase64.slice(0, 120)}|${pdfBase64.slice(-64)}`
+                        : '';
+                    if (attIdx > 0 && payloadSig && seenRowPayloadSigs.has(payloadSig)) continue;
+                    if (payloadSig) seenRowPayloadSigs.add(payloadSig);
+
+                    const preferredAttName =
+                      (Array.isArray(it.attachmentNames) && it.attachmentNames[attIdx]) ||
+                      (attIdx === 0 && Array.isArray(it.attachmentNames) ? it.attachmentNames[0] : '') ||
+                      '';
+                    const fileName =
+                      doc?.fileName ||
+                      preferredAttName ||
+                      `${it.colFields?.referenceNo || row.referenceNo || 'GST'}_${docTabName}_${k + 1}${attIdx > 0 ? `_att${attIdx + 1}` : ''}.pdf`;
+                    const textContent = doc?.textFallback || it.text;
+                    const isEmptyNoRecordText = /\bno\s+(?:matching\s+)?(?:record|data)s?\s*(?:found|available)?\b/i.test(
+                      String(textContent || '')
+                    );
+                    if (pdfBase64 || (!pushedRowAny && textContent && !isEmptyNoRecordText)) {
+                      const docKey = `${docTabName}|${fileName}`;
+                      if (!portalDocuments.some((pd) => `${pd.tab}|${pd.fileName}` === docKey)) {
+                        portalDocuments.push({
+                          tab: docTabName,
+                          title: preferredAttName ? preferredAttName.replace(/\.pdf$/i, '') : (it.tabLabel || docTabName),
+                          refNo: it.colFields?.referenceNo || row.referenceNo || '',
+                          date: bestDocIso || row.issuedDate || '',
+                          fileName,
+                          pdfBase64,
+                          textContent,
+                        });
+                      }
+                    }
+                    results.push({ item: it, firstIso, latestIso, bestDocIso, pdfBase64, fileName, textContent });
+                    pushedRowAny = true;
                   }
-                  const pdfBase64 = doc?.base64 || '';
-                  const fileName = doc?.fileName || `${row.referenceNo || 'GST'}_${docTabName}_${k + 1}.pdf`;
-                  const textContent = doc?.textFallback || it.text;
-                  if (pdfBase64 || textContent) {
-                    portalDocuments.push({
-                      tab: docTabName,
-                      title: it.tabLabel || docTabName,
-                      refNo: it.colFields?.referenceNo || it.cells?.[0] || row.referenceNo || '',
-                      date: bestDocIso || row.issuedDate || '',
-                      fileName,
-                      pdfBase64,
-                      textContent,
-                    });
-                  }
-                  results.push({ item: it, firstIso, latestIso, bestDocIso, pdfBase64, fileName, textContent });
                 }
                 return results;
               };
 
-              // 1) Order PDF FIRST: if Order passed, download Order copy & Matter Khatam (skip downloading Notice/Intimation/PH PDFs)
-              // 2) For Appeal without Order: check ONLY latest Personal Hearing notice PDF & last Personal Hearing Date!
+              // 1) Order PDF FIRST: if Order passed, download Order copy & Matter Khatam (skip Notice/Intimation/PH PDFs)
+              // 2) For Appeal Admitted: ALWAYS capture APPLICATIONS attached OIO (73/74) / APL-01 PDF for Tax Period, then:
+              //    - if Order passed -> download Order copy ONLY (from ORDERS tab);
+              //    - if Order NOT passed -> download ONLY latest Personal Hearing notice PDF from NOTICES/HEARING & update hearingDate!
               // 3) For Notice without Order: download active Notice / Intimation PDF + capture Reply date/ARN!
               const isAppealFolder = row.sourceSectionKind === 'Appeal';
+              const isFinalAppealOrderItem = (it) => {
+                const s = `${it?.text || ''} ${(it?.attachmentNames || []).join(' ')}`;
+                if (/\badmit\s+appeal\b|\bapl-?02\b/i.test(s) && !/\bappeal\s*order\b|\bapl-?04\b/i.test(s)) return false;
+                return /\bappeal\s*order\b|\bapl-?04\b|\bappellate\s*order\b|\bappeal\s*(?:allowed|rejected|dismissed|partly\s*allowed|remanded)\b/i.test(s);
+              };
+              const hasFinalOrderRowInOrders = isAppealFolder
+                ? (caseFolderScan.orderItems || []).some(isFinalAppealOrderItem)
+                : (caseFolderScan.orderItems || []).length > 0;
               const capOrders = caseFolderScan.headerLooksRecommended73
                 ? []
-                : await captureListForBucket(caseFolderScan.orderItems, 'Order', false);
+                : await captureListForBucket(
+                    caseFolderScan.orderItems,
+                    'Order',
+                    isAppealFolder && hasFinalOrderRowInOrders
+                      ? ({ item }) => !isFinalAppealOrderItem(item)
+                      : isAppealFolder && !caseFolderScan.headerHasFinalOrder
+                        ? true
+                        : false
+                  );
               const hasOrderPdf = capOrders.some((x) => Boolean(x.pdfBase64));
-              const hasOrderMeta = Boolean(hasOrderPdf || caseFolderScan.headerHasFinalOrder || caseFolderScan.orderItems?.length > 0 || row.orderDate);
+              const hasOrderMeta = Boolean(hasOrderPdf || caseFolderScan.headerHasFinalOrder || hasFinalOrderRowInOrders || row.orderDate);
               const skipExtraDownloadsBecauseOrder = Boolean(
                 hasOrderPdf ||
                 (!caseFolderScan.headerLooksRecommended73 && caseFolderScan.headerHasFinalOrder) ||
                 (isAppealFolder && hasOrderMeta)
               );
 
-              // Helper: pick ONLY the latest Personal Hearing item date/index when Appeal has no Order yet
-              const findLatestIsoFromItems = (arr) =>
-                (arr || [])
-                  .map((x) => x.colFields?.hearingDate || x.colFields?.issuedDate || extractLatestIso(x.text))
-                  .filter(Boolean)
-                  .sort()
-                  .pop() || '';
-              const latestAppealNoticePhIso = findLatestIsoFromItems(
-                (caseFolderScan.noticeItems || []).filter((x) =>
-                  /hearing|personal\s*hearing|adjourn|\bph\b|reminder/i.test(`${x.tabLabel || ''} ${x.text || ''}`)
-                )
+              // On Appeal APPLICATIONS tab, prioritize downloading ONLY the "Order Under Appeal" row (DRC-07 / OIO) for Tax Period,
+              // skipping bulky row-1 enclosures (Annexure / Trading Pl / Vakalatnama)!
+              const hasOrderUnderAppealRow = (caseFolderScan.appealItems || []).some((it) =>
+                /\border\s+under\s+appeal\b|\bassessment\s+demand\s+order\b/i.test(`${it.text || ''}`)
               );
-              const latestHearingBucketIso = findLatestIsoFromItems(caseFolderScan.hearingItems);
-
-              const capNotices = await captureListForBucket(
-                caseFolderScan.noticeItems,
-                'Notice',
-                skipExtraDownloadsBecauseOrder
+              const skipAppealApplicationPdf = Boolean(
+                !isAppealFolder
+                  ? skipExtraDownloadsBecauseOrder
+                  : isIncrementalAppealOnly && row.knownCaseSummary?.taxPeriod && row.knownCaseSummary?.oioRefNo
+              );
+              const capAppeals = await captureListForBucket(
+                caseFolderScan.appealItems,
+                'Appeal',
+                skipAppealApplicationPdf
                   ? true
-                  : isAppealFolder && !targetNotice
-                    ? ({ item, isHearingOrReminderDoc, bestDocIso }) =>
-                        !(isHearingOrReminderDoc && (!latestAppealNoticePhIso || bestDocIso === latestAppealNoticePhIso))
-                    : isIncrementalAppealOnly
-                      ? ({ isHearingOrReminderDoc, isNewAfterCutoffDoc }) =>
-                          !(isHearingOrReminderDoc && isNewAfterCutoffDoc)
-                      : false
+                  : isAppealFolder && hasOrderUnderAppealRow
+                    ? ({ item }) => !/\border\s+under\s+appeal\b|\bassessment\s+demand\s+order\b/i.test(`${item.text || ''}`)
+                    : false
               );
+
+              // Helper: pick ONLY the latest Personal Hearing notice index & ISO date
+              const pickLatestItemMeta = (arr, filterFn) => {
+                let idx = -1;
+                let iso = '';
+                (arr || []).forEach((x, pos) => {
+                  if (filterFn && !filterFn(x)) return;
+                  const candIso = x.colFields?.hearingDate || x.colFields?.issuedDate || extractLatestIso(x.text) || '';
+                  if (idx === -1 || (candIso && (!iso || candIso >= iso))) {
+                    idx = pos;
+                    if (candIso) iso = candIso;
+                  }
+                });
+                return { idx, iso };
+              };
+              const { idx: latestAppealNoticePhIdx, iso: latestAppealNoticePhIso } = pickLatestItemMeta(
+                caseFolderScan.noticeItems,
+                (x) =>
+                  Boolean(x.colFields?.hearingDate) ||
+                  /hearing|personal\s*hearing|adjourn|\bph\b|reminder/i.test(`${x.tabLabel || ''} ${x.text || ''}`)
+              );
+              const { idx: latestHearingBucketIdx, iso: latestHearingBucketIso } = pickLatestItemMeta(caseFolderScan.hearingItems);
+              void latestAppealNoticePhIso;
+              void latestHearingBucketIso;
+
+              const capNotices =
+                isAppealFolder && skipExtraDownloadsBecauseOrder
+                  ? []
+                  : await captureListForBucket(
+                      caseFolderScan.noticeItems,
+                      'Notice',
+                      skipExtraDownloadsBecauseOrder
+                        ? true
+                        : isAppealFolder && !targetNotice
+                          ? ({ item }) => {
+                              const itemIdx = (caseFolderScan.noticeItems || []).indexOf(item);
+                              return !(latestAppealNoticePhIdx >= 0 && itemIdx === latestAppealNoticePhIdx);
+                            }
+                          : isIncrementalAppealOnly
+                            ? ({ isHearingOrReminderDoc, isNewAfterCutoffDoc }) =>
+                                !(isHearingOrReminderDoc && isNewAfterCutoffDoc)
+                            : false
+                    );
               const capIntimations = await captureListForBucket(
                 caseFolderScan.intimationItems,
                 'Intimation',
@@ -6251,26 +7034,26 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                 'Reply',
                 true
               );
-              const capHearings = await captureListForBucket(
-                caseFolderScan.hearingItems,
-                'Hearing',
-                skipExtraDownloadsBecauseOrder
-                  ? true
-                  : isAppealFolder && !targetNotice
-                    ? ({ bestDocIso, isNewAfterCutoffDoc }) =>
-                        Boolean(
-                          (latestHearingBucketIso && bestDocIso && bestDocIso !== latestHearingBucketIso) ||
-                          (isIncrementalAppealOnly && !isNewAfterCutoffDoc)
-                        )
-                    : isIncrementalAppealOnly
-                      ? ({ isNewAfterCutoffDoc }) => !isNewAfterCutoffDoc
-                      : false
-              );
-              const capAppeals = await captureListForBucket(
-                caseFolderScan.appealItems,
-                'Appeal',
-                skipExtraDownloadsBecauseOrder || (isAppealFolder && !targetNotice)
-              );
+              const capHearings =
+                isAppealFolder && skipExtraDownloadsBecauseOrder
+                  ? []
+                  : await captureListForBucket(
+                      caseFolderScan.hearingItems,
+                      'Hearing',
+                      skipExtraDownloadsBecauseOrder
+                        ? true
+                        : isAppealFolder && !targetNotice
+                          ? ({ item, isNewAfterCutoffDoc }) => {
+                              const itemIdx = (caseFolderScan.hearingItems || []).indexOf(item);
+                              return Boolean(
+                                (latestHearingBucketIdx >= 0 && itemIdx !== latestHearingBucketIdx) ||
+                                (isIncrementalAppealOnly && !isNewAfterCutoffDoc)
+                              );
+                            }
+                          : isIncrementalAppealOnly
+                            ? ({ isNewAfterCutoffDoc }) => !isNewAfterCutoffDoc
+                            : false
+                    );
               void hasOrderMeta;
 
               const intimationsOut = capIntimations.map(({ item, firstIso, pdfBase64, fileName, textContent }) => ({
@@ -6286,7 +7069,7 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
               }));
 
               const noticesOut = capNotices.map(({ item, firstIso, latestIso, pdfBase64, fileName, textContent }) => ({
-                referenceNo: item.colFields?.referenceNo || item.cells?.[0] || row.referenceNo,
+                referenceNo: item.colFields?.referenceNo || (item.text || '').match(/\b(ZD\d{2}[0-9A-Z]{8,16}|ZA\d{2}[0-9A-Z]{8,16})\b/i)?.[1]?.toUpperCase() || row.referenceNo,
                 formType: row.formType,
                 issuedDate: item.colFields?.issuedDate || firstIso || row.issuedDate,
                 dueDate: item.colFields?.dueDate || row.dueDate,
@@ -6302,18 +7085,20 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                 textContent,
               }));
 
-              const repliesOut = capReplies.map(({ item, latestIso, pdfBase64, fileName, textContent }) => {
-                const arnM = (item.text || '').match(/\b((?:AA|AB|MA|MB)[0-9A-Z]{10,18})\b/i);
-                return {
-                  arn: arnM?.[1] || item.colFields?.referenceNo || item.cells?.[0] || '',
-                  referenceNo: arnM?.[1] || item.colFields?.referenceNo || item.cells?.[0] || '',
-                  filedDate: item.colFields?.filedDate || latestIso || row.replyDate,
-                  remarks: item.text,
-                  pdfBase64,
-                  fileName,
-                  textContent,
-                };
-              });
+              const repliesOut = capReplies
+                .filter(({ item, pdfBase64 }) => Boolean(pdfBase64) || !/\bno\s+(?:matching\s+)?(?:record|data)s?\s*(?:found|available)?\b/i.test(item.text || ''))
+                .map(({ item, latestIso, pdfBase64, fileName, textContent }) => {
+                  const arnM = (item.text || '').match(/\b((?:AA|AB|MA|MB)[0-9A-Z]{10,18})\b/i);
+                  return {
+                    arn: arnM?.[1]?.toUpperCase() || '',
+                    referenceNo: arnM?.[1]?.toUpperCase() || '',
+                    filedDate: item.colFields?.filedDate || latestIso || row.replyDate,
+                    remarks: item.text,
+                    pdfBase64,
+                    fileName,
+                    textContent,
+                  };
+                });
 
               const hearingsOut = capHearings.map(({ item, latestIso, pdfBase64, fileName, textContent }) => {
                 const hDate = item.colFields?.hearingDate || latestIso || '';
@@ -6359,13 +7144,42 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
               const hearingDateFromAppealNotices = appealNoticeHearings
                 .map((n) => n.hearingDate || extractLatestIso(`${n.description || ''} ${n.textContent || ''}`))
                 .filter(Boolean);
-              const latestHearingDate = hearingsOut
-                .map((h) => h.hearingDate)
-                .concat([row.hearingDate || ''])
-                .concat(hearingDateFromAppealNotices)
-                .filter(Boolean)
-                .sort()
-                .pop() || '';
+              const ordersOut = capOrders.map(({ item, latestIso, pdfBase64, fileName, textContent }) => {
+                const oRefM = (item.text || '').match(/\b(ZD\d{2}[0-9A-Z]{8,16}|ZA\d{2}[0-9A-Z]{8,16})\b/i);
+                const oDmdM = (item.text || '').match(/\b(?:Demand\s*ID)\s*[:\-]?\s*([A-Z0-9/-]{6,26})\b/i);
+                const oAmtM = (item.text || '').match(/(?:Rs\.?|INR|₹|Demand)\s*[:\-]?\s*([\d,]+(?:\.\d{1,2})?)/i);
+                const orderStatusCombined = `${item.colFields?.statusText || ''} ${item.text || ''} ${fileName || ''} ${caseFolderScan.caseStatusFromHeader || ''} ${row.statusText || ''}`;
+                const looksLikeDropOrderRow = Boolean(
+                  caseFolderScan.headerLooksDropped ||
+                  /\b(?:ASMT-?12|DRC-?05|DRPRC|drop(?:ped)?|drop\s*(?:of\s*)?proceeding[s]?|acceptance|appeal\s+allowed|relief\s+granted|nil\s+demand|zero\s+demand)\b/i.test(
+                    orderStatusCombined
+                  )
+                ) && !/\b(?:demand\s*(?:order\s*)?(?:created|confirmed|sustained)|order\s+for\s+creation\s+of\s+demand)\b/i.test(orderStatusCombined);
+                return {
+                  oioRefNo: oRefM?.[1]?.toUpperCase() || item.colFields?.referenceNo || '',
+                  referenceNo: oRefM?.[1]?.toUpperCase() || item.colFields?.referenceNo || '',
+                  demandId: item.colFields?.demandId || oDmdM?.[1] || row.demandId || '',
+                  orderDate: item.colFields?.orderDate || latestIso || row.orderDate,
+                  statusText: item.colFields?.statusText || caseFolderScan.caseStatusFromHeader || row.statusText,
+                  totalDemandAmount:
+                    looksLikeDropOrderRow ? undefined : oAmtM ? Number(oAmtM[1].replace(/,/g, '')) : undefined,
+                  remarks: item.text,
+                  pdfBase64,
+                  fileName,
+                  textContent,
+                };
+              });
+
+              const latestHearingDate =
+                isAppealCase && (ordersOut.length > 0 || caseFolderScan.headerHasFinalOrder)
+                  ? ''
+                  : hearingsOut
+                      .map((h) => h.hearingDate)
+                      .concat([row.hearingDate || ''])
+                      .concat(hearingDateFromAppealNotices)
+                      .filter(Boolean)
+                      .sort()
+                      .pop() || '';
               const isAppealHearingNotice = Boolean(
                 !isAppealCase &&
                 /appeal\s*hearing|hearing.*appeal|apl-?0/i.test(`${row.type || ''} ${row.description || ''} ${folderSnippet}`)
@@ -6374,8 +7188,8 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
               const appealsOut = capAppeals.map(({ item, latestIso, pdfBase64, fileName, textContent }) => {
                 const arnM = (item.text || '').match(/\b((?:AA|AB|MA|MB)[0-9A-Z]{10,18})\b/i);
                 return {
-                  arn: arnM?.[1] || item.colFields?.referenceNo || '',
-                  referenceNo: arnM?.[1] || item.colFields?.referenceNo || item.cells?.[0] || row.referenceNo,
+                  arn: arnM?.[1]?.toUpperCase() || item.colFields?.referenceNo || '',
+                  referenceNo: arnM?.[1]?.toUpperCase() || item.colFields?.referenceNo || row.referenceNo,
                   filedDate: item.colFields?.filedDate || latestIso || row.replyDate || row.issuedDate,
                   remarks: item.text,
                   pdfBase64,
@@ -6383,29 +7197,14 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                   textContent,
                 };
               });
-              const appealFiledDate = appealsOut
-                .map((a) => a.filedDate)
-                .filter(Boolean)
-                .sort()
-                .pop() || '';
-
-              const ordersOut = capOrders.map(({ item, latestIso, pdfBase64, fileName, textContent }) => {
-                const oRefM = (item.text || '').match(/\b(ZD\d{2}[0-9A-Z]{8,16})\b/i);
-                const oDmdM = (item.text || '').match(/\b(?:Demand\s*ID)\s*[:\-]?\s*([A-Z0-9/-]{6,26})\b/i);
-                const oAmtM = (item.text || '').match(/(?:Rs\.?|INR|₹|Demand)\s*[:\-]?\s*([\d,]+(?:\.\d{1,2})?)/i);
-                return {
-                  oioRefNo: oRefM?.[1] || item.colFields?.referenceNo || item.cells?.[0] || '',
-                  referenceNo: oRefM?.[1] || item.colFields?.referenceNo || item.cells?.[0] || '',
-                  demandId: item.colFields?.demandId || oDmdM?.[1] || row.demandId || '',
-                  orderDate: item.colFields?.orderDate || latestIso || row.orderDate,
-                  statusText: item.colFields?.statusText || caseFolderScan.caseStatusFromHeader || row.statusText,
-                  totalDemandAmount: oAmtM ? Number(oAmtM[1].replace(/,/g, '')) : undefined,
-                  remarks: item.text,
-                  pdfBase64,
-                  fileName,
-                  textContent,
-                };
-              });
+              const appealFiledDate =
+                caseFolderScan.filedDateFromHeader ||
+                appealsOut
+                  .map((a) => a.filedDate)
+                  .filter(Boolean)
+                  .sort()
+                  .pop() ||
+                '';
 
               const folderCombinedTxt = [
                 folderSnippet,
@@ -6424,10 +7223,28 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                 }
               }
               const hdrOioM = folderSnippet.match(/(?:Impugned\s*Order\s*No\.?|OIO\s*(?:No\.?|Ref)|Order[-\s]+in[-\s]+Original\s*No\.?)\s*[:|\-]?\s*([A-Z0-9/-]{6,28})/i);
-              const hdrSecM = folderSnippet.match(/\b(?:u\/s|under\s+section|section|sec\.?)\s*(73|74|61|107|112|129|130)\b/i);
+              const hdrSecM = folderSnippet.match(/\b(?:u\/s|under\s+section|section|sec\.?)\s*(73|74|61|107|112|125|129|130)\b/i);
+              const explicit73InFolder = /\b(?:u\/s|under\s+section|section|sec\.?)\s*73\b/i.test(`${row.type || ''} ${row.description || ''} ${folderSnippet}`);
+              const explicit74InFolder = /\b(?:u\/s|under\s+section|section|sec\.?)\s*74\b/i.test(`${row.type || ''} ${row.description || ''} ${folderSnippet}`);
+              const cleanFolderSnippetForFy = folderSnippet
+                .replace(/©\s*20\d{2}\s*[-–]\s*\d{2,4}[^\n]*/gi, '')
+                .replace(/Site\s+Last\s+Updated[^\n]*/gi, '');
               const hdrFyM =
-                folderSnippet.match(/(?:Financial\s*Year|F\.?\s*Y\.?|Tax\s*Period)\s*[:|\-]?\s*(20\d{2}\s*[-–]\s*\d{2,4})/i) ||
-                folderSnippet.match(/\b(20\d{2}\s*[-–]\s*\d{2,4})\b/);
+                cleanFolderSnippetForFy.match(/(?:Financial\s*Year(?:\s*\(s\)|s)?|F\.?\s*Y\.?|Tax\s*Period(?:\s*\(s\)|s)?|Dispute\s*Period)\s*[:|\-]?\s*(20\d{2}\s*[-–]\s*\d{2,4})/i) ||
+                cleanFolderSnippetForFy.match(/\b(20\d{2}\s*[-–]\s*\d{2,4})\b/);
+
+              const appealImpugnedOio =
+                (hdrOioM?.[1] && !/^(?:NA|NIL|NONE)$/i.test(hdrOioM[1]) ? hdrOioM[1].toUpperCase() : '') ||
+                appealsOut.map((a) => a.remarks || a.fileName || '').join(' ').match(/\b(ZD\d{2}[0-9A-Z]{8,16})\b/i)?.[1]?.toUpperCase() ||
+                '';
+
+              const resolvedFolderSection = isAppealCase
+                ? (hdrSecM?.[1] === '112' ? '112' : '107')
+                : ((explicit73InFolder && (!explicit74InFolder || /\b73\s*\/\s*74\b/i.test(folderSnippet))
+                    ? '73'
+                    : hdrSecM?.[1]) ||
+                  row.section ||
+                  '');
 
               caseDetails = {
                 ...row,
@@ -6438,10 +7255,12 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                 statusText: caseFolderScan.caseStatusFromHeader || row.statusText,
                 portalStatus: caseFolderScan.caseStatusFromHeader || row.statusText || '',
                 recommendedToSection: caseFolderScan.headerLooksRecommended73
-                  ? (/74/.test(caseFolderScan.caseStatusFromHeader || '') ? '74' : '73')
+                  ? (/\b(?:u\/s|sec(?:tion)?\.?)\s*74\b/i.test(caseFolderScan.caseStatusFromHeader || '') && !/\b73\b/.test(caseFolderScan.caseStatusFromHeader || '') ? '74' : '73')
                   : '',
-                oioRefNo: (hdrOioM?.[1] || ordersOut[0]?.oioRefNo || row.oioRefNo || '').toUpperCase(),
-                section: row.section || hdrSecM?.[1] || (isAppealCase ? '107' : ''),
+                oioRefNo: isAppealCase
+                  ? (appealImpugnedOio && appealImpugnedOio !== String(row.referenceNo || '').toUpperCase() ? appealImpugnedOio : '')
+                  : (hdrOioM?.[1] || ordersOut[0]?.oioRefNo || row.oioRefNo || '').toUpperCase(),
+                section: resolvedFolderSection,
                 taxPeriodFromHeader: caseFolderScan.taxPeriodFromHeader || '',
                 taxPeriod:
                   caseFolderScan.taxPeriodFromHeader ||
@@ -6460,83 +7279,132 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
                 orders: ordersOut,
                 portalDocuments,
               };
-            } else if (caseFolderScan?.portalError) {
-              folderPortalError = true;
+              if (!folderPortalError && (noticesOut.length > 0 || ordersOut.length > 0 || appealsOut.length > 0 || hearingsOut.length > 0)) {
+                const cid = String(caseDetails.caseId || '').trim().toUpperCase();
+                if (!isAppealCase) {
+                  if (/^AD\d{2}/i.test(cid)) coveredFolderCaseIds.add(cid);
+                  [...noticesOut, ...intimationsOut, ...ordersOut].forEach((entry) => {
+                    const rUp = String(entry?.referenceNo || entry?.oioRefNo || '').replace(/\s+/g, '').toUpperCase();
+                    if (/^Z[AD]\d{2}[0-9A-Z]{6,}/.test(rUp)) {
+                      coveredFolderRefKeys.add(`Notice::${rUp}`);
+                    }
+                  });
+                } else {
+                  if (/^(?:AD|AA|AB|MA|MB)[0-9A-Z]{8,}/i.test(cid)) coveredAppealCaseIds.add(cid);
+                  [
+                    ...(caseFolderScan.noticeItems || []).map((x) => x?.colFields?.referenceNo),
+                    ...(caseFolderScan.hearingItems || []).map((x) => x?.colFields?.referenceNo),
+                    ...(caseFolderScan.orderItems || []).map((x) => x?.colFields?.referenceNo),
+                    ...noticesOut.map((x) => x?.referenceNo),
+                    ...hearingsOut.map((x) => x?.referenceNo),
+                    ...ordersOut.map((x) => x?.oioRefNo || x?.referenceNo),
+                    ...appealsOut.map((x) => x?.arn || x?.referenceNo),
+                    ...(Array.isArray(caseDetails.referencedNoticeRefs) ? caseDetails.referencedNoticeRefs : []),
+                  ].forEach((tok) => {
+                    const rUp = String(tok || '').replace(/\s+/g, '').toUpperCase();
+                    if (/^(?:ZD|ZA|AD|AA|AB|MA|MB)[0-9A-Z]{8,}$/i.test(rUp)) {
+                      coveredAppealChildRefs.add(rUp);
+                    }
+                  });
+                }
+              }
+            } else if (caseFolderScan?.portalError || caseFolderScan?.redirectedToMyApps) {
+              folderPortalError = Boolean(caseFolderScan?.portalError);
               stepWarnings.push(
-                `Row "${row.referenceNo || 'Case'}" showed GST Portal Service Error when opened — recovered list cleanly.`
+                caseFolderScan?.redirectedToMyApps
+                  ? `Row "${row.referenceNo || 'Appeal'}" jumped to My Applications — returned cleanly to Notices & Orders list.`
+                  : `Row "${row.referenceNo || 'Case'}" showed GST Portal Service Error when opened — recovered list cleanly.`
               );
               await navigateToNoticeSection(sec, true);
-              await sleep(1000);
+              await sleep(1400);
             }
 
-            if (!caseFolderScan?.portalError) {
+            if (!caseFolderScan?.portalError && !caseFolderScan?.redirectedToMyApps) {
               // Always return cleanly to the Case List before opening next row (even if SPA URL stayed constant!)
               if (!folderPortalError) {
                 await execMainTimeout(
                   gstTabId,
-                  async () => {
+                  async (secFrags) => {
                     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
                     const backBtn = Array.from(document.querySelectorAll('a, button, input[type="button"], input[type="submit"]')).find((el) => {
                       if (el.closest('header, nav.navbar, table, .modal') || el.offsetParent === null) return false;
                       const txt = (el.textContent || el.value || '').replace(/\s+/g, ' ').trim();
                       return (
-                        /^\s*(?:<\s*)?(?:back(?:\s+to\s+(?:list|search|cases|notices?))?|go\s*back)\s*$/i.test(txt) ||
+                        /^\s*(?:<\s*|«\s*|←\s*)?(?:back(?:\s+to\s+(?:list|search|cases|notices?))?|go\s*back|return\s+to\s+list)\s*$/i.test(txt) ||
                         Boolean(el.querySelector('.fa-arrow-left, .glyphicon-arrow-left, .fa-chevron-left'))
                       );
                     });
-                    if (backBtn) backBtn.click();
-                    else if (window.history.length > 1) window.history.back();
+                    if (backBtn) {
+                      backBtn.click();
+                    } else {
+                      const bcLink = Array.from(document.querySelectorAll('.breadcrumb a, ol.breadcrumb a')).find((a) =>
+                        (secFrags || []).some((f) => String(f || '').startsWith('/') && (a.getAttribute('href') || '').includes(f))
+                      );
+                      if (bcLink) {
+                        bcLink.setAttribute('target', '_self');
+                        bcLink.click();
+                      } else if (window.history.length > 1) {
+                        window.history.back();
+                      }
+                    }
 
-                    // Wait cleanly inside SPA until Back transition finishes & list mounts
+                    // Wait cleanly inside SPA until Back transition finishes & table rows actually mount
                     const s0 = Date.now();
-                    while (Date.now() - s0 < 5500) {
-                      await wait(350);
+                    while (Date.now() - s0 < 9000) {
+                      await wait(600);
                       const hasListFilters = Array.from(document.querySelectorAll('table thead input')).some((el) => el.offsetParent !== null);
+                      const visibleRows = Array.from(document.querySelectorAll('table tbody tr')).filter((tr) => tr.offsetParent !== null);
+                      const emptyList = /no\s+(?:matching\s+)?(?:record|notice|order|appeal|case|data)s?/i.test(document.body?.innerText || '');
                       const dm = document.getElementById('dimmer') || document.querySelector('.dimmer-holder');
                       const dmHide = !dm || ['none', 'hidden', '0'].includes(window.getComputedStyle(dm).display) || window.getComputedStyle(dm).opacity === '0' || dm.offsetParent === null;
-                      if (dmHide && hasListFilters) break;
+                      if (dmHide && hasListFilters && (visibleRows.length > 0 || emptyList)) break;
                     }
                   },
-                  [],
-                  14000,
+                  [sec.frags || []],
+                  18000,
                   'Back to GST Notice List'
                 ).catch(() => {});
-                await sleep(250);
+                await sleep(850);
                 const postBackTab = await chrome.tabs.get(gstTabId).catch(() => null);
                 if (postBackTab && postBackTab.status !== 'complete') {
                   await waitForTabComplete(gstTabId, 10000).catch(() => {});
                 }
               }
 
-              const curAfterBack = await execMainTimeout(
-                gstTabId,
-                () => {
-                  const txt = document.body?.innerText || '';
-                  const portalError = /Service\s*Error|Service\s*Unavailable|Error\s*Page|HTTP\s*Status\s*5\d{2}|Internal\s*Server\s*Error|An\s+error\s+occurred\s+while\s+processing|Sorry\s+for\s+the\s+inconvenience|Unable\s+to\s+process\s+your\s+request|Access\s*Denied|Request\s*Rejected|\/error\/|\/services\/error|\/litserv\/error/i.test(
-                    `${window.location.href} ${txt}`
-                  );
-                  const hasListFilters = Array.from(document.querySelectorAll('table thead input')).some((el) => el.offsetParent !== null);
-                  const folderTabHit = Array.from(
-                    document.querySelectorAll('.left-menu a, .side-menu a, .nav-tabs a, .nav-pills a, .list-group a, .list-group li, [role="tab"]')
-                  ).some((el) => !el.closest('header, nav.navbar') && el.offsetParent !== null && /\b(?:intimation|replies|hearing|orders)\b/i.test(el.textContent || ''));
-                  const hasBackOnly = Array.from(document.querySelectorAll('a, button, input[type="button"], input[type="submit"]')).some(
-                    (el) => !el.closest('header, nav.navbar, table') && el.offsetParent !== null && /^\s*(?:<\s*)?back(?:\s+to\s+(?:list|search|cases|notices?))?\s*$/i.test((el.textContent || el.value || '').trim())
-                  );
-                  const stillFolder = Boolean((folderTabHit && !hasListFilters) || (hasBackOnly && /Case\s*(?:Details|Reference|ID)|Proceeding\s*Details/i.test(txt) && !hasListFilters));
-                  const hasRows = Array.from(document.querySelectorAll('table tbody tr')).some((tr) => tr.offsetParent !== null);
-                  return { href: window.location.href, portalError, hasListRows: !stillFolder && hasRows, stillFolder };
-                },
-                [],
-                10000,
-                'Check State After Back'
-              ).catch(() => ({ href: '', portalError: false, hasListRows: false, stillFolder: false }));
+              let curAfterBack = { href: '', portalError: false, hasListRows: false, stillFolder: false };
+              for (let ab = 0; ab < 4; ab++) {
+                curAfterBack = await execMainTimeout(
+                  gstTabId,
+                  () => {
+                    const txt = document.body?.innerText || '';
+                    const portalError = /Service\s*Error|Service\s*Unavailable|Error\s*Page|HTTP\s*Status\s*5\d{2}|Internal\s*Server\s*Error|An\s+error\s+occurred\s+while\s+processing|Sorry\s+for\s+the\s+inconvenience|Unable\s+to\s+process\s+your\s+request|Access\s*Denied|Request\s*Rejected|\/error\/|\/services\/error|\/litserv\/error/i.test(
+                      `${window.location.href} ${txt}`
+                    );
+                    const hasListFilters = Array.from(document.querySelectorAll('table thead input')).some((el) => el.offsetParent !== null);
+                    const folderTabHit = Array.from(
+                      document.querySelectorAll('.left-menu a, .side-menu a, .nav-tabs a, .nav-pills a, .list-group a, .list-group li, [role="tab"]')
+                    ).some((el) => !el.closest('header, nav.navbar') && el.offsetParent !== null && /\b(?:intimation|replies|hearing|orders)\b/i.test(el.textContent || ''));
+                    const hasBackOnly = Array.from(document.querySelectorAll('a, button, input[type="button"], input[type="submit"]')).some(
+                      (el) => !el.closest('header, nav.navbar, table') && el.offsetParent !== null && /^\s*(?:<\s*)?back(?:\s+to\s+(?:list|search|cases|notices?))?\s*$/i.test((el.textContent || el.value || '').trim())
+                    );
+                    const stillFolder = Boolean((folderTabHit && !hasListFilters) || (hasBackOnly && /Case\s*(?:Details|Reference|ID)|Proceeding\s*Details/i.test(txt) && !hasListFilters));
+                    const hasRows = Array.from(document.querySelectorAll('table tbody tr')).some((tr) => tr.offsetParent !== null);
+                    return { href: window.location.href, portalError, hasListRows: !stillFolder && (hasRows || hasListFilters), stillFolder };
+                  },
+                  [],
+                  10000,
+                  'Check State After Back'
+                ).catch(() => ({ href: '', portalError: false, hasListRows: false, stillFolder: false }));
+                if (curAfterBack.portalError || curAfterBack.hasListRows) break;
+                await sleep(550);
+              }
 
               if (folderPortalError || curAfterBack.portalError) {
                 await navigateToNoticeSection(sec, true);
-                await sleep(900);
+                await sleep(1300);
               } else if ((curAfterBack.stillFolder || !curAfterBack.hasListRows) && i + 1 < toInspect.length) {
                 await navigateToNoticeSection(sec, false);
-                await sleep(900);
+                await sleep(1300);
               }
             }
           }
@@ -6597,6 +7465,13 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
         if (!collectedByKey.has(dedupSaveKey)) {
           collectedByKey.set(dedupSaveKey, caseDetails);
         }
+        } catch (rowErr) {
+          stepWarnings.push(
+            `Row "${row.referenceNo || 'Case'}" skipped due to portal step error: ${rowErr?.message || 'Timeout/Error'}`
+          );
+          await navigateToNoticeSection(sec, false).catch(() => {});
+          await sleep(600);
+        }
       }
 
       // When fetching one particular Notice or Appeal, stop immediately once found without scanning remaining portal sections
@@ -6611,7 +7486,8 @@ async function runNoticeOrderExtraction(gstTabId, originClientifyTabId, fallback
       gstin: identity?.gstin || expectedGstin,
       tradeName: identity?.tradeName || '',
       cases: collectedCases,
-      skippedCount,
+      skippedCount: Math.max(skippedCount, portalSkippedItems.length),
+      skippedItems: portalSkippedItems,
       cutoffIso,
       scannedSections,
       stepWarnings,
@@ -7564,12 +8440,14 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
       if (committed) curSession = committed;
     }
     const activePass = curSession.committedNewPassword || curSession.fallbackInput?.password || '';
+    const fillKey = `${tabId}:${curSession.passVersion}`;
+    if (curSession.autoFilledForPassVersion === fillKey) return;
+    await saveWatchedSession({ autoFilledForPassVersion: fillKey });
     await installPortalLoginWatcher(tabId, 'gst', {
       oldPassword: activePass,
       passVersion: curSession.passVersion,
       aborted: curSession.abortedForInvalidCreds,
     });
-    await saveWatchedSession({ autoFilledForPassVersion: `${tabId}:${curSession.passVersion}` });
     await fillLoginCredentialsCleanly(
       tabId,
       curSession.fallbackInput?.username || '',
@@ -7687,6 +8565,39 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   }
 });
 
+async function createActivePortalTabSafely(url) {
+  return new Promise((resolve) => {
+    try {
+      chrome.tabs.create({ url, active: true }, (newTab) => {
+        const err = chrome.runtime.lastError;
+        if (!err && newTab?.id) {
+          resolve({ tab: newTab, error: null });
+          return;
+        }
+        // Fallback if no focused normal window exists when invoked
+        try {
+          chrome.windows.create({ url, focused: true }, (newWin) => {
+            const wErr = chrome.runtime.lastError;
+            const firstTab = Array.isArray(newWin?.tabs) ? newWin.tabs[0] : null;
+            if (!wErr && firstTab?.id) {
+              resolve({ tab: firstTab, error: null });
+            } else {
+              resolve({
+                tab: null,
+                error: err?.message || wErr?.message || 'Unable to open browser tab for portal.',
+              });
+            }
+          });
+        } catch (wEx) {
+          resolve({ tab: null, error: err?.message || wEx?.message || 'Unable to open browser tab.' });
+        }
+      });
+    } catch (ex) {
+      resolve({ tab: null, error: ex?.message || 'chrome.tabs.create failed.' });
+    }
+  });
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message !== 'object') return false;
 
@@ -7751,27 +8662,33 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (payload?.clearCookies === true) {
         await clearStaleItCookies();
       }
-      chrome.tabs.create({ url: IT_LOGIN_URL, active: true }, async (newTab) => {
-        if (newTab?.id) {
-          await markExtensionOpenedTab(newTab.id);
-          await saveWatchedSession({
-            tabId: newTab.id,
-            originClientifyTabId: originTabId,
-            syncMode,
-            portal: 'it',
-            fallbackInput: payload,
-            passVersion: 0,
-            autoFilledForPassVersion: '',
-            passwordExpiredActive: false,
-            candidateNewPassword: '',
-            committedNewPassword: '',
-            abortedForInvalidCreds: false,
-          });
-        }
-      });
+      const { tab: newTab, error: tabErr } = await createActivePortalTabSafely(IT_LOGIN_URL);
+      if (newTab?.id) {
+        await markExtensionOpenedTab(newTab.id);
+        await saveWatchedSession({
+          tabId: newTab.id,
+          originClientifyTabId: originTabId,
+          syncMode,
+          portal: 'it',
+          fallbackInput: payload,
+          passVersion: 0,
+          autoFilledForPassVersion: '',
+          passwordExpiredActive: false,
+          candidateNewPassword: '',
+          committedNewPassword: '',
+          abortedForInvalidCreds: false,
+        });
+        sendResponse({ ok: true, tabId: newTab.id });
+      } else {
+        const errMsg = tabErr || 'Could not open Income Tax e-Portal tab.';
+        await notifyClientify(originTabId, {
+          type: resolveErrorEventForMode(syncMode),
+          error: errMsg,
+        });
+        sendResponse({ ok: false, error: errMsg });
+      }
     })();
-    sendResponse({ ok: true });
-    return false;
+    return true;
   }
 
   if (message.action === 'START_IT_TAB_SYNC') {
@@ -7820,27 +8737,68 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (payload?.clearCookies === true) {
         await clearStaleGstCookies();
       }
-      chrome.tabs.create({ url: GST_LOGIN_URL, active: true }, async (newTab) => {
-        if (newTab?.id) {
-          await markExtensionOpenedTab(newTab.id);
-          await saveWatchedSession({
-            tabId: newTab.id,
-            originClientifyTabId: originTabId,
-            syncMode,
-            portal: 'gst',
-            fallbackInput: payload,
-            passVersion: 0,
-            autoFilledForPassVersion: '',
-            passwordExpiredActive: false,
-            candidateNewPassword: '',
-            committedNewPassword: '',
-            abortedForInvalidCreds: false,
-          });
-        }
+      // Pre-seed session state BEFORE creating the tab so fast/cached page loads never hit a null session
+      await saveWatchedSession({
+        tabId: null,
+        originClientifyTabId: originTabId,
+        syncMode,
+        portal: 'gst',
+        fallbackInput: payload,
+        passVersion: 0,
+        autoFilledForPassVersion: '',
+        passwordExpiredActive: false,
+        candidateNewPassword: '',
+        committedNewPassword: '',
+        abortedForInvalidCreds: false,
       });
+      const { tab: newTab, error: tabErr } = await createActivePortalTabSafely(GST_LOGIN_URL);
+      if (newTab?.id) {
+        await saveWatchedSession({ tabId: newTab.id });
+        markExtensionOpenedTab(newTab.id).catch(() => {});
+        if (syncMode === 'notices') {
+          notifyClientify(originTabId, {
+            type: 'CLIENTIFY_EXTENSION_NOTICE_TAB_OPENED',
+            tabId: newTab.id,
+          }).catch(() => {});
+        }
+        sendResponse({ ok: true, tabId: newTab.id });
+
+        // Safety fill if /services/login reached status=complete before watchedSession.tabId was committed
+        await sleep(1100);
+        const curTab = await chrome.tabs.get(newTab.id).catch(() => null);
+        const latest = await loadWatchedSession();
+        const fillKey = `${newTab.id}:${latest.passVersion}`;
+        if (
+          curTab?.id &&
+          curTab.status === 'complete' &&
+          /\/services\/login/i.test(curTab.url || '') &&
+          latest.tabId === newTab.id &&
+          !latest.abortedForInvalidCreds &&
+          latest.autoFilledForPassVersion !== fillKey
+        ) {
+          const activePass = latest.committedNewPassword || payload?.password || '';
+          await saveWatchedSession({ autoFilledForPassVersion: fillKey });
+          await installPortalLoginWatcher(newTab.id, 'gst', {
+            oldPassword: activePass,
+            passVersion: latest.passVersion,
+            aborted: latest.abortedForInvalidCreds,
+          });
+          await fillLoginCredentialsCleanly(
+            newTab.id,
+            payload?.username || '',
+            activePass
+          ).catch(() => {});
+        }
+      } else {
+        const errMsg = tabErr || 'Could not open GST Portal login tab.';
+        await notifyClientify(originTabId, {
+          type: resolveErrorEventForMode(syncMode),
+          error: errMsg,
+        });
+        sendResponse({ ok: false, error: errMsg });
+      }
     })();
-    sendResponse({ ok: true });
-    return false;
+    return true;
   }
 
   if (message.action === 'START_GST_TAB_SYNC' || message.action === 'START_GST_NOTICE_TAB_SYNC') {

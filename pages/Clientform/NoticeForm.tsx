@@ -16,6 +16,7 @@ import { GSTNoticeSyncModal } from '../../components/GSTNoticeSyncModal';
 import { calculateStatutoryAppealPreDeposit } from '../../services/litigationAutomationService';
 import { formatDate } from '../../dateUtils';
 import { toast } from 'sonner';
+import FaIcon from '../../components/FaIcon';
 
 interface NoticeFormProps {
   isOpen: boolean;
@@ -646,7 +647,7 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
               }`}
               title="Login to GST Portal or Upload Notice/Order PDF to auto-fill & sync Gmail Vault"
             >
-              <i className="fas fa-bolt text-[11px]"></i>
+              <FaIcon className="fas fa-bolt text-[11px]" />
               <span>Portal / PDF Sync</span>
             </button>
             <button
@@ -785,7 +786,7 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
                   <div className="bg-emerald-50/90 border border-emerald-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
                     <div className="min-w-0 text-[11px] text-emerald-950 leading-snug">
                       <div className="font-black uppercase tracking-wider text-emerald-800 flex items-center gap-1.5">
-                        <i className="fas fa-history text-[10px]" />
+                        <FaIcon className="fas fa-history text-[10px]" />
                         <span>
                           {(isAppeal
                             ? selectedClient.gstProfile?.lastAppealSyncDate
@@ -807,7 +808,7 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
                       onClick={() => setIsPortalNoticeSyncOpen(true)}
                       className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black uppercase tracking-wider shadow-xs transition-all cursor-pointer active:scale-95 flex items-center gap-1.5 shrink-0"
                     >
-                      <i className="fas fa-cloud-download-alt text-[10px]" />
+                      <FaIcon className="fas fa-cloud-download-alt text-[10px]" />
                       <span>
                         {(isAppeal
                           ? selectedClient.gstProfile?.lastAppealSyncDate
@@ -1508,7 +1509,7 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h4 className="text-[11px] font-black uppercase text-slate-600 tracking-wider flex items-center gap-1.5">
-                  <i className="fas fa-folder-open text-indigo-600"></i>
+                  <FaIcon className="fas fa-folder-open text-indigo-600" />
                   5. Notice / Order Document Vault (Gmail & Drive Link)
                 </h4>
                 <p className="text-[10px] text-slate-500 mt-0.5">
@@ -1530,7 +1531,7 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
 
             {formData.noticeDocClearedForOrder && formData.activeDocType === 'Order' && (
               <div className="text-[10px] bg-emerald-50 border border-emerald-200 text-emerald-800 px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5">
-                <i className="fas fa-check-circle text-emerald-600"></i>
+                <FaIcon className="fas fa-check-circle text-emerald-600" />
                 Notice copy was deleted automatically upon storing the final Order PDF.
               </div>
             )}
@@ -1558,7 +1559,7 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
                   onClick={() => noticeDocInputRef.current?.click()}
                   className="px-3 py-2 rounded-xl bg-white border border-slate-300 hover:border-indigo-400 text-slate-700 text-[11px] font-bold transition-colors flex items-center gap-1.5"
                 >
-                  <i className="fas fa-file-upload text-indigo-500"></i>
+                  <FaIcon className="fas fa-file-upload text-indigo-500" />
                   {formData.activeDocData ? 'Replace Notice PDF' : 'Upload Notice PDF'}
                 </button>
               )}
@@ -1570,9 +1571,9 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
                 className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shadow-sm transition-colors flex items-center gap-1.5"
               >
                 {isUploadingDoc ? (
-                  <i className="fas fa-circle-notch fa-spin"></i>
+                  <FaIcon className="fas fa-circle-notch fa-spin" />
                 ) : (
-                  <i className="fas fa-gavel"></i>
+                  <FaIcon className="fas fa-gavel" />
                 )}
                 {formData.activeDocType === 'Order'
                   ? 'Replace Order Copy PDF'
@@ -1592,7 +1593,7 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
                   rel="noopener noreferrer"
                   className="px-2.5 py-1.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-700 text-[11px] font-bold hover:bg-blue-100"
                 >
-                  <i className="fab fa-google-drive mr-1"></i>Drive Link
+                  <FaIcon className="fab fa-google-drive mr-1" />Drive Link
                 </a>
               )}
 
@@ -1603,7 +1604,7 @@ export const NoticeForm: React.FC<NoticeFormProps> = ({
                   rel="noopener noreferrer"
                   className="px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-bold hover:bg-rose-100"
                 >
-                  <i className="fas fa-envelope mr-1"></i>Gmail Archive
+                  <FaIcon className="fas fa-envelope mr-1" />Gmail Archive
                 </a>
               )}
 

@@ -756,6 +756,9 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
                     <div>2. Purana code hata kar upar wala copied script paste karein aur <strong>Save (Ctrl+S)</strong> dabayein.</div>
                     <div>3. Function dropdown me <code className="text-emerald-300">installEvery10MinTrigger</code> select karke <strong>Run</strong> dabayein → Google Permissions (Gmail + Drive) <strong>Allow</strong> karein.</div>
                     <div>4. Done! Ab laptop/browser band hone par bhi har 10 min me automatic watch &amp; update chalega.</div>
+                    <div className="pt-1 text-amber-300 font-semibold">
+                      Note: Agar pehle se purana Apps Script paste hai aur &ldquo;invited you to contribute to the following shared folder&rdquo; mail aa raha hai, to upar <strong>Refresh 10-Min Script</strong> dabakar naya script <code className="text-emerald-300">script.google.com</code> me paste &amp; Save (Ctrl+S) karein — invite mail hamesha ke liye band ho jayega.
+                    </div>
                   </div>
                 </div>
               )}
@@ -794,13 +797,30 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
                 Auto-Send Certificate, Notice &amp; Order PDF Copy to Configured Gmail Address
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                Emails a copy with the PDF attachment + Google Drive link to your archive Gmail address for anytime backup.
+                Emails a copy with the PDF attachment + Google Drive link to your archive Gmail address for anytime backup (Default: OFF — band rakhein agar backup mail nahi chahiye).
               </div>
             </div>
             <input
               type="checkbox"
-              checked={settings.autoSendToGmail}
+              checked={Boolean(settings.autoSendToGmail)}
               onChange={e => setSettings(prev => ({ ...prev, autoSendToGmail: e.target.checked }))}
+              className="h-4 w-4 text-indigo-600 rounded focus:ring-indigo-500 ml-3 shrink-0"
+            />
+          </label>
+
+          <label className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 cursor-pointer">
+            <div>
+              <div className="text-xs font-bold text-slate-900 dark:text-white">
+                Send Google Drive Shared Folder Invitation Email (&ldquo;invited you to contribute&rdquo;)
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                Default: OFF (Band) — 24×7 Apps Script silent mode (<code>sendNotificationEmail=false</code>) aur 1-time editor check use karta hai taaki bar-bar &ldquo;has invited you to contribute to the following shared folder&rdquo; mail na aaye.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(settings.sendDriveShareEmail)}
+              onChange={e => setSettings(prev => ({ ...prev, sendDriveShareEmail: e.target.checked }))}
               className="h-4 w-4 text-indigo-600 rounded focus:ring-indigo-500 ml-3 shrink-0"
             />
           </label>

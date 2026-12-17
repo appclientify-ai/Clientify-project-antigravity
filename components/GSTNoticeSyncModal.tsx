@@ -13,8 +13,11 @@ import {
 import { AUTO_LOGOUT_STORAGE_KEY } from './ReturnAutomationSettingsPanel';
 import {
   autoBillForLitigationStage,
+  buildParentNoticeAppealReliefPatch,
   calculateStatutoryAppealPreDeposit,
+  syncParentNoticeOnAppealRelief,
 } from '../services/litigationAutomationService';
+import FaIcon from './FaIcon';
 
 interface ReviewSyncItem {
   key: string;
@@ -97,6 +100,12 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
   const [selectedClientId, setSelectedClientId] = useState<string>(defaultClientId || '');
   const [clientSearch, setClientSearch] = useState('');
   const [syncMode, setSyncMode] = useState<'single' | 'batch'>('single');
+  const [syncScope, setSyncScope] = useState<'Notice' | 'Appeal' | 'Both'>(
+    targetRecord?.category === 'Appeal' ? 'Appeal' : scopeCategory || 'Notice'
+  );
+  const effectiveSyncScope: 'Notice' | 'Appeal' | 'Both' = targetRecord
+    ? (targetRecord.category === 'Appeal' ? 'Appeal' : 'Notice')
+    : syncScope;
   const [batchSelectedIds, setBatchSelectedIds] = useState<string[]>([]);
   const [batchQueueIds, setBatchQueueIds] = useState<string[]>([]);
   const [batchIndex, setBatchIndex] = useState<number>(0);
@@ -131,6 +140,10 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
   });
   const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'review' | 'saving' | 'completed' | 'error'>('idle');
   const savingLockRef = useRef(false);
+  const tabOpenAckTimerRef = useRef<number | null>(null);
+  const wasOpenRef = useRef(false);
+  const prevTargetIdRef = useRef<string | null>(null);
+  const [showManualPortalHint, setShowManualPortalHint] = useState(false);
   const commitReviewedItemsRef = useRef<((itemsToSave: ReviewSyncItem[], ctx: NonNullable<typeof pendingContext>) => Promise<void>) | null>(null);
   const [stageMessage, setStageMessage] = useState('');
   const [errorText, setErrorText] = useState('');
@@ -146,7 +159,36 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
     previousSyncDate: string;
     scannedSections: string[];
     warnings: string[];
+    skippedDetails?: Array<{ referenceNo?: string; date?: string; reason?: string }>;
+    supersededRecordIds?: string[];
+    supersededNotices?: Array<{ id: string; referenceNo?: string; mergedIntoId?: string; mergedIntoRef?: string; taxPeriod?: string }>;
+    linkedParentNoticeUpdates?: Array<{ record: Partial<LitigationRecord> }>;
   } | null>(null);
+
+  const [showSkippedDetails, setShowSkippedDetails] = useState(false);
+
+  const renderSkippedBreakdownPanel = (
+    list?: Array<{ referenceNo?: string; date?: string; reason?: string }>
+  ) => {
+    if (!showSkippedDetails || !list || list.length === 0) return null;
+    return (
+      <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-1 max-h-44 overflow-y-auto">
+        <div className="text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1">
+          Skipped Items Breakdown ({list.length}):
+        </div>
+        {list.map((sd, si) => (
+          <div
+            key={`${sd.referenceNo || 'sk'}_${si}`}
+            className="flex flex-wrap items-center justify-between gap-2 text-[11px] py-1 border-b border-slate-100 dark:border-slate-800 last:border-0"
+          >
+            <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{sd.referenceNo || 'Case'}</span>
+            {sd.date && <span className="font-mono text-slate-500">{formatDate(sd.date)}</span>}
+            <span className="text-slate-600 dark:text-slate-400 font-semibold">{sd.reason}</span>
+          </div>
+        ))}
+      </div>
+    );
+  };
 
   const [resultSummary, setResultSummary] = useState<{
     createdCount: number;
@@ -159,11 +201,15 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
     nextSyncDate?: string;
     scannedSections?: string[];
     warnings?: string[];
+    skippedDetails?: Array<{ referenceNo?: string; date?: string; reason?: string }>;
   } | null>(null);
 
   const selectedClient = useMemo(
-    () => gstClients.find(c => c.id === selectedClientId) || null,
-    [gstClients, selectedClientId]
+    () =>
+      gstClients.find(c => c.id === selectedClientId) ||
+      clients.find(c => c.id === (selectedClientId || targetRecord?.clientId)) ||
+      null,
+    [gstClients, clients, selectedClientId, targetRecord?.clientId]
   );
 
   const filteredClients = useMemo(() => {
@@ -179,15 +225,35 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
 
   const storedWatermarkForClient = useMemo(() => {
     if (!selectedClient?.gstProfile) return '';
-    if (scopeCategory === 'Appeal') {
-      return selectedClient.gstProfile.lastAppealSyncDate || selectedClient.gstProfile.lastNoticeSyncDate || '';
+    const noticeWm = selectedClient.gstProfile.lastNoticeSyncDate || '';
+    const appealWm = selectedClient.gstProfile.lastAppealSyncDate || '';
+    if (effectiveSyncScope === 'Appeal') {
+      return appealWm || noticeWm;
     }
-    return selectedClient.gstProfile.lastNoticeSyncDate || '';
-  }, [selectedClient, scopeCategory]);
+    if (effectiveSyncScope === 'Both') {
+      if (noticeWm && appealWm) return noticeWm <= appealWm ? noticeWm : appealWm;
+      return noticeWm || appealWm;
+    }
+    return noticeWm;
+  }, [selectedClient, effectiveSyncScope]);
 
   useEffect(() => {
-    if (!isOpen) return;
-    if (targetRecord?.clientId && gstClients.some(c => c.id === targetRecord.clientId)) {
+    const targetId = targetRecord?.id || null;
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      prevTargetIdRef.current = null;
+      if (tabOpenAckTimerRef.current) {
+        window.clearTimeout(tabOpenAckTimerRef.current);
+        tabOpenAckTimerRef.current = null;
+      }
+      return;
+    }
+
+    const justOpened = !wasOpenRef.current || prevTargetIdRef.current !== targetId;
+    wasOpenRef.current = true;
+    prevTargetIdRef.current = targetId;
+
+    if (targetRecord?.clientId && (gstClients.some(c => c.id === targetRecord.clientId) || clients.some(c => c.id === targetRecord.clientId))) {
       setSelectedClientId(targetRecord.clientId);
       setSyncMode('single');
     } else if (defaultClientId && gstClients.some(c => c.id === defaultClientId)) {
@@ -195,9 +261,13 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
     } else if (!selectedClientId && gstClients.length > 0) {
       setSelectedClientId(gstClients[0].id);
     }
+
+    if (!justOpened) return;
+
     setErrorText('');
     setSyncState('idle');
     setStageMessage('');
+    setShowManualPortalHint(false);
     setReviewItems([]);
     setPendingContext(null);
     setResultSummary(null);
@@ -205,7 +275,8 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
     setBatchQueueIds([]);
     setBatchIndex(0);
     setBatchResults([]);
-  }, [isOpen, defaultClientId, targetRecord, gstClients]);
+    setSyncScope(targetRecord?.category === 'Appeal' ? 'Appeal' : scopeCategory || 'Notice');
+  }, [isOpen, defaultClientId, targetRecord, gstClients, clients, selectedClientId, scopeCategory]);
 
   useEffect(() => {
     setCustomFromDate(storedWatermarkForClient);
@@ -232,10 +303,16 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
 
   const getClientStoredWatermark = (client: Client | null) => {
     if (!client?.gstProfile) return '';
-    if (scopeCategory === 'Appeal') {
-      return client.gstProfile.lastAppealSyncDate || client.gstProfile.lastNoticeSyncDate || '';
+    const noticeWm = client.gstProfile.lastNoticeSyncDate || '';
+    const appealWm = client.gstProfile.lastAppealSyncDate || '';
+    if (effectiveSyncScope === 'Appeal') {
+      return appealWm || noticeWm;
     }
-    return client.gstProfile.lastNoticeSyncDate || '';
+    if (effectiveSyncScope === 'Both') {
+      if (noticeWm && appealWm) return noticeWm <= appealWm ? noticeWm : appealWm;
+      return noticeWm || appealWm;
+    }
+    return noticeWm;
   };
 
   const buildPayloadForClient = (client: Client | null, explicitCutoff?: string) => {
@@ -247,6 +324,7 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
         : forceFullResync || targetRecord
           ? ''
           : customFromDate || getClientStoredWatermark(client);
+    const clearCutoff = explicitCutoff !== undefined ? !explicitCutoff : Boolean(forceFullResync || targetRecord);
 
     return {
       clientId: cId,
@@ -259,16 +337,19 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
       clearCookies,
       forceFullResync,
       autoLogoutAfterSync,
-      scopeCategory: targetRecord?.category === 'Appeal' ? 'Appeal' : scopeCategory,
-      lastNoticeSyncDate: cutoffToUse,
+      scopeCategory: effectiveSyncScope,
+      lastNoticeSyncDate:
+        clearCutoff
+          ? ''
+          : effectiveSyncScope === 'Appeal'
+            ? (client?.gstProfile?.lastNoticeSyncDate || cutoffToUse)
+            : cutoffToUse,
       lastAppealSyncDate:
-        explicitCutoff !== undefined
-          ? explicitCutoff
-          : forceFullResync || targetRecord
-            ? ''
-            : customFromDate && scopeCategory === 'Appeal'
-              ? customFromDate
-              : client?.gstProfile?.lastAppealSyncDate || cutoffToUse,
+        clearCutoff
+          ? ''
+          : effectiveSyncScope === 'Notice'
+            ? (client?.gstProfile?.lastAppealSyncDate || '')
+            : cutoffToUse,
       targetNotice: targetRecord
         ? {
             id: targetRecord.id,
@@ -306,6 +387,10 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
         hasNoticeDoc: Boolean(r.activeDocData || r.activeDocDriveId),
         hasReplyDoc: Boolean(r.replyDocData),
         hasOrderDoc: Boolean(r.orderDocData || (r.activeDocType === 'Order' && r.activeDocData)),
+        orderDocCount: Array.isArray(r.portalDocuments)
+          ? r.portalDocuments.filter(d => d && d.tab === 'Order' && (d.dataUrl || d.driveId || d.driveUrl)).length
+          : (r.orderDocData ? 1 : 0),
+        syncedMultiOrder: Boolean(r.multiAttachmentSynced),
         category: r.category,
         hearingDate: r.hearingDate || '',
         knownHearingRefs: Array.isArray(r.portalDocuments)
@@ -348,13 +433,7 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
           `Batch Queue (${nextIdx + 1}/${batchQueueIds.length}): Opening GST Portal for ${nextClient.tradeName || nextClient.legalName}... Solve CAPTCHA & click Login.`
         );
         window.setTimeout(() => {
-          window.postMessage(
-            {
-              type: 'CLIENTIFY_EXTENSION_OPEN_NOTICE_LOGIN',
-              payload: buildPayloadForClient(nextClient, clientCutoff),
-            },
-            '*'
-          );
+          dispatchNoticeOpenWithFallback(nextClient, clientCutoff);
         }, 1200);
         return;
       }
@@ -452,6 +531,11 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
         filedDate: (item.filedDateValue || item.record.filedDate || baseExisting?.filedDate || '') || undefined,
         hearingDate: (item.hearingDateValue || item.record.hearingDate || baseExisting?.hearingDate || '') || undefined,
         orderDate: (item.orderDateValue || item.record.orderDate || baseExisting?.orderDate || '') || undefined,
+        multiAttachmentSynced: Boolean(
+          item.hasOrderStage ||
+            item.record.orderDocData ||
+            (Array.isArray(rawCombinedPortalDocs) && rawCombinedPortalDocs.some((d: any) => d?.tab === 'Order' && d?.dataUrl))
+        ) || undefined,
       };
       delete (mergedRecord as any)._hasActiveDoc;
       delete (mergedRecord as any)._hasNoticeDoc;
@@ -571,32 +655,78 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
       if (baseExisting) updatedCount++;
       else createdCount++;
 
-      // Bidirectional merge: when an Appeal saves with parent Notice / OIO ref, attach Appeal ARN & Order Date onto parent Notice if not yet stamped
-      if (mergedRecord.category === 'Appeal' && (mergedRecord.previousNoticeRef || mergedRecord.oioRefNo)) {
+      // Bidirectional merge: when an Appeal saves with parent Notice / OIO ref (or FY match),
+      // attach Appeal ARN/Order Date onto parent Notice AND shift Demand Notice -> Drop ("Relief in Appeal") on Appeal Drop!
+      if (mergedRecord.category === 'Appeal') {
         const refSet = new Set(
           [mergedRecord.previousNoticeRef, mergedRecord.oioRefNo, mergedRecord.demandId]
             .map(v => String(v || '').trim().toUpperCase())
             .filter(Boolean)
         );
         const targetCid = mergedRecord.clientId || targetClient?.id;
-        const parentNotice = [...savedBatchRecords, ...consolidatedRecords].find(
-          r =>
-            (r.category || 'Notice') === 'Notice' &&
-            (!targetCid || r.clientId === targetCid) &&
-            r.id &&
-            [r.referenceNo, r.oioRefNo, r.caseId, r.demandId].some(tok => tok && refSet.has(String(tok).trim().toUpperCase()))
+        const appealFyToken = String(mergedRecord.taxPeriod || '').trim().toUpperCase();
+        const noticePoolForParent = [...savedBatchRecords, ...consolidatedRecords].filter(
+          r => (r.category || 'Notice') === 'Notice' && (!targetCid || r.clientId === targetCid) && r.id
         );
+        const parentNotice =
+          (refSet.size > 0
+            ? noticePoolForParent.find(
+                r =>
+                  r.status === 'Demand' &&
+                  [r.referenceNo, r.oioRefNo, r.caseId, r.demandId].some(
+                    tok => tok && refSet.has(String(tok).trim().toUpperCase())
+                  )
+              ) ||
+              noticePoolForParent.find(r =>
+                [r.referenceNo, r.oioRefNo, r.caseId, r.demandId].some(
+                  tok => tok && refSet.has(String(tok).trim().toUpperCase())
+                )
+              )
+            : undefined) ||
+          (appealFyToken
+            ? noticePoolForParent.find(
+                r =>
+                  r.status === 'Demand' &&
+                  String(r.taxPeriod || '').trim().toUpperCase() === appealFyToken
+              ) ||
+              noticePoolForParent.find(r => String(r.taxPeriod || '').trim().toUpperCase() === appealFyToken)
+            : undefined);
         const appealArnVal = mergedRecord.arn || mergedRecord.replyReferenceNo || mergedRecord.referenceNo || '';
         const appealOrderVal = mergedRecord.orderDate || mergedRecord.filedDate || '';
+        const reliefPatch =
+          savedNotice.status === 'Drop' && !savedNotice.isDemandPaid && parentNotice
+            ? buildParentNoticeAppealReliefPatch(parentNotice, savedNotice)
+            : null;
         if (
           parentNotice &&
-          ((appealArnVal && parentNotice.aioArn !== appealArnVal) || (appealOrderVal && parentNotice.aioDate !== appealOrderVal))
+          (!parentNotice.challengedInAppeal ||
+            parentNotice.appealStatus !== savedNotice.status ||
+            (appealArnVal && parentNotice.aioArn !== appealArnVal) ||
+            (appealOrderVal && parentNotice.aioDate !== appealOrderVal) ||
+            Boolean(
+              reliefPatch &&
+                (parentNotice.status !== 'Drop' ||
+                  parentNotice.isDemandPaid ||
+                  !/\brelief\s+in\s+appeal\b/i.test(String(parentNotice.remarks || '')))
+            ))
         ) {
-          await api.saveLitigationRecord({
-            ...parentNotice,
-            aioArn: parentNotice.aioArn || appealArnVal,
-            aioDate: appealOrderVal || parentNotice.aioDate,
-          }).catch(() => {});
+          if (reliefPatch) {
+            const shiftedParent = await syncParentNoticeOnAppealRelief(savedNotice, noticePoolForParent).catch(
+              () => null
+            );
+            if (shiftedParent) savedBatchRecords.push(shiftedParent);
+          } else {
+            const updatedParentOnly = await api
+              .saveLitigationRecord({
+                ...parentNotice,
+                challengedInAppeal: true,
+                appealStatus: savedNotice.status || parentNotice.appealStatus,
+                aioArn: parentNotice.aioArn || appealArnVal,
+                aioDate: appealOrderVal || parentNotice.aioDate,
+              })
+              .catch(() => null);
+            if (updatedParentOnly) savedBatchRecords.push(updatedParentOnly);
+          }
         }
       }
 
@@ -678,6 +808,14 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
         };
 
         const savedAppeal = await api.saveLitigationRecord(appealPayload);
+        if (savedNotice?.id) {
+          await api.saveLitigationRecord({
+            ...savedNotice,
+            challengedInAppeal: true,
+            appealStatus: savedAppeal.status || 'Pending',
+            aioArn: savedNotice.aioArn || savedAppeal.arn || savedAppeal.referenceNo,
+          }).catch(() => {});
+        }
         if (!existingAppeal) {
           appealsCreatedCount++;
           if (autoBillOnSync && targetClient) {
@@ -689,13 +827,51 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
       }
     }
 
+    let deletedSupersededCount = 0;
+    const savedIdsSet = new Set(savedBatchRecords.map(r => r.id).filter(Boolean));
+    for (const parentUpd of ctx.linkedParentNoticeUpdates || []) {
+      const pRec = parentUpd?.record;
+      if (!pRec?.id || savedIdsSet.has(pRec.id)) continue;
+      const overridingAppeal = savedBatchRecords.find(
+        r =>
+          r.category === 'Appeal' &&
+          ((pRec.aioArn && (r.arn === pRec.aioArn || r.referenceNo === pRec.aioArn)) ||
+            (pRec.aioRefNo && r.aioRefNo === pRec.aioRefNo))
+      );
+      if (overridingAppeal && overridingAppeal.status !== 'Drop' && pRec.status === 'Drop') continue;
+      const existingFull = consolidatedRecords.find(r => r.id === pRec.id);
+      const mergedParent = existingFull
+        ? {
+            ...existingFull,
+            ...pRec,
+            portalDocuments: pRec.portalDocuments?.length ? pRec.portalDocuments : existingFull.portalDocuments,
+          }
+        : pRec;
+      await api.saveLitigationRecord(mergedParent).catch(() => {});
+    }
+    for (const delId of ctx.supersededRecordIds || []) {
+      if (!delId || savedIdsSet.has(delId)) continue;
+      try {
+        await api.deleteLitigationRecord(delId);
+        deletedSupersededCount++;
+      } catch (err) {
+        console.warn('[GSTNoticeSync] Failed to delete superseded Sec 61 record:', delId, err);
+      }
+    }
+
     const totalSkipped = ctx.portalSkipped + ctx.backendSkipped;
-    const summaryText = `${createdCount} new • ${updatedCount} linked/updated • ${totalSkipped} skipped`;
+    const summaryText = `${createdCount} new • ${updatedCount} linked/updated${deletedSupersededCount ? ` • ${deletedSupersededCount} Sec 61 removed` : ''} • ${totalSkipped} skipped`;
 
     // Never shift client-wide lastNoticeSyncDate / lastAppealSyncDate when syncing one particular Notice or Appeal!
     if (targetClient && targetClient.gstProfile && !targetRecord) {
-      const hasNoticeSaved = savedBatchRecords.some(r => (r.category || 'Notice') === 'Notice') || scopeCategory === 'Notice';
-      const hasAppealSaved = savedBatchRecords.some(r => r.category === 'Appeal') || scopeCategory === 'Appeal';
+      const hasNoticeSaved =
+        savedBatchRecords.some(r => (r.category || 'Notice') === 'Notice') ||
+        effectiveSyncScope === 'Notice' ||
+        effectiveSyncScope === 'Both';
+      const hasAppealSaved =
+        savedBatchRecords.some(r => r.category === 'Appeal') ||
+        effectiveSyncScope === 'Appeal' ||
+        effectiveSyncScope === 'Both';
       const nextPatch: Record<string, string> = {};
       if (hasNoticeSaved) {
         nextPatch.lastNoticeSyncDate = ctx.nextDate;
@@ -765,10 +941,11 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
       nextSyncDate: ctx.nextDate,
       scannedSections: ctx.scannedSections,
       warnings: combinedWarnings,
+      skippedDetails: ctx.skippedDetails || [],
     });
     setSyncState('completed');
     setStageMessage(
-      `Saved cleanly! ${createdCount} new, ${updatedCount} linked/updated${driveArchivedCount ? `, ${driveArchivedCount} PDF(s) saved to Drive` : ''}${appealsCreatedCount ? `, ${appealsCreatedCount} Appeal + 90-day Reminder` : ''}${billedCount ? `, ${billedCount} Fee Invoice created` : ''} (${totalSkipped} skipped). Watermark: ${ctx.nextDate}`
+      `Saved cleanly! ${createdCount} new, ${updatedCount} linked/updated${deletedSupersededCount ? `, ${deletedSupersededCount} old Sec 61 removed` : ''}${driveArchivedCount ? `, ${driveArchivedCount} PDF(s) saved to Drive` : ''}${appealsCreatedCount ? `, ${appealsCreatedCount} Appeal + 90-day Reminder` : ''}${billedCount ? `, ${billedCount} Fee Invoice created` : ''} (${totalSkipped} skipped). Watermark: ${ctx.nextDate}`
     );
     if (driveArchivedCount > 0) {
       toast.success(`Notices/Orders updated & ${driveArchivedCount} PDF(s) archived to Google Drive!`);
@@ -806,14 +983,36 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
         return;
       }
 
+      if (msg.type === 'CLIENTIFY_EXTENSION_NOTICE_TAB_OPENED') {
+        if (tabOpenAckTimerRef.current) {
+          window.clearTimeout(tabOpenAckTimerRef.current);
+          tabOpenAckTimerRef.current = null;
+        }
+        setShowManualPortalHint(false);
+        setErrorText('');
+        setSyncState('syncing');
+        setStageMessage('GST Portal tab opened & filling User ID / Password... Enter CAPTCHA & click Login!');
+        return;
+      }
+
       if (msg.type === 'CLIENTIFY_EXTENSION_NOTICE_PROGRESS') {
+        if (tabOpenAckTimerRef.current) {
+          window.clearTimeout(tabOpenAckTimerRef.current);
+          tabOpenAckTimerRef.current = null;
+        }
+        setShowManualPortalHint(false);
         setErrorText('');
         setSyncState('syncing');
         setStageMessage(msg.stageMessage || 'Fetching GST Notices & Orders...');
         return;
       }
 
-      if (msg.type === 'CLIENTIFY_EXTENSION_NOTICE_ERROR') {
+      if (msg.type === 'CLIENTIFY_EXTENSION_NOTICE_ERROR' || msg.type === 'CLIENTIFY_EXTENSION_ERROR') {
+        if (tabOpenAckTimerRef.current) {
+          window.clearTimeout(tabOpenAckTimerRef.current);
+          tabOpenAckTimerRef.current = null;
+        }
+        setShowManualPortalHint(true);
         setSyncState('error');
         if (msg.errorCode === 'INVALID_CREDENTIALS') {
           setBatchRunning(false);
@@ -882,6 +1081,23 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
           const data = normRes.data || {};
           const rawItems = Array.isArray(data.recordsToSave) ? data.recordsToSave : [];
           const stats = data.stats || {};
+          const mergedSkippedMap = new Map<string, { referenceNo?: string; date?: string; reason?: string }>();
+          [
+            ...(Array.isArray(msg.extracted?.skippedItems) ? msg.extracted.skippedItems : []),
+            ...(Array.isArray(data.skippedItems) ? data.skippedItems : []),
+          ].forEach((s: any) => {
+            if (!s) return;
+            const k = `${String(s.referenceNo || '').trim().toUpperCase()}|${String(s.reason || '').trim()}`;
+            if (!mergedSkippedMap.has(k)) {
+              mergedSkippedMap.set(k, {
+                referenceNo: s.referenceNo || s.caseId || 'Case',
+                date: s.date || '',
+                reason: s.reason || 'Skipped',
+              });
+            }
+          });
+          const mergedSkippedDetails = Array.from(mergedSkippedMap.values());
+          setShowSkippedDetails(false);
           const ctx = {
             targetClient,
             portalGstin,
@@ -894,6 +1110,10 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
             previousSyncDate: stats.previousSyncDate || effectiveCutoffDate,
             scannedSections: msg.extracted?.scannedSections || [],
             warnings: msg.extracted?.stepWarnings || [],
+            skippedDetails: mergedSkippedDetails,
+            supersededRecordIds: Array.isArray(data.supersededRecordIds) ? data.supersededRecordIds : [],
+            supersededNotices: Array.isArray(data.supersededNotices) ? data.supersededNotices : [],
+            linkedParentNoticeUpdates: Array.isArray(data.linkedParentNoticeUpdates) ? data.linkedParentNoticeUpdates : [],
           };
 
           if (rawItems.length === 0) {
@@ -959,9 +1179,9 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
               matchReason: it.matchReason || '',
               hasOrderStage: Boolean(it.hasOrderStage),
               orderOutcome: outcome,
-              createAppealOnDemand: Boolean(
-                !alreadyHasAppeal && it.hasOrderStage && outcome === 'Demand' && cat === 'Notice'
-              ),
+              // Keep unappealed Demand Orders strictly on Demand Orders page by default;
+              // Appeal Pending is created only when user chooses "Challenge in First Appeal" (or explicitly checks this toggle).
+              createAppealOnDemand: Boolean(alreadyHasAppeal && false),
               dueDateValue: it.record?.dueDate || '',
               dueDateUpdated: Boolean(it.dueDateUpdated),
               taxPeriodValue: it.record?.taxPeriod || '',
@@ -1009,9 +1229,67 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
       window.removeEventListener('focus', pingExt);
       window.clearTimeout(t);
     };
-  }, [isOpen, selectedClient, gstClients, effectiveCutoffDate, forceFullResync, autoLogoutAfterSync, autoFillOnOpen, autoBillOnSync, autoSaveBatchResults, clearCookies, targetRecord, scopeCategory, consolidatedRecords, batchRunning, batchQueueIds, batchIndex]);
+  }, [isOpen, selectedClient, gstClients, effectiveCutoffDate, forceFullResync, autoLogoutAfterSync, autoFillOnOpen, autoBillOnSync, autoSaveBatchResults, clearCookies, targetRecord, scopeCategory, effectiveSyncScope, consolidatedRecords, batchRunning, batchQueueIds, batchIndex]);
 
   if (!isOpen || typeof document === 'undefined') return null;
+
+  const openFallbackPortalTab = (reasonMessage: string, clientOverride?: Client | null) => {
+    const activeClient = clientOverride || selectedClient;
+    const loginId = (activeClient?.gstProfile?.username || activeClient?.gstProfile?.gstin || '').trim();
+    if (loginId && typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(loginId).catch(() => {});
+    }
+    const openedWin = window.open('https://services.gst.gov.in/services/login', '_blank', 'noopener,noreferrer');
+    if (openedWin) {
+      setSyncState('idle');
+      setErrorText('');
+      setStageMessage(reasonMessage);
+      toast.info('GST Portal opened in new tab. Login karein, phir "Already Logged In? Sync Open Tab" dabayein.');
+    } else {
+      setSyncState('error');
+      setErrorText(`${reasonMessage} (Browser popup blocked — niche "Open GST Portal Tab Manually" button par click karein.)`);
+      toast.warning('Extension ne tab nahi khola aur browser ne popup block kar diya — "Open GST Portal Tab Manually" dabayein.');
+    }
+  };
+
+  const dispatchNoticeOpenWithFallback = (clientObj: Client | null, explicitCutoff?: string) => {
+    if (tabOpenAckTimerRef.current) {
+      window.clearTimeout(tabOpenAckTimerRef.current);
+      tabOpenAckTimerRef.current = null;
+    }
+    setShowManualPortalHint(false);
+
+    const isExtReady =
+      extensionInstalled ||
+      (typeof document !== 'undefined' && Boolean(document.documentElement?.dataset?.clientifyExtVersion));
+
+    if (!isExtReady) {
+      openFallbackPortalTab(
+        'Extension connected nahi hai — GST Portal naye tab me khol diya gaya hai (User ID copied). Auto-fill & Auto-fetch ke liye Extension ZIP install / reload karein, ya login karke "Already Logged In? Sync Open Tab" dabayein.',
+        clientObj
+      );
+      return;
+    }
+
+    window.postMessage(
+      {
+        type: 'CLIENTIFY_EXTENSION_OPEN_NOTICE_LOGIN',
+        payload: buildPayloadForClient(clientObj, explicitCutoff),
+      },
+      '*'
+    );
+
+    // Never hijack or open a duplicate blank tab via delayed window.open!
+    // Unlock retry/manual button after 3s if no ack arrives so UI never stays frozen.
+    tabOpenAckTimerRef.current = window.setTimeout(() => {
+      tabOpenAckTimerRef.current = null;
+      setSyncState('idle');
+      setShowManualPortalHint(true);
+      setStageMessage(
+        'Extension se naya tab confirmation nahi mili — agar tab nahi khula hai to edge://extensions me Clientify extension Reload ↻ + page F5 refresh karein, ya "Open Manually ↗" click karein.'
+      );
+    }, 3000);
+  };
 
   const handleStartBatchQueue = () => {
     const queue = batchSelectedIds.filter(id => gstClients.some(c => c.id === id));
@@ -1035,13 +1313,7 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
     setStageMessage(
       `Batch Queue (1/${queue.length}): Opening GST Portal for ${firstClient.tradeName || firstClient.legalName}... Solve CAPTCHA & click Login.`
     );
-    window.postMessage(
-      {
-        type: 'CLIENTIFY_EXTENSION_OPEN_NOTICE_LOGIN',
-        payload: buildPayloadForClient(firstClient, cutoff),
-      },
-      '*'
-    );
+    dispatchNoticeOpenWithFallback(firstClient, cutoff);
   };
 
   const handleOpenLoginAndSync = () => {
@@ -1060,13 +1332,7 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
           ? 'Opening GST Portal & filling User ID / Password... Solve CAPTCHA & click Login; Clientify fetches only after last synced date!'
           : 'Opening GST Portal... Log in & wait 5s for incremental Notice/Order fetch!'
     );
-    window.postMessage(
-      {
-        type: 'CLIENTIFY_EXTENSION_OPEN_NOTICE_LOGIN',
-        payload: buildPayloadForClient(selectedClient),
-      },
-      '*'
-    );
+    dispatchNoticeOpenWithFallback(selectedClient);
   };
 
   const handleSyncActiveTab = () => {
@@ -1106,9 +1372,11 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
               <h3 className="text-base font-black tracking-tight">
                 {targetRecord
                   ? `Fetch Updates for Case ${targetRecord.referenceNo || targetRecord.oioRefNo}`
-                  : scopeCategory === 'Appeal'
-                    ? 'GST Portal Appeal, Hearing & Order Auto-Sync'
-                    : 'GST Portal Notice, Reply & Order Auto-Sync'}
+                  : effectiveSyncScope === 'Both'
+                    ? 'GST Portal Notice + Appeal Complete Auto-Sync'
+                    : effectiveSyncScope === 'Appeal'
+                      ? 'GST Portal Appeal, Hearing & Order Auto-Sync'
+                      : 'GST Portal Notice, Reply & Order Auto-Sync'}
               </h3>
             </div>
             <p className="text-[11px] text-indigo-200 mt-0.5">
@@ -1228,9 +1496,11 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
                     <option value="">-- Choose GST Client --</option>
                     {filteredClients.map(c => {
                       const lastDt =
-                        scopeCategory === 'Appeal'
+                        effectiveSyncScope === 'Appeal'
                           ? c.gstProfile?.lastAppealSyncDate || c.gstProfile?.lastNoticeSyncDate
-                          : c.gstProfile?.lastNoticeSyncDate;
+                          : effectiveSyncScope === 'Both'
+                            ? ([c.gstProfile?.lastNoticeSyncDate, c.gstProfile?.lastAppealSyncDate].filter(Boolean).sort()[0] || '')
+                            : c.gstProfile?.lastNoticeSyncDate;
                       return (
                         <option key={c.id} value={c.id}>
                           {(c.tradeName || c.legalName)} • {c.gstProfile?.gstin}
@@ -1347,11 +1617,52 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
 
           {/* Cutoff & Options */}
           {syncState !== 'review' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-3">
+              {!targetRecord && (
+                <div className="p-3 rounded-2xl border border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-indigo-950/20 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                      Kya Sync Karna Hai? (Sync Scope)
+                    </span>
+                    <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                      Choose Notices Only, Appeals Only, or Both
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {[
+                      { id: 'Notice' as const, label: 'Notices Only', desc: 'ASMT-10, 73, 74, 125 & Orders' },
+                      { id: 'Appeal' as const, label: 'Appeals Only', desc: 'Appeal Admitted, APL-04 & PH' },
+                      { id: 'Both' as const, label: 'Both (Notice + Appeal)', desc: 'Complete Litigation & Auto-Link' },
+                    ].map(opt => {
+                      const active = syncScope === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={busy || batchRunning}
+                          onClick={() => setSyncScope(opt.id)}
+                          className={`text-left px-3 py-2 rounded-xl border transition-all cursor-pointer disabled:opacity-50 ${
+                            active
+                              ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-300'
+                          }`}
+                        >
+                          <div className="text-xs font-black leading-tight">{opt.label}</div>
+                          <div className={`text-[10px] mt-0.5 ${active ? 'text-indigo-100' : 'text-slate-400'}`}>
+                            {opt.desc}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {!targetRecord && (
                 <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-2">
                   <label className="text-[10px] font-black uppercase text-slate-500 block">
-                    Fetch Feed After Date (Auto-checks Appeal Personal Hearings & Reminders)
+                    Fetch New Portal Activity After Date
                   </label>
                   <input
                     type="date"
@@ -1368,6 +1679,9 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
                     />
                     <span>Force Full Re-Sync (Ignore last fetched date)</span>
                   </label>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                    Last date ke baad jo bhi naya Notice / Hearing / Order aayega use open karke related Notice/Appeal se match karke attach karega.
+                  </p>
                 </div>
               )}
 
@@ -1418,6 +1732,7 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
                     <span>Auto-Save Confident Drop / Demand Results (Skip Manual Review in Batch)</span>
                   </label>
                 )}
+              </div>
               </div>
             </div>
           )}
@@ -1473,14 +1788,22 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
               ) : (
                 <button
                   type="button"
-                  disabled={!extensionInstalled || busy || (!selectedClient && !targetRecord)}
+                  disabled={busy || (!selectedClient && !targetRecord)}
                   onClick={handleOpenLoginAndSync}
                   className="flex-1 min-w-[210px] h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 shadow-sm"
                 >
                   <span>
                     {targetRecord
-                      ? 'Auto-Login & Fetch This Case (Replies / Orders)'
-                      : `Auto-Login & Fetch New ${scopeCategory}s / Orders`}
+                      ? extensionInstalled
+                        ? 'Auto-Login & Fetch This Case (Replies / Orders)'
+                        : 'Open GST Portal & Fetch This Case'
+                      : extensionInstalled
+                        ? effectiveSyncScope === 'Both'
+                          ? 'Auto-Login & Fetch Notices + Appeals'
+                          : `Auto-Login & Fetch ${effectiveSyncScope}s / Orders`
+                        : effectiveSyncScope === 'Both'
+                          ? 'Open GST Portal & Sync Notices + Appeals'
+                          : `Open GST Portal & Sync ${effectiveSyncScope}s`}
                   </span>
                 </button>
               )}
@@ -1508,20 +1831,51 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
           {/* Stage Status */}
           {stageMessage && (
             <div
-              className={`p-3 rounded-2xl border text-xs font-bold ${
+              className={`p-3 rounded-2xl border text-xs font-bold flex flex-wrap items-center justify-between gap-2 ${
                 syncState === 'completed'
                   ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 text-emerald-800 dark:text-emerald-200'
                   : 'bg-indigo-50 dark:bg-indigo-950/30 border-indigo-200 text-indigo-800 dark:text-indigo-200'
               }`}
             >
-              {busy && <i className="fas fa-circle-notch fa-spin mr-2" />}
-              {stageMessage}
+              <span className="flex-1 min-w-[220px]">
+                {busy && <FaIcon className="fas fa-circle-notch fa-spin mr-2" />}
+                {stageMessage}
+              </span>
+              {showManualPortalHint && syncState !== 'review' && syncState !== 'completed' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openFallbackPortalTab(
+                      'Manual GST Portal tab khol diya hai — login karke "Already Logged In? Sync Open Tab" dabayein.',
+                      selectedClient
+                    )
+                  }
+                  className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] shrink-0 cursor-pointer"
+                >
+                  Tab nahi khula? Open Manually ↗
+                </button>
+              )}
             </div>
           )}
 
           {errorText && (
-            <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 text-rose-700 dark:text-rose-300 text-xs font-bold">
-              {errorText}
+            <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 text-rose-700 dark:text-rose-300 text-xs font-bold flex flex-wrap items-center justify-between gap-2">
+              <span className="flex-1 min-w-[220px]">{errorText}</span>
+              <a
+                href="https://services.gst.gov.in/services/login"
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => {
+                  const loginId = (selectedClient?.gstProfile?.username || selectedClient?.gstProfile?.gstin || '').trim();
+                  if (loginId && typeof navigator !== 'undefined' && navigator.clipboard) {
+                    navigator.clipboard.writeText(loginId).catch(() => {});
+                    toast.success('GST User ID copied! Log in & click "Already Logged In? Sync Open Tab".');
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-black text-[11px] shrink-0"
+              >
+                Open GST Portal Tab Manually ↗
+              </a>
             </div>
           )}
 
@@ -1544,8 +1898,19 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
                   <span className="px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-800">
                     Appeals: {reviewItems.filter(r => r.record.category === 'Appeal').length}
                   </span>
+                  {pendingContext.skippedDetails && pendingContext.skippedDetails.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowSkippedDetails(s => !s)}
+                      className="px-2 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-indigo-100 cursor-pointer"
+                    >
+                      Skipped: {pendingContext.skippedDetails.length} {showSkippedDetails ? '▲' : '▼'}
+                    </button>
+                  )}
                 </div>
               </div>
+
+              {renderSkippedBreakdownPanel(pendingContext.skippedDetails)}
 
               <div className="space-y-3 max-h-[54vh] overflow-y-auto pr-1">
                 {reviewItems.map((item, idx) => {
@@ -1625,9 +1990,15 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
                                 ✓ Merged Sec 61 → Sec 73
                               </span>
                             )}
-                            {isAppealItem && (item.linkedNoticeSummary?.referenceNo || item.record.previousNoticeRef || item.record.oioRefNo) && (
+                            {isAppealItem &&
+                              (item.linkedNoticeSummary?.referenceNo ||
+                                item.record.previousNoticeRef ||
+                                (item.record.oioRefNo && item.record.oioRefNo !== item.record.referenceNo)) && (
                               <span className="px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-bold">
-                                Merged Notice: {item.linkedNoticeSummary?.referenceNo || item.record.previousNoticeRef || item.record.oioRefNo}
+                                Merged Notice:{' '}
+                                {item.linkedNoticeSummary?.referenceNo ||
+                                  item.record.previousNoticeRef ||
+                                  item.record.oioRefNo}
                               </span>
                             )}
                           </div>
@@ -1806,6 +2177,7 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
                           {docList.map((pd, pIdx) => (
                             <span
                               key={`${pd.tab}-${pIdx}`}
+                              title={pd.fileName || pd.title || pd.tab}
                               className={`px-2 py-0.5 rounded border ${
                                 pd.dataUrl
                                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
@@ -1854,7 +2226,7 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
                                           ? {
                                               ...x,
                                               orderOutcome: 'Demand',
-                                              createAppealOnDemand: (x.record.category || 'Notice') === 'Notice',
+                                              createAppealOnDemand: false,
                                             }
                                           : x
                                       )
@@ -1866,7 +2238,7 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
                                       : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200'
                                   }`}
                                 >
-                                  ⚠ Demand Order ({isAppealItem ? 'Demand Sustained' : 'Appeal U/s 107 Needed'})
+                                  ⚠ Demand Order ({isAppealItem ? 'Demand Sustained' : 'Save to Demand Orders'})
                                 </button>
                               </div>
                             </div>
@@ -1985,10 +2357,17 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
                   <div className="text-lg font-black text-emerald-600">{resultSummary.updatedCount}</div>
                   <div className="text-[10px] font-bold uppercase text-slate-400">Reply/Order Linked</div>
                 </div>
-                <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70">
-                  <div className="text-lg font-black text-slate-500">{resultSummary.skippedCount}</div>
-                  <div className="text-[10px] font-bold uppercase text-slate-400">Skipped (Old)</div>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSkippedDetails(s => !s)}
+                  className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 hover:border-indigo-300 transition-colors cursor-pointer text-center"
+                  title="Click to inspect which items were skipped & why"
+                >
+                  <div className="text-lg font-black text-slate-600 dark:text-slate-300">{resultSummary.skippedCount}</div>
+                  <div className="text-[10px] font-bold uppercase text-indigo-600 dark:text-indigo-400">
+                    Skipped {resultSummary.skippedDetails?.length ? (showSkippedDetails ? '▲' : '▼ Details') : ''}
+                  </div>
+                </button>
                 <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70">
                   <div className="text-lg font-black text-rose-600">{resultSummary.appealsCreatedCount}</div>
                   <div className="text-[10px] font-bold uppercase text-slate-400">Appeals Queued</div>
@@ -2004,6 +2383,7 @@ export const GSTNoticeSyncModal: React.FC<GSTNoticeSyncModalProps> = ({
                   <span className="font-mono text-indigo-600">{formatDate(resultSummary.nextSyncDate)}</span>
                 </p>
               )}
+              {renderSkippedBreakdownPanel(resultSummary.skippedDetails)}
               {resultSummary.warnings && resultSummary.warnings.length > 0 && (
                 <ul className="text-[11px] text-amber-700 dark:text-amber-300 list-disc pl-4">
                   {resultSummary.warnings.map((w, i) => (

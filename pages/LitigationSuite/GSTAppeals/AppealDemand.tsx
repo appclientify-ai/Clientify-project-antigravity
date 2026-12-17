@@ -17,14 +17,24 @@ import ViewControl from '../../../components/ViewControl';
 import { ExportImportMenu } from '../../../components/ExportImportMenu';
 import { TableFilter } from '../../../components/TableFilter';
 import { exportToCSV, printList } from '../../../exportUtils';
-import { parseCSVLine, findExistingLitigationRecord } from '../../../services/litigationImportHelper';
+import { parseCSVLine, findExistingLitigationRecord, findLinkedEscalationForAppeal } from '../../../services/litigationImportHelper';
+import { syncParentNoticeOnAppealRelief } from '../../../services/litigationAutomationService';
+import FaIcon from '../../../components/FaIcon';
+import LitigationActionDropdown from '../../../components/LitigationActionDropdown';
 
 const AppealDemand: React.FC = () => {
   const queryClient = useQueryClient();
 
   const { data: pageData, isLoading: isPageLoading } = useModuleData('gst_appeal_demand');
+  const { data: fullLitData } = useModuleData<{ clients: Client[]; litigation: LitigationRecord[] }>(
+    'litigation_filing_page_data'
+  );
 
   const allRecords = useMemo(() => pageData?.litigation || [], [pageData]);
+  const allLitigation = useMemo(
+    () => (fullLitData?.litigation?.length ? fullLitData.litigation : allRecords),
+    [fullLitData, allRecords]
+  );
   const clients = useMemo(() => pageData?.clients || [], [pageData]);
   const records = useMemo(() => allRecords, [allRecords]);
   const isLoading = isPageLoading && !pageData;
@@ -56,6 +66,9 @@ const AppealDemand: React.FC = () => {
   const refreshData = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['gst_appeal_demand'] });
     queryClient.invalidateQueries({ queryKey: ['gst_appeal_pending'] });
+    queryClient.invalidateQueries({ queryKey: ['gst_appeal_drop'] });
+    queryClient.invalidateQueries({ queryKey: ['gst_notice_demand'] });
+    queryClient.invalidateQueries({ queryKey: ['gst_notice_drop'] });
     queryClient.invalidateQueries({ queryKey: ['litigation_filing_page_data'] });
     queryClient.invalidateQueries({ queryKey: ['litigationRecords'] });
     queryClient.invalidateQueries({ queryKey: ['tribunal_records'] });
@@ -96,15 +109,32 @@ const AppealDemand: React.FC = () => {
         delete (recordToSave as any)._id;
       }
 
+      let savedEsc: LitigationRecord | null = null;
       if (targetCat === 'Tribunal') {
-        await api.saveTribunalRecord({ ...recordToSave, category: 'Tribunal' });
+        savedEsc = await api.saveTribunalRecord({ ...recordToSave, category: 'Tribunal' });
         toast.success('Matter successfully escalated to GSTAT Tribunal Pending!');
       } else if (targetCat === 'HighCourt' || (targetCat as string) === 'High Court') {
-        await api.saveHighCourtRecord({ ...recordToSave, category: 'HighCourt' });
+        savedEsc = await api.saveHighCourtRecord({ ...recordToSave, category: 'HighCourt' });
         toast.success('Matter successfully escalated to High Court Pending!');
       } else {
-        await api.saveLitigationRecord({ ...recordToSave, category: 'Appeal' });
-        toast.success(selectedRecord?.id && !isReissueMode ? 'Demand record updated' : 'Record saved successfully');
+        const savedAppeal = await api.saveLitigationRecord({ ...recordToSave, category: 'Appeal' });
+        const shiftedNotice =
+          savedAppeal.status === 'Drop' && !savedAppeal.isDemandPaid
+            ? await syncParentNoticeOnAppealRelief(savedAppeal, allLitigation).catch(() => null)
+            : null;
+        toast.success(
+          shiftedNotice
+            ? 'Appeal relief recorded & linked Demand Order shifted to Drop (Relief in Appeal)'
+            : selectedRecord?.id && !isReissueMode
+              ? 'Demand record updated'
+              : 'Record saved successfully'
+        );
+      }
+      if ((targetCat === 'Tribunal' || targetCat === 'HighCourt') && isReissueMode && selectedRecord?.id && savedEsc?.referenceNo) {
+        await api.saveLitigationRecord({
+          ...selectedRecord,
+          tioRefNo: selectedRecord.tioRefNo || savedEsc.referenceNo,
+        }).catch(() => {});
       }
 
       setIsModalOpen(false);
@@ -127,7 +157,7 @@ const AppealDemand: React.FC = () => {
       }
       await api.saveLitigationRecord(updated);
       refreshData();
-      toast.success('Status updated');
+      toast.success(isPaid ? 'Appeal demand recorded as paid & closed' : 'Status updated');
     } catch {
       toast.error("Status update failed.");
     }
@@ -135,6 +165,73 @@ const AppealDemand: React.FC = () => {
   };
 
   const sections = useMemo(() => Array.from(new Set(records.map(r => r.section).filter((s): s is string => Boolean(s)))).sort(), [records]);
+
+  const renderAppealSustainControl = (rec: LitigationRecord) => {
+    const linkedEsc = findLinkedEscalationForAppeal(rec, allLitigation);
+    const escLabel =
+      linkedEsc?.category === 'HighCourt'
+        ? 'Challenged in HC (WP)'
+        : linkedEsc?.category === 'Tribunal'
+          ? 'Challenged in GSTAT'
+          : 'Sustained Demand';
+    const escVariant =
+      linkedEsc?.category === 'HighCourt'
+        ? 'purple'
+        : linkedEsc?.category === 'Tribunal'
+          ? 'indigo'
+          : 'amber';
+    const escSub = linkedEsc
+      ? `${linkedEsc.status}${linkedEsc.referenceNo ? ` • ${linkedEsc.referenceNo}` : ''}`
+      : undefined;
+    return (
+      <LitigationActionDropdown
+        label={escLabel}
+        subLabel={escSub}
+        variant={escVariant}
+        title="Select escalation or settlement option"
+        options={[
+          {
+            label: 'Escalate to GSTAT Tribunal',
+            description: 'File Second Appeal before GSTAT',
+            icon: '🏛️',
+            tone: 'indigo',
+            onSelect: () => {
+              setTargetCategory('Tribunal');
+              setIsReissueMode(true);
+              setSelectedRecord(rec);
+              setIsModalOpen(true);
+            },
+          },
+          {
+            label: 'Escalate to High Court (WP)',
+            description: 'File Writ Petition before High Court',
+            icon: '⚖️',
+            tone: 'purple',
+            onSelect: () => {
+              setTargetCategory('HighCourt');
+              setIsReissueMode(true);
+              setSelectedRecord(rec);
+              setIsModalOpen(true);
+            },
+          },
+          {
+            label: 'Mark Demand Paid & Closed',
+            description: 'Record payment & move to settled archive',
+            icon: '💰',
+            tone: 'emerald',
+            onSelect: () => updateRecordStatus(rec, 'Drop', true),
+          },
+          {
+            label: 'Revert to Appeal Filed',
+            description: 'Move back to Appeal Admitted / Hearing stage',
+            icon: '↩️',
+            tone: 'amber',
+            onSelect: () => updateRecordStatus(rec, 'Filed'),
+          },
+        ]}
+      />
+    );
+  };
 
   const filteredRecords = useMemo(() => {
     const s = search.toLowerCase().trim();
@@ -317,7 +414,7 @@ const AppealDemand: React.FC = () => {
             title="Auto-Login & Fetch Appeals, Replies & Orders via Chrome/Edge Extension"
             className="h-9 bg-emerald-600 hover:bg-emerald-700 text-white font-bold tracking-wide px-2.5 sm:px-3 rounded-lg shadow-2xs transition-all text-xs flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95"
           >
-            <i className="fas fa-cloud-download-alt text-[11px]" />
+            <FaIcon className="fas fa-cloud-download-alt text-[11px]" />
             <span className="whitespace-nowrap">Sync Portal</span>
           </button>
         </div>
@@ -381,41 +478,7 @@ const AppealDemand: React.FC = () => {
                     </div>
 
                     <div className="flex items-center justify-between pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => updateRecordStatus(rec, 'Drop', true)}
-                          className="px-2.5 py-1 rounded-lg text-xs font-bold uppercase tracking-wider bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 transition-all cursor-pointer"
-                        >
-                          Paid
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setTargetCategory('Tribunal');
-                            setIsReissueMode(true);
-                            setSelectedRecord(rec);
-                            setIsModalOpen(true);
-                          }}
-                          className="px-2.5 py-1 rounded-lg text-xs font-bold uppercase tracking-wider bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 transition-all cursor-pointer"
-                          title="Escalate to GSTAT Tribunal"
-                        >
-                          GSTAT
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setTargetCategory('HighCourt');
-                            setIsReissueMode(true);
-                            setSelectedRecord(rec);
-                            setIsModalOpen(true);
-                          }}
-                          className="px-2.5 py-1 rounded-lg text-xs font-bold uppercase tracking-wider bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 hover:bg-purple-100 transition-all cursor-pointer"
-                          title="Escalate to High Court (WP)"
-                        >
-                          HC (WP)
-                        </button>
-                      </div>
+                      {renderAppealSustainControl(rec)}
 
                       <div className="flex items-center gap-1.5">
                         <button
@@ -424,7 +487,7 @@ const AppealDemand: React.FC = () => {
                           title="Fetch Reply / Order Updates for This Appeal from GST Portal"
                           className="h-7 w-7 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 flex items-center justify-center transition-all cursor-pointer active:scale-95 shrink-0"
                         >
-                          <i className="fas fa-sync-alt text-[10px]" />
+                          <FaIcon className="fas fa-sync-alt text-[10px]" />
                         </button>
                         <LitigationDocButton record={rec} onClick={setDocModalRecord} />
                         <button 
@@ -473,7 +536,7 @@ const AppealDemand: React.FC = () => {
                   <th className="px-3 py-2.5 min-w-[110px] whitespace-nowrap">Order Date</th>
                   <th className="px-3 py-2.5 min-w-[170px] text-center whitespace-nowrap">Next Phase Option</th>
                   <th className="px-3 py-2.5 min-w-[150px]">Remark</th>
-                  <th className="sticky top-0 right-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2.5 text-right w-[156px] min-w-[156px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)] border-b border-slate-200/90 dark:border-slate-700/90">Actions</th>
+                  <th className="sticky top-0 right-0 z-40 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2.5 text-right w-[156px] min-w-[156px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)] border-b border-slate-200/90 dark:border-slate-700/90">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
@@ -522,42 +585,7 @@ const AppealDemand: React.FC = () => {
                         </td>
                         <td className="px-3 py-2 text-center whitespace-nowrap">
                           <div className="flex flex-col items-center gap-1">
-                            <div className="flex items-center justify-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => updateRecordStatus(rec, 'Drop', true)}
-                                className="px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 transition-all cursor-pointer"
-                                title="Mark Demand Paid"
-                              >
-                                Paid
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setTargetCategory('Tribunal');
-                                  setIsReissueMode(true);
-                                  setSelectedRecord(rec);
-                                  setIsModalOpen(true);
-                                }}
-                                className="px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 transition-all cursor-pointer"
-                                title="Escalate to GSTAT Tribunal"
-                              >
-                                GSTAT
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setTargetCategory('HighCourt');
-                                  setIsReissueMode(true);
-                                  setSelectedRecord(rec);
-                                  setIsModalOpen(true);
-                                }}
-                                className="px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 hover:bg-purple-100 transition-all cursor-pointer"
-                                title="Escalate to High Court (WP)"
-                              >
-                                HC (WP)
-                              </button>
-                            </div>
+                            {renderAppealSustainControl(rec)}
                             <LitigationPortalStatusBadge record={rec} compact />
                           </div>
                         </td>
@@ -578,7 +606,7 @@ const AppealDemand: React.FC = () => {
                               title="Fetch Reply / Order Updates for This Appeal from GST Portal"
                               className="h-7 w-7 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 flex items-center justify-center transition-all cursor-pointer active:scale-95 shrink-0"
                             >
-                              <i className="fas fa-sync-alt text-[10px]" />
+                              <FaIcon className="fas fa-sync-alt text-[10px]" />
                             </button>
                             <LitigationDocButton record={rec} onClick={setDocModalRecord} />
                             <button
@@ -683,7 +711,7 @@ const AppealDemand: React.FC = () => {
                 className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors text-left cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                  <i className="fas fa-sync-alt text-xs" />
+                  <FaIcon className="fas fa-sync-alt text-xs" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="font-semibold text-emerald-700 dark:text-emerald-300 truncate">Fetch Replies / Order for This Appeal</div>

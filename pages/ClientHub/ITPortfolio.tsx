@@ -10,6 +10,7 @@ import { Client, ClientStatus, NatureOfWork } from '../../types.ts';
 import ErrorBoundary from '../../components/ErrorBoundary';
 import { toast } from 'sonner';
 import { ViewControl } from '../../components/ViewControl';
+import FaIcon from '../../components/FaIcon';
 
 const parseCSVLine = (line: string): string[] => {
   const result: string[] = [];
@@ -525,7 +526,7 @@ const ITPortfolioContent: React.FC = () => {
             className="bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold px-3 h-9 rounded-lg shadow-sm transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 whitespace-nowrap"
             title="Fetch Client Profile, Father Name, DOB, Contact & Bank Details via Extension"
           >
-            <i className="fas fa-user-check text-[11px]" />
+            <FaIcon className="fas fa-user-check text-[11px]" />
             <span>Profile Fetch (Ext)</span>
           </button>
 
@@ -538,7 +539,7 @@ const ITPortfolioContent: React.FC = () => {
             className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-3 h-9 rounded-lg shadow-sm transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 whitespace-nowrap"
             title="Fetch Filed ITR Returns & Auto-Mark AY as Filed via Browser Extension"
           >
-            <i className="fas fa-sync-alt text-[11px]" />
+            <FaIcon className="fas fa-sync-alt text-[11px]" />
             <span>ITR Fetch (Ext)</span>
           </button>
 

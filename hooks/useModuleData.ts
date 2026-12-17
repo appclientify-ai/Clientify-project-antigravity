@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '../services/api';
 import { calculateRenewalDueDate } from '../dateUtils.ts';
 import { getAllStatutoryDeadlines } from '../services/statutoryDeadlines';
+import { filterDismissedReminders } from '../services/reminderStore';
 
 export function useModuleData<T = any>(moduleKey: string, clientId?: string) {
   return useQuery<T>({
@@ -121,7 +122,7 @@ export function useModuleData<T = any>(moduleKey: string, clientId?: string) {
             origin: 'litigation',
             rawRecord: r
           }));
-          return mappedLit.sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) as unknown as T;
+          return filterDismissedReminders(mappedLit).sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) as unknown as T;
         }
         if (filter === 'Misc Work') {
           const [work, gstRegs] = await Promise.all([
@@ -150,7 +151,7 @@ export function useModuleData<T = any>(moduleKey: string, clientId?: string) {
               status: 'Query Raised',
               origin: 'gst_reg',
             }));
-          return [...mappedWork, ...mappedRegQueries].sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) as unknown as T;
+          return filterDismissedReminders([...mappedWork, ...mappedRegQueries]).sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) as unknown as T;
         }
         if (filter === 'Food License' || filter === 'Food License Renewal') {
           const licenses = await api.getFoodLicenses();
@@ -169,10 +170,10 @@ export function useModuleData<T = any>(moduleKey: string, clientId?: string) {
               expiryDate: l.expiryDate
             };
           });
-          return mappedFood.sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) as unknown as T;
+          return filterDismissedReminders(mappedFood).sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) as unknown as T;
         }
         if (filter === 'Statutory Deadlines' || filter === 'Statutory') {
-          const statutory = getAllStatutoryDeadlines(false);
+          const statutory = filterDismissedReminders(getAllStatutoryDeadlines(false));
           return statutory as unknown as T;
         }
         const [litigation, work, licenses, gstRegs] = await Promise.all([
@@ -230,7 +231,7 @@ export function useModuleData<T = any>(moduleKey: string, clientId?: string) {
             expiryDate: l.expiryDate
           };
         });
-        const combined = [...statutory, ...mappedLit, ...mappedWork, ...mappedRegQueries, ...mappedFood];
+        const combined = filterDismissedReminders([...statutory, ...mappedLit, ...mappedWork, ...mappedRegQueries, ...mappedFood]);
         return combined.sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) as unknown as T;
       }
       const items = await api.getItemsByCategory(moduleKey, true);

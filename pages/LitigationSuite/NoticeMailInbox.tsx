@@ -34,6 +34,7 @@ import { dedupeReturnChallanLogList, getQuarterMetaForMonth } from '../../shared
 import { syncDeadlineToGoogleCalendar } from '../../services/googleCalendar';
 import { formatDate } from '../../dateUtils';
 import { toast } from 'sonner';
+import FaIcon from '../../components/FaIcon';
 
 interface NoticeMailInboxProps {
   onViewChange?: (view: any) => void;
@@ -804,7 +805,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                 onClick={handleConnectGmail}
                 className="h-10 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
               >
-                <i className="fas fa-envelope-open-text mr-1.5"></i>
+                <FaIcon className="fas fa-envelope-open-text mr-1.5" />
                 Connect Monitored Gmail
               </button>
             )}
@@ -815,7 +816,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
               onClick={() => handleScanMailbox(false)}
               className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition-all flex items-center gap-2 cursor-pointer disabled:opacity-60"
             >
-              <i className={`fas ${isScanning ? 'fa-circle-notch fa-spin' : 'fa-sync-alt'}`}></i>
+              <FaIcon className={`fas ${isScanning ? 'fa-circle-notch fa-spin' : 'fa-sync-alt'}`} />
               <span>{isScanning ? 'Scanning Gmail...' : 'Auto Scan Gmail'}</span>
             </button>
 
@@ -826,7 +827,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                 className="h-10 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors cursor-pointer"
                 title="Change monitored email in Settings"
               >
-                <i className="fas fa-cog mr-1"></i>Mail Settings
+                <FaIcon className="fas fa-cog mr-1" />Mail Settings
               </button>
             )}
           </div>
@@ -980,7 +981,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
           filteredQueue.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-12 text-center space-y-3">
               <div className="w-14 h-14 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center text-2xl mx-auto">
-                <i className="fas fa-inbox"></i>
+                <FaIcon className="fas fa-inbox" />
               </div>
               <h3 className="text-sm font-black text-slate-900 dark:text-white">
                 {!isGoogleConnected || !hasReadScope
@@ -1065,13 +1066,13 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                           className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[11px] font-bold"
                           title={item.mail?.dateHeader || ''}
                         >
-                          <i className="far fa-calendar-alt mr-1 text-indigo-500"></i>
+                          <FaIcon className="far fa-calendar-alt mr-1 text-indigo-500" />
                           Mail Date: {mailDateInfo.dateText}
                           {mailDateInfo.timeText ? ` • ${mailDateInfo.timeText}` : ''}
                         </span>
                         {pdfAtt && (
                           <span className="px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">
-                            <i className="fas fa-file-pdf mr-1"></i>
+                            <FaIcon className="fas fa-file-pdf mr-1" />
                             {pdfAtt.filename}
                           </span>
                         )}
@@ -1091,7 +1092,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                         className="px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold hover:bg-emerald-100 cursor-pointer"
                         title="Send WhatsApp / Copy client alert"
                       >
-                        <i className="fab fa-whatsapp mr-1 text-[11px]"></i>Notify Client
+                        <FaIcon className="fab fa-whatsapp mr-1 text-[11px]" />Notify Client
                       </button>
                       {(lit?.dueDate || lit?.hearingDate || item.parsed.eventDate) && (
                         <button
@@ -1101,7 +1102,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                           className="px-2.5 py-1.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 text-[11px] font-bold hover:bg-indigo-100 cursor-pointer disabled:opacity-50"
                           title="Add reply/hearing deadline to Google Calendar"
                         >
-                          <i className={`fas ${calendarSyncingId === item.mail.id ? 'fa-circle-notch fa-spin' : 'fa-calendar-plus'} mr-1 text-[10px]`}></i>
+                          <FaIcon className={`fas ${calendarSyncingId === item.mail.id ? 'fa-circle-notch fa-spin' : 'fa-calendar-plus'} mr-1 text-[10px]`} />
                           Calendar
                         </button>
                       )}
@@ -1111,7 +1112,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                         rel="noopener noreferrer"
                         className="px-2.5 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-bold hover:bg-rose-100 shrink-0"
                       >
-                        <i className="fas fa-external-link-alt mr-1 text-[10px]"></i>Open Mail
+                        <FaIcon className="fas fa-external-link-alt mr-1 text-[10px]" />Open Mail
                       </a>
                     </div>
                   </div>
@@ -1261,9 +1262,9 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                             className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-sm transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                           >
                             {isBusy ? (
-                              <i className="fas fa-circle-notch fa-spin"></i>
+                              <FaIcon className="fas fa-circle-notch fa-spin" />
                             ) : (
-                              <i className="fas fa-bolt"></i>
+                              <FaIcon className="fas fa-bolt" />
                             )}
                             <span>
                               {item.recommendation.matchedRecord

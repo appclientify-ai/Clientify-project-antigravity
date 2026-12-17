@@ -16,6 +16,7 @@ import {
   LitigationBillingScope,
 } from '../services/litigationAutomationService';
 import { openWhatsAppShare } from '../services/litigationImportHelper';
+import FaIcon from './FaIcon';
 
 interface LitigationDetailModalProps {
   isOpen: boolean;
@@ -207,12 +208,12 @@ export const LitigationDetailModal: React.FC<LitigationDetailModalProps> = ({
   if (typeof document === 'undefined') return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[999999] flex items-center justify-center bg-slate-950/75 backdrop-blur-md p-3 sm:p-4 overflow-y-auto animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-[999999] flex items-start sm:items-center justify-center bg-slate-950/75 backdrop-blur-md p-3 sm:p-4 overflow-y-auto animate-in fade-in duration-200">
       <div className="w-full max-w-3xl bg-white dark:bg-slate-900 rounded-[2rem] shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col max-h-[92vh] overflow-hidden animate-in zoom-in-95 my-auto">
         
         {/* Dark Header */}
-        <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
-          <div className="min-w-0 pr-4">
+        <div className="px-5 sm:px-6 py-4 bg-slate-900 text-white flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-3 shrink-0 overflow-hidden">
+          <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 mb-1 flex-wrap">
               <span className="px-2.5 py-0.5 rounded-md bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-black text-[10px] uppercase tracking-wider">
                 {category} Case Vault
@@ -227,7 +228,7 @@ export const LitigationDetailModal: React.FC<LitigationDetailModalProps> = ({
               )}
             </div>
             {record.portalStatus && (
-              <div className="mt-1">
+              <div className="mt-1 max-w-full min-w-0">
                 <LitigationPortalStatusBadge record={record} />
               </div>
             )}
@@ -239,7 +240,7 @@ export const LitigationDetailModal: React.FC<LitigationDetailModalProps> = ({
               {record.filingNo && <span>• Filing No: <strong className="text-slate-200">{record.filingNo}</strong></span>}
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
             {(isNotice || isAppeal) && client?.gstProfile?.gstin && (
               <button
                 type="button"
@@ -247,7 +248,7 @@ export const LitigationDetailModal: React.FC<LitigationDetailModalProps> = ({
                 className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase tracking-wider transition-all shadow-md active:scale-95 flex items-center gap-1.5"
                 title="Auto-Login & Fetch Replies / Order Updates for This Case"
               >
-                <i className="fas fa-sync-alt text-[11px]" />
+                <FaIcon className="fas fa-sync-alt text-[11px]" />
                 <span className="hidden sm:inline">Fetch Case / Order</span>
               </button>
             )}
@@ -701,7 +702,7 @@ export const LitigationDetailModal: React.FC<LitigationDetailModalProps> = ({
                     }}
                     className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-black cursor-pointer flex items-center gap-1.5"
                   >
-                    <i className="fab fa-whatsapp text-xs" />
+                    <FaIcon className="fab fa-whatsapp text-xs" />
                     <span>WhatsApp Deadline Alert</span>
                   </button>
                   <a
@@ -711,7 +712,7 @@ export const LitigationDetailModal: React.FC<LitigationDetailModalProps> = ({
                     })()}
                     className="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-black cursor-pointer flex items-center gap-1.5"
                   >
-                    <i className="fas fa-envelope text-[10px]" />
+                    <FaIcon className="fas fa-envelope text-[10px]" />
                     <span>Email Draft</span>
                   </a>
                   <button
@@ -751,7 +752,7 @@ export const LitigationDetailModal: React.FC<LitigationDetailModalProps> = ({
                     }}
                     className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-black cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
                   >
-                    <i className="fas fa-file-invoice-dollar text-[10px]" />
+                    <FaIcon className="fas fa-file-invoice-dollar text-[10px]" />
                     <span>{isGeneratingFeeInv ? 'Creating...' : 'Create Fee Invoice'}</span>
                   </button>
                 </div>
@@ -832,20 +833,32 @@ export const LitigationDetailModal: React.FC<LitigationDetailModalProps> = ({
                   Portal Tabs:
                 </span>
                 {record.portalDocuments && record.portalDocuments.length > 0 ? (
-                  record.portalDocuments.map((pd, i) => (
-                    <button
-                      key={`${pd.tab}-${i}`}
-                      type="button"
-                      onClick={() => {
-                        setDocModalInitialKey(`portal_${i}_${pd.tab}`);
-                        setIsDocModalOpen(true);
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-700 text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer"
-                    >
-                      <i className={`fas ${pd.dataUrl ? 'fa-file-pdf text-rose-500' : 'fa-file-alt text-indigo-500'} text-[11px]`} />
-                      <span>👁️ View {pd.title || pd.tab}</span>
-                    </button>
-                  ))
+                  record.portalDocuments.map((pd, i) => {
+                    const cleanFile = (pd.fileName || '').replace(/\.pdf$/i, '').trim();
+                    const cleanTitle = (pd.title || '').trim();
+                    const isGeneric = (v: string) =>
+                      !v || /^(notices?|orders?|replies|reply|appeals?|documents?|doc|pdf)$/i.test(v);
+                    const displayName = !isGeneric(cleanFile)
+                      ? cleanFile
+                      : !isGeneric(cleanTitle)
+                        ? cleanTitle
+                        : `${pd.tab || 'Document'} ${i + 1}`;
+                    return (
+                      <button
+                        key={`${pd.tab}-${i}`}
+                        type="button"
+                        onClick={() => {
+                          setDocModalInitialKey(`portal_${i}_${pd.tab}`);
+                          setIsDocModalOpen(true);
+                        }}
+                        title={pd.fileName || pd.title || pd.tab}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-700 text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer max-w-[260px]"
+                      >
+                        <FaIcon className={`fas ${pd.dataUrl ? 'fa-file-pdf text-rose-500' : 'fa-file-alt text-indigo-500'} text-[11px]`} />
+                        <span className="truncate">{pd.tab ? `${pd.tab}: ` : ''}{displayName}</span>
+                      </button>
+                    );
+                  })
                 ) : (
                   <>
                     {record.intimationDocData && (
@@ -890,17 +903,17 @@ export const LitigationDetailModal: React.FC<LitigationDetailModalProps> = ({
             ) : null}
           </div>
 
-          {/* Preceding History / Escalation Trail */}
-          {(record.isReissued || record.previousNoticeRef || record.previousNoticeSection || record.oioRefNo || record.aioArn) && (
+          {/* Preceding History / Escalation Trail & Complete Litigation Dates */}
+          {(record.isReissued || record.previousNoticeRef || record.previousNoticeSection || record.oioRefNo || record.aioArn || record.priorNoticeDate || record.priorReplyDate || record.appealFiledDate || record.appealOrderDate) && (
             <div className="bg-indigo-50/70 p-4 rounded-2xl border border-indigo-200/80 space-y-2">
               <p className="text-[10px] font-black text-indigo-600 uppercase tracking-widest flex items-center gap-1.5">
                 <span>🔁</span>
-                <span>Preceding Case History & Escalation Trail</span>
+                <span>Full Case Chronology &amp; Escalation Dates</span>
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 bg-white p-3.5 rounded-xl border border-indigo-100">
                 {record.previousNoticeRef && (
                   <div>
-                    <p className="text-[9px] font-bold text-slate-400 uppercase">Preceding Ref No</p>
+                    <p className="text-[9px] font-bold text-slate-400 uppercase">Preceding Notice Ref</p>
                     <p className="text-xs font-black font-mono text-slate-800">{record.previousNoticeRef}</p>
                   </div>
                 )}
@@ -910,16 +923,45 @@ export const LitigationDetailModal: React.FC<LitigationDetailModalProps> = ({
                     <p className="text-xs font-black text-slate-800">Section {record.previousNoticeSection}</p>
                   </div>
                 )}
+                {record.priorNoticeDate && (
+                  <div>
+                    <p className="text-[9px] font-bold text-slate-400 uppercase">Original Notice Date</p>
+                    <p className="text-xs font-black font-mono text-slate-800">
+                      {formatDisplayDate(record.priorNoticeDate)}
+                      {record.priorNoticeDueDate ? ` (Due: ${formatDisplayDate(record.priorNoticeDueDate)})` : ''}
+                    </p>
+                  </div>
+                )}
+                {record.priorReplyDate && (
+                  <div>
+                    <p className="text-[9px] font-bold text-slate-400 uppercase">Notice Reply Date</p>
+                    <p className="text-xs font-black font-mono text-emerald-700">
+                      {formatDisplayDate(record.priorReplyDate)}
+                      {record.priorReplyRef ? ` (${record.priorReplyRef})` : ''}
+                    </p>
+                  </div>
+                )}
                 {record.oioRefNo && (
                   <div>
-                    <p className="text-[9px] font-bold text-slate-400 uppercase">Order-In-Original Ref</p>
+                    <p className="text-[9px] font-bold text-slate-400 uppercase">Order-In-Original (OIO)</p>
                     <p className="text-xs font-black font-mono text-slate-800">{record.oioRefNo} ({formatDisplayDate(record.oioDate)})</p>
                   </div>
                 )}
-                {record.aioArn && (
+                {record.appealFiledDate && (
                   <div>
-                    <p className="text-[9px] font-bold text-slate-400 uppercase">Order-In-Appeal ARN</p>
-                    <p className="text-xs font-black font-mono text-slate-800">{record.aioArn} ({formatDisplayDate(record.aioDate)})</p>
+                    <p className="text-[9px] font-bold text-slate-400 uppercase">Appeal Filed Date (APL-01)</p>
+                    <p className="text-xs font-black font-mono text-indigo-700">
+                      {formatDisplayDate(record.appealFiledDate)}
+                      {record.aioArn ? ` (${record.aioArn})` : ''}
+                    </p>
+                  </div>
+                )}
+                {(record.aioArn || record.appealOrderDate) && (
+                  <div>
+                    <p className="text-[9px] font-bold text-slate-400 uppercase">Order-In-Appeal (APL-04)</p>
+                    <p className="text-xs font-black font-mono text-slate-800">
+                      {record.aioRefNo || record.aioArn || 'APL-04'} ({formatDisplayDate(record.appealOrderDate || record.aioDate)})
+                    </p>
                   </div>
                 )}
               </div>

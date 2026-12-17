@@ -19,6 +19,7 @@ import {
   useDeleteInvoiceMutation,
   useSettleInvoiceMutation
 } from '../../../hooks/usePaginatedData';
+import FaIcon from '../../../components/FaIcon';
 
 interface InvoicesProps {
   onViewChange?: (view: string, extra?: any) => void;
@@ -1567,7 +1568,7 @@ const Invoices: React.FC<InvoicesProps> = ({ onViewChange }) => {
             className="bg-emerald-600 text-white font-bold uppercase tracking-wider px-3 sm:px-3.5 h-8 sm:h-8.5 rounded-xl shadow-xs hover:bg-emerald-700 transition-all text-xs flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
             title="Generate invoices for selected clients (Yearly / Quarterly / Monthly)"
           >
-            <i className="fas fa-layer-group text-[11px]"></i>
+            <FaIcon className="fas fa-layer-group text-[11px]" />
             <span>Batch Generate</span>
           </button>
 

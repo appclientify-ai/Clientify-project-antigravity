@@ -1085,6 +1085,7 @@ export function buildGoogleAppsScriptSource({
   noticeFolderName = 'Clientify GST Notices & Orders',
   certFolderName = 'Clientify GST Certificates',
   driveShareEmail = '',
+  sendShareNotificationEmail = false,
 }) {
   const cleanSenders = String(senderFilter || 'gst.gov.in, cbic-gst.gov.in')
     .split(',')
@@ -1110,9 +1111,80 @@ const CLIENTIFY_WEBHOOK_TOKEN = ${JSON.stringify(webhookToken)};
 const CERT_DRIVE_FOLDER = ${JSON.stringify(certFolderName || 'Clientify GST Certificates')};
 const NOTICE_DRIVE_FOLDER = ${JSON.stringify(noticeFolderName || 'Clientify GST Notices & Orders')};
 const SHARE_DRIVE_WITH_EMAIL = ${JSON.stringify(String(driveShareEmail || '').trim())};
+const SEND_DRIVE_SHARE_EMAIL = ${JSON.stringify(Boolean(sendShareNotificationEmail))};
 const GMAIL_QUERY = ${JSON.stringify(query)};
 
-function ensureFolder_(folderName) {
+function shareFolderSafelyOnce_(folder, props) {
+  if (!SHARE_DRIVE_WITH_EMAIL) return;
+  var target = String(SHARE_DRIVE_WITH_EMAIL || '').trim().toLowerCase();
+  if (!target) return;
+
+  try {
+    var owner = String(
+      (folder.getOwner() && folder.getOwner().getEmail()) ||
+      Session.getEffectiveUser().getEmail() ||
+      ''
+    ).trim().toLowerCase();
+    if (owner && owner === target) return;
+  } catch (e) {}
+
+  var propStore = props || PropertiesService.getScriptProperties();
+  var sharedMap = {};
+  try {
+    sharedMap = JSON.parse(propStore.getProperty('CLIENTIFY_SHARED_FOLDERS') || '{}') || {};
+  } catch (e) {
+    sharedMap = {};
+  }
+  var cacheKey = folder.getId() + ':' + target;
+  if (sharedMap[cacheKey]) return;
+
+  try {
+    var editors = folder.getEditors() || [];
+    for (var i = 0; i < editors.length; i++) {
+      if (String(editors[i].getEmail() || '').trim().toLowerCase() === target) {
+        sharedMap[cacheKey] = true;
+        propStore.setProperty('CLIENTIFY_SHARED_FOLDERS', JSON.stringify(sharedMap));
+        return;
+      }
+    }
+  } catch (e) {}
+
+  // Never trigger "has invited you to contribute to the following shared folder" unless explicitly enabled.
+  if (!SEND_DRIVE_SHARE_EMAIL) {
+    try {
+      var permResp = UrlFetchApp.fetch(
+        'https://www.googleapis.com/drive/v3/files/' +
+          encodeURIComponent(folder.getId()) +
+          '/permissions?sendNotificationEmail=false&supportsAllDrives=true',
+        {
+          method: 'post',
+          contentType: 'application/json',
+          headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+          payload: JSON.stringify({
+            role: 'writer',
+            type: 'user',
+            emailAddress: SHARE_DRIVE_WITH_EMAIL
+          }),
+          muteHttpExceptions: true
+        }
+      );
+      var code = permResp.getResponseCode();
+      if ((code >= 200 && code < 300) || code === 403) {
+        sharedMap[cacheKey] = true;
+        propStore.setProperty('CLIENTIFY_SHARED_FOLDERS', JSON.stringify(sharedMap));
+      }
+    } catch (e) {}
+    return;
+  }
+
+  try {
+    folder.addEditor(SHARE_DRIVE_WITH_EMAIL);
+    sharedMap[cacheKey] = true;
+    propStore.setProperty('CLIENTIFY_SHARED_FOLDERS', JSON.stringify(sharedMap));
+  } catch (e) {}
+}
+
+function ensureFolder_(folderName, props) {
   var folder;
   const it = DriveApp.getFoldersByName(folderName);
   if (it.hasNext()) {
@@ -1120,9 +1192,7 @@ function ensureFolder_(folderName) {
   } else {
     folder = DriveApp.createFolder(folderName);
   }
-  if (SHARE_DRIVE_WITH_EMAIL) {
-    try { folder.addEditor(SHARE_DRIVE_WITH_EMAIL); } catch (e) {}
-  }
+  shareFolderSafelyOnce_(folder, props);
   return folder;
 }
 
@@ -1150,8 +1220,16 @@ function checkGstInboxEvery10Min() {
   sentIds.forEach(function (id) { sentSet[id] = true; });
 
   const threads = GmailApp.search(GMAIL_QUERY, 0, 50);
-  const certFolder = ensureFolder_(CERT_DRIVE_FOLDER);
-  const noticeFolder = ensureFolder_(NOTICE_DRIVE_FOLDER);
+  var certFolder = null;
+  var noticeFolder = null;
+  function getCertFolder_() {
+    if (!certFolder) certFolder = ensureFolder_(CERT_DRIVE_FOLDER, props);
+    return certFolder;
+  }
+  function getNoticeFolder_() {
+    if (!noticeFolder) noticeFolder = ensureFolder_(NOTICE_DRIVE_FOLDER, props);
+    return noticeFolder;
+  }
 
   const payloadMsgs = [];
   const newlySentIds = [];
@@ -1194,12 +1272,12 @@ function checkGstInboxEvery10Min() {
 
         if (isPdfOrImg && size > 0 && size <= 10 * 1024 * 1024) {
           if (isCert) {
-            var cSaved = saveAttachmentIfNew_(certFolder, 'REG06', att);
+            var cSaved = saveAttachmentIfNew_(getCertFolder_(), 'REG06', att);
             entry.driveId = cSaved.driveId;
             entry.driveUrl = cSaved.driveUrl;
             entry.filename = cSaved.filename;
           } else if (isLitigation) {
-            var nSaved = saveAttachmentIfNew_(noticeFolder, isOrder ? 'ORDER' : 'NOTICE', att);
+            var nSaved = saveAttachmentIfNew_(getNoticeFolder_(), isOrder ? 'ORDER' : 'NOTICE', att);
             entry.driveId = nSaved.driveId;
             entry.driveUrl = nSaved.driveUrl;
             entry.filename = nSaved.filename;
@@ -1301,6 +1379,7 @@ export async function generateMailWebhookScript(req, res) {
       String(existingSettings?.monitorSenderFilter || '').trim() || 'gst.gov.in, cbic-gst.gov.in';
     const driveShareEmail =
       String(existingSettings?.driveEmail || '').trim();
+    const sendShareNotificationEmail = Boolean(existingSettings?.sendDriveShareEmail === true);
 
     const appsScriptCode = buildGoogleAppsScriptSource({
       webhookUrl,
@@ -1309,6 +1388,7 @@ export async function generateMailWebhookScript(req, res) {
       noticeFolderName,
       certFolderName,
       driveShareEmail,
+      sendShareNotificationEmail,
     });
 
     return res.status(200).json({

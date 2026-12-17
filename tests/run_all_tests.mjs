@@ -34,10 +34,13 @@ import {
   processWebhookMessagesForTenant,
 } from '../backend/src/controllers/gstMailWebhook.controller.js';
 import {
+  buildAppealReliefRemark,
   buildLitigationDeadlineAlertMessage,
+  buildParentNoticeAppealReliefPatch,
   calculateStatutoryAppealPreDeposit,
   computeDueDateDaysLeft,
   findExistingLitigationInvoice,
+  findLinkedParentNoticeForAppeal,
   getDefaultLitigationBillingRules,
   mergeLitigationBillingRules,
 } from '../shared/litigationHelpers.js';
@@ -3984,6 +3987,1437 @@ assert.ok(
   remItemsCtrlSrc.includes("status: { $in: ['Pending', 'Filed'] }") &&
   remItemsCtrlSrc.includes('Boolean(r.hearingDate)'),
   'Reminders litigation controller must include Filed Notices & Appeals that have Personal Hearing dates'
+);
+
+// 39) Regression test: Drive folder sharing must NOT send "has invited you to contribute to the following shared folder" emails repeatedly
+const silentShareScript = buildGoogleAppsScriptSource({
+  webhookUrl: 'https://clientifyoffice.onrender.com/api/gst/mail-webhook',
+  webhookToken: 'tok_silent_share_test',
+  driveShareEmail: 'clientifyoffice@gmail.com',
+});
+assert.ok(
+  silentShareScript.includes('const SEND_DRIVE_SHARE_EMAIL = false;') &&
+  silentShareScript.includes('sendNotificationEmail=false') &&
+  silentShareScript.includes('shareFolderSafelyOnce_') &&
+  silentShareScript.includes('CLIENTIFY_SHARED_FOLDERS'),
+  'Apps Script must disable Drive folder share invite email by default and guard with CLIENTIFY_SHARED_FOLDERS cache'
+);
+
+const runAppsScriptShareSimulation = ({ scriptSrc, initialEditors = [], fetchStatus = 200 }) => {
+  let addEditorCalls = 0;
+  let fetchCalls = [];
+  const propsStore = new Map();
+  const folder = {
+    getId: () => 'fld_test_1',
+    getOwner: () => ({ getEmail: () => 'narendrarsrivastava@gmail.com' }),
+    getEditors: () => initialEditors.map((e) => ({ getEmail: () => e })),
+    addEditor: () => { addEditorCalls += 1; },
+  };
+  const props = {
+    getProperty: (k) => (propsStore.has(k) ? propsStore.get(k) : null),
+    setProperty: (k, v) => { propsStore.set(k, String(v)); },
+  };
+  const Session = { getEffectiveUser: () => ({ getEmail: () => 'narendrarsrivastava@gmail.com' }) };
+  const PropertiesService = { getScriptProperties: () => props };
+  const DriveApp = {
+    getFoldersByName: () => ({ hasNext: () => true, next: () => folder }),
+    createFolder: () => folder,
+  };
+  const ScriptApp = { getOAuthToken: () => 'tok_oauth' };
+  const UrlFetchApp = {
+    fetch: (url, opts) => {
+      fetchCalls.push({ url, opts });
+      return { getResponseCode: () => fetchStatus, getContentText: () => '{}' };
+    },
+  };
+  const fn = new Function(
+    'Session',
+    'PropertiesService',
+    'DriveApp',
+    'ScriptApp',
+    'UrlFetchApp',
+    `${scriptSrc}\nreturn { ensureFolder_ };`
+  );
+  const { ensureFolder_ } = fn(Session, PropertiesService, DriveApp, ScriptApp, UrlFetchApp);
+  ensureFolder_('Clientify GST Certificates', props);
+  ensureFolder_('Clientify GST Certificates', props);
+  ensureFolder_('Clientify GST Certificates', props);
+  return { addEditorCalls, fetchCalls };
+};
+
+const simSilent = runAppsScriptShareSimulation({ scriptSrc: silentShareScript, initialEditors: [] });
+assert.equal(simSilent.addEditorCalls, 0, 'Silent share mode must NEVER call folder.addEditor (which triggers invite emails)');
+assert.equal(simSilent.fetchCalls.length, 1, 'Silent share mode must call Drive permissions API with sendNotificationEmail=false ONLY ONCE and cache thereafter');
+assert.ok(simSilent.fetchCalls[0].url.includes('sendNotificationEmail=false'), 'Drive permissions call must pass sendNotificationEmail=false');
+
+const simAlreadyEditor = runAppsScriptShareSimulation({
+  scriptSrc: silentShareScript,
+  initialEditors: ['clientifyoffice@gmail.com'],
+});
+assert.equal(simAlreadyEditor.addEditorCalls, 0);
+assert.equal(simAlreadyEditor.fetchCalls.length, 0, 'Existing editor on Drive folder must skip sharing completely');
+
+const optInShareScript = buildGoogleAppsScriptSource({
+  webhookUrl: 'https://clientifyoffice.onrender.com/api/gst/mail-webhook',
+  webhookToken: 'tok_opt_in_share_test',
+  driveShareEmail: 'clientifyoffice@gmail.com',
+  sendShareNotificationEmail: true,
+});
+const simOptIn = runAppsScriptShareSimulation({ scriptSrc: optInShareScript, initialEditors: [] });
+assert.equal(simOptIn.addEditorCalls, 1, 'Even if share invite email is explicitly enabled, folder.addEditor must run at most once per folder (not every 10 minutes)');
+
+const gwSrcCheck = fs.readFileSync(path.join(rootDir, 'services/googleWorkspace.ts'), 'utf8');
+assert.ok(
+  gwSrcCheck.includes('autoSendToGmail: false') &&
+  gwSrcCheck.includes('sendDriveShareEmail: false'),
+  'Google Vault defaults must keep autoSendToGmail and sendDriveShareEmail disabled (OFF)'
+);
+const vaultPanelSrc39 = fs.readFileSync(path.join(rootDir, 'components/GoogleVaultSettingsPanel.tsx'), 'utf8');
+assert.ok(
+  vaultPanelSrc39.includes('sendDriveShareEmail') &&
+  vaultPanelSrc39.includes('sendNotificationEmail=false'),
+  'GoogleVaultSettingsPanel must expose sendDriveShareEmail toggle and Refresh Apps Script guidance'
+);
+
+// 40) Regression test: Notice sync must keep MV3 service worker alive while opening tab, fill login without race, and never open a duplicate tab over extension tab
+const bgTabOpenSrc = fs.readFileSync(path.join(rootDir, 'chrome-extension/background.js'), 'utf8');
+assert.ok(
+  bgTabOpenSrc.includes('function createActivePortalTabSafely') &&
+  bgTabOpenSrc.includes('chrome.windows.create({ url, focused: true }') &&
+  bgTabOpenSrc.includes('CLIENTIFY_EXTENSION_NOTICE_TAB_OPENED') &&
+  bgTabOpenSrc.includes('latest.autoFilledForPassVersion !== fillKey') &&
+  bgTabOpenSrc.includes('return true;'),
+  'Extension background.js must keep MV3 message port open, avoid tabId session race during auto-fill, and emit CLIENTIFY_EXTENSION_NOTICE_TAB_OPENED'
+);
+const bridgeTabSrc = fs.readFileSync(path.join(rootDir, 'chrome-extension/content_clientify.js'), 'utf8');
+assert.ok(
+  bridgeTabSrc.includes('resolveBridgeErrorType') &&
+  bridgeTabSrc.includes("'CLIENTIFY_EXTENSION_NOTICE_ERROR'") &&
+  bridgeTabSrc.includes("'CLIENTIFY_EXTENSION_NOTICE_TAB_OPENED'") &&
+  bridgeTabSrc.includes('clientify_ext_bridge_mount') &&
+  bridgeTabSrc.includes('resp?.tabId'),
+  'Extension content_clientify.js must tear down old isolated-world bridges via CustomEvent, forward runtime errors to Notice modal, and relay CLIENTIFY_EXTENSION_NOTICE_TAB_OPENED'
+);
+const noticeModalTabSrc = fs.readFileSync(path.join(rootDir, 'components/GSTNoticeSyncModal.tsx'), 'utf8');
+assert.ok(
+  noticeModalTabSrc.includes('dispatchNoticeOpenWithFallback') &&
+  noticeModalTabSrc.includes('showManualPortalHint') &&
+  noticeModalTabSrc.includes('Tab nahi khula? Open Manually') &&
+  noticeModalTabSrc.includes('CLIENTIFY_EXTENSION_NOTICE_TAB_OPENED') &&
+  noticeModalTabSrc.includes('wasOpenRef') &&
+  noticeModalTabSrc.includes('Open GST Portal Tab Manually') &&
+  noticeModalTabSrc.includes('disabled={busy || (!selectedClient && !targetRecord)}'),
+  'GSTNoticeSyncModal must never overwrite extension tab with delayed window.open, must show manual hint if unacked, and must preserve state across refetches'
+);
+
+// 41) Regression test: Notice sync must NOT bounce to Dashboard between notices and must survive per-row portal errors cleanly
+assert.ok(
+  bgTabOpenSrc.includes('Wait cleanly inside SPA until Back transition finishes & table rows actually mount') &&
+  bgTabOpenSrc.includes('settledState.hasList && !settledState.stillFolder') &&
+  bgTabOpenSrc.includes('directBackOk') &&
+  bgTabOpenSrc.includes('catch (rowErr)') &&
+  bgTabOpenSrc.includes('sec.required && collectedByKey.size === 0'),
+  'runNoticeOrderExtraction must avoid Dashboard round-trips after each notice, wait for rows after Back, and isolate per-row errors'
+);
+
+// 42) Regression test (Ashish General Sales live sync findings): Tax Period(s) != "s(s)", generic "REPLY" never merges different FY/CaseIDs,
+//     "No Records Found" reply never marks Filed with issuedDate, Sec 61->73 FY consolidation works, and Angular XHR/tab PDF capture works
+const taxPeriodParsedFromBanner = parseLitigationDocumentText(
+  `Case ID\nAD090823002192D\nGSTIN/UIN/Temporary ID\n09AEEPA8064L1ZA\nTax Period(s)\n\nJul 2017 to Mar 2018\nStatus\nRecommended for action u/s 73`,
+  'Notice'
+);
+assert.equal(taxPeriodParsedFromBanner.taxPeriod, '2017-18', 'Tax Period(s) followed by Jul 2017 to Mar 2018 must parse to 2017-18, never "s(s)"');
+
+const ashishReconciled = await reconcilePortalNoticeCases({
+  client: {
+    ...sampleNoticeClient,
+    id: 'c-ashish',
+    tradeName: 'M/S ASHISH GENERAL SALES',
+    gstProfile: { gstin: '09AEEPA8064L1ZA', lastNoticeSyncDate: '', lastAppealSyncDate: '' },
+  },
+  existingRecords: [],
+  fallbackInput: { forceFullResync: true, scopeCategory: 'Notice' },
+  extracted: {
+    gstin: '09AEEPA8064L1ZA',
+    tradeName: 'ASHISH AGRAWAL',
+    cases: [
+      {
+        caseId: 'AD090823002192D',
+        referenceNo: 'ZD0908230028649',
+        formType: 'ASMT-10',
+        section: '61',
+        issuedDate: '2023-08-01',
+        dueDate: '2023-08-31',
+        statusText: 'Recommended for action u/s 73',
+        recommendedToSection: '73',
+        taxPeriodFromHeader: '',
+        taxPeriod: '',
+        bodySnippet: 'Case ID\nAD090823002192D\nTax Period(s)\n\nJul 2017 to Mar 2018\nStatus\nRecommended for action u/s 73',
+        notices: [{ referenceNo: 'ZD0908230028649', issuedDate: '2023-08-01', dueDate: '2023-08-31', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+        replies: [{ arn: '', referenceNo: '', filedDate: '', remarks: 'REPLY-ASMT 11 No Records Found', textContent: 'Add Reply REPLY-ASMT 11 No Records Found' }],
+        orders: [],
+        portalDocuments: [{ tab: 'Reply', title: 'REPLIES', refNo: 'ZD0908230028649', fileName: 'ZD0908230028649_Reply_1.pdf', pdfBase64: '', textContent: 'No Records Found' }],
+      },
+      {
+        caseId: 'AD0910230845245',
+        referenceNo: 'ZD091023154205R',
+        formType: 'ASMT-12',
+        section: '61',
+        issuedDate: '2023-10-19',
+        statusText: 'Order of acceptance of Reply against Notice u/s 61 (ASMT-12) issued',
+        taxPeriodFromHeader: 'Apr 2018 to Mar 2019',
+        taxPeriod: 'Apr 2018 to Mar 2019',
+        replies: [{ arn: 'REPLY-ASMT 11', referenceNo: 'REPLY-ASMT 11', filedDate: '2023-12-02', remarks: 'REPLY-ASMT 11 | ZD091023154205R | 02/12/2023' }],
+        orders: [{ oioRefNo: 'ZD090124269341I', orderDate: '2024-01-30', statusText: 'Order of acceptance of Reply against Notice u/s 61 (ASMT-12) issued', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+      },
+      {
+        caseId: 'AD090326010084G',
+        referenceNo: 'ZD0903260425287',
+        formType: 'ASMT-12',
+        section: '61',
+        issuedDate: '2026-03-10',
+        statusText: 'Order of acceptance of Reply against Notice u/s 61 (ASMT-12) issued',
+        taxPeriodFromHeader: 'Apr 2022 to Mar 2023',
+        taxPeriod: 'Apr 2022 to Mar 2023',
+        replies: [{ arn: 'REPLY-ASMT 11', referenceNo: 'REPLY-ASMT 11', filedDate: '2026-04-07', remarks: 'REPLY-ASMT 11 | ZD0903260425287 | 07/04/2026' }],
+        orders: [{ oioRefNo: 'ZD090526122799T', orderDate: '2026-05-14', statusText: 'Order of acceptance of Reply against Notice u/s 61 (ASMT-12) issued', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+      },
+      {
+        caseId: 'AD0909230001718',
+        referenceNo: 'ZD0909231274728',
+        formType: 'DRC-07',
+        section: '73',
+        issuedDate: '2023-09-16',
+        dueDate: '2023-10-16',
+        statusText: 'Order for Drop of proceedings issued',
+        bodySnippet: 'Case ID\nAD0909230001718\nTax Period(s)\n\nJul 2017 to Mar 2018\nStatus\nOrder for Drop of proceedings issued',
+        replies: [{ arn: 'REPLY', referenceNo: 'REPLY', filedDate: '2023-10-16', remarks: 'REPLY | ZD0909231274728 | 16/10/2023' }],
+        orders: [{ oioRefNo: 'ZD0912236455178', orderDate: '2023-12-29', totalDemandAmount: 150000, statusText: 'DROP PROCEEDING', textContent: 'DROP PROCEEDING | Form GST DRC-07 proposed SCN tax Rs. 1,50,000 dropped', fileName: 'AMYDT_DRPRC_ZD0912236455178.pdf', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+      },
+      {
+        caseId: 'AD091124200145N',
+        referenceNo: 'ZD091124428126K',
+        formType: 'DRC-07',
+        section: '73',
+        issuedDate: '2024-11-26',
+        dueDate: '2024-12-26',
+        statusText: 'Order for creation of demand issued',
+        taxPeriodFromHeader: 'Apr 2020 to Mar 2021',
+        taxPeriod: 'Apr 2020 to Mar 2021',
+        replies: [{ arn: 'REPLY', referenceNo: 'REPLY', filedDate: '2024-12-12', remarks: 'REPLY | ZD091124428126K | 12/12/2024' }],
+        orders: [{ oioRefNo: 'ZD090225333235K', orderDate: '2025-02-24', totalDemandAmount: 185000, statusText: 'Assessment order and GST DRC-07', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+      },
+      {
+        caseId: 'ZD090622025444I',
+        referenceNo: 'ZD090622025444I',
+        type: 'Enforcement Case',
+        description: 'MOV-07 Order',
+        formType: 'MOV-07',
+        section: '129',
+        issuedDate: '2026-06-01',
+        dueDate: '2026-06-04',
+        statusText: 'Order Passed',
+        orders: [{ oioRefNo: 'ZD090626008114K', orderDate: '2026-06-01', totalDemandAmount: 52000, statusText: 'Order Passed', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+      },
+      {
+        caseId: 'ZD091025066328A',
+        referenceNo: 'ZD091025066328A',
+        type: 'Voluntary Payment',
+        description: 'Intimation Of Voluntary Payment DRC-03',
+        formType: 'DRC-03',
+        section: '73',
+        issuedDate: '2025-10-13',
+        dueDate: '2025-11-12',
+        statusText: 'Submitted',
+      },
+      {
+        caseId: 'ZD090525066611A',
+        referenceNo: 'ZD090525066611A',
+        sourceSectionKind: 'Appeal',
+        formType: 'APL-04',
+        section: '107',
+        taxPeriodFromHeader: 'Apr 2020 to Mar 2021',
+        taxPeriod: '2020-21',
+        oioRefNo: '',
+        appeals: [{ arn: 'AA0905250099999', filedDate: '2025-05-19', textContent: 'Date of Filing: 19/05/2025' }],
+        orders: [{ oioRefNo: 'ZD090525066611A', orderDate: '2025-09-19', statusText: 'Appeal Allowed', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+      },
+    ],
+  },
+});
+
+const ashishRefs = ashishReconciled.recordsToSave.map((x) => `${x.record.category}:${x.record.referenceNo}:${x.record.taxPeriod}`).sort();
+assert.equal(ashishReconciled.recordsToSave.length, 5, 'Must produce 5 separate records (Sec 61 FY17-18 consolidated into Sec 73 FY17-18; FY18-19 != FY22-23; FY17-18 != FY20-21; Appeal; and Enforcement + Voluntary Payment DRC-03 excluded): ' + JSON.stringify(ashishRefs));
+const ashish61_1819 = ashishReconciled.recordsToSave.find((x) => x.record.referenceNo === 'ZD091023154205R')?.record;
+const ashish61_2223 = ashishReconciled.recordsToSave.find((x) => x.record.referenceNo === 'ZD0903260425287')?.record;
+const ashish73_1718 = ashishReconciled.recordsToSave.find((x) => x.record.referenceNo === 'ZD0909231274728');
+const ashish73_2021 = ashishReconciled.recordsToSave.find((x) => x.record.referenceNo === 'ZD091124428126K')?.record;
+const ashishAppeal = ashishReconciled.recordsToSave.find((x) => x.record.referenceNo === 'ZD090525066611A')?.record;
+assert.equal(ashish61_1819?.taxPeriod, '2018-19');
+assert.equal(ashish61_2223?.taxPeriod, '2022-23');
+assert.equal(ashish73_1718?.record?.taxPeriod, '2017-18', 'Tax Period(s) must parse 2017-18 instead of s(s)');
+assert.equal(ashish73_1718?.record?.status, 'Drop', 'Sec 73 DROP PROCEEDING / Order for Drop of proceedings must classify as Drop even if proposed SCN/DRC-07 amount appeared');
+assert.equal(ashish73_1718?.suggestedOrderOutcome, 'Drop');
+assert.equal(ashish73_1718?.record?.previousNoticeRef, 'ZD0908230028649', 'Recommended Sec 61 FY 2017-18 must consolidate into Sec 73 FY 2017-18');
+assert.equal(ashish73_2021?.taxPeriod, '2020-21');
+assert.equal(ashish73_2021?.status, 'Drop', 'Linked FY 2020-21 Demand Order must automatically shift to Drop when Appeal receives Relief (Allowed)');
+assert.ok(/relief in appeal/i.test(String(ashish73_2021?.remarks || '')), 'Shifted FY 2020-21 Notice Drop remark must include Relief in Appeal');
+assert.ok(ashishReconciled.skippedItems.some((s) => s.referenceNo === 'ZD090622025444I'), 'Enforcement Case (MOV-07 / Sec 129) must be skipped');
+assert.ok(ashishReconciled.skippedItems.some((s) => s.referenceNo === 'ZD091025066328A'), 'Voluntary Payment (DRC-03) must be skipped');
+assert.equal(ashishAppeal?.previousNoticeRef, 'ZD091124428126K', 'Appeal FY 2020-21 must link to Demand Order AD091124200145N');
+assert.notEqual(ashishAppeal?.oioRefNo, 'ZD090525066611A', 'Appeal must not set its own APL-04 reference as Impugned OIO');
+const bgSrc42 = fs.readFileSync(path.join(rootDir, 'chrome-extension/background.js'), 'utf8');
+assert.ok(
+  bgSrc42.includes('XMLHttpRequest.prototype.send') &&
+  bgSrc42.includes('getClickablePdfTriggersInScope') &&
+  bgSrc42.includes('isEnforcementRow') &&
+  bgSrc42.includes('isVoluntaryPaymentRow') &&
+  bgSrc42.includes('looksLikeDropOrderRow'),
+  'Extension must hook XHR/fetch, relocate row triggers, guard Drop orders against demand misclassification, and skip Enforcement + Voluntary Payment DRC-03'
+);
+
+// 43. Multi-attachment Order PDFs, PDF viewer z-index above Detail modal, and zero unrendered FontAwesome <i> tags
+const multiOrderPayload1 = 'data:application/pdf;base64,JVBERi0xLjQK' + 'A'.repeat(120) + '_SUMMARY_PDF';
+const multiOrderPayload2 = 'data:application/pdf;base64,JVBERi0xLjQK' + 'B'.repeat(120) + '_SPEAKING_ORDER';
+
+const multiAttachReconciled = await reconcilePortalNoticeCases({
+  client: { id: 'c_multi', name: 'Ashish General Sales', gstin: '09ASHISH1234F1Z2' },
+  existingRecords: [],
+  fallbackInput: { forceFullResync: true, scopeCategory: 'Notice' },
+  extracted: {
+    gstin: '09ASHISH1234F1Z2',
+    cases: [
+      {
+        caseId: 'AD091023154205R',
+        referenceNo: 'ZD091023154205R',
+        sourceSectionKind: 'Notice',
+        formType: 'ASMT-10',
+        section: '61',
+        issuedDate: '2023-10-19',
+        taxPeriodFromHeader: 'Apr 2018 to Mar 2019',
+        taxPeriod: '2018-19',
+        statusText: 'Order of acceptance of Reply against Notice u/s 61 (ASMT-12) issued',
+        orderDate: '2024-01-12',
+        preferSingleStagePdf: true,
+        orders: [
+          {
+            oioRefNo: 'ZD090124269341I',
+            orderDate: '2024-01-12',
+            statusText: 'Order for Drop of proceedings',
+            fileName: 'SR_DrpProcd_ZD090124269341I_12012024.pdf',
+            pdfBase64: multiOrderPayload1,
+            textContent: 'Order Reference ZD090124269341I 12/01/2024 SR_DrpProcd_ZD090124269341I_12012024.pdf',
+          },
+          {
+            oioRefNo: 'ZD090124269341I',
+            orderDate: '2024-01-12',
+            statusText: 'Order for Drop of proceedings',
+            fileName: 'ASHISH GENERAL SALES 18-19 DP.pdf',
+            pdfBase64: multiOrderPayload2,
+            textContent: 'Order Reference ZD090124269341I 12/01/2024 SR_DrpProcd_ZD090124269341I_12012024.pdf',
+          },
+        ],
+        portalDocuments: [
+          {
+            tab: 'Order',
+            title: 'SR_DrpProcd_ZD090124269341I_12012024',
+            refNo: 'ZD090124269341I',
+            date: '2024-01-12',
+            fileName: 'SR_DrpProcd_ZD090124269341I_12012024.pdf',
+            pdfBase64: multiOrderPayload1,
+            textContent: 'Order Reference ZD090124269341I 12/01/2024 SR_DrpProcd_ZD090124269341I_12012024.pdf',
+          },
+          {
+            tab: 'Order',
+            title: 'ASHISH GENERAL SALES 18-19 DP',
+            refNo: 'ZD090124269341I',
+            date: '2024-01-12',
+            fileName: 'ASHISH GENERAL SALES 18-19 DP.pdf',
+            pdfBase64: multiOrderPayload2,
+            textContent: 'Order Reference ZD090124269341I 12/01/2024 SR_DrpProcd_ZD090124269341I_12012024.pdf',
+          },
+        ],
+      },
+    ],
+  },
+});
+
+assert.equal(multiAttachReconciled.recordsToSave.length, 1, 'Multi-attachment order row must create 1 consolidated notice record');
+const multiOrderDocs = (multiAttachReconciled.recordsToSave[0].record.portalDocuments || []).filter((d) => d.tab === 'Order' && d.dataUrl);
+assert.equal(multiOrderDocs.length, 2, 'Both Order attachments (Summary + Speaking Order PDF) must be retained even with same refNo/date and preferSingleStagePdf=true');
+assert.deepEqual(
+  multiOrderDocs.map((d) => d.fileName).sort(),
+  ['ASHISH GENERAL SALES 18-19 DP.pdf', 'SR_DrpProcd_ZD090124269341I_12012024.pdf']
+);
+
+// Also verify incremental resync merges missing 2nd attachment when existing record only had 1 PDF
+const incrementalSecondAtt = await reconcilePortalNoticeCases({
+  client: { id: 'c_multi', name: 'Ashish General Sales', gstin: '09ASHISH1234F1Z2', lastNoticeSyncDate: '2026-12-01' },
+  existingRecords: [multiAttachReconciled.recordsToSave[0].record].map((r) => ({
+    ...r,
+    portalDocuments: r.portalDocuments.slice(0, 1),
+  })),
+  fallbackInput: { scopeCategory: 'Notice', storedLastNoticeSyncDate: '2026-12-01' },
+  extracted: {
+    gstin: '09ASHISH1234F1Z2',
+    cases: [
+      {
+        caseId: 'AD091023154205R',
+        referenceNo: 'ZD091023154205R',
+        sourceSectionKind: 'Notice',
+        issuedDate: '2023-10-19',
+        taxPeriod: '2018-19',
+        orderDate: '2024-01-12',
+        statusText: 'Order for Drop of proceedings',
+        preferSingleStagePdf: true,
+        orders: [
+          {
+            oioRefNo: 'ZD090124269341I',
+            orderDate: '2024-01-12',
+            fileName: 'ASHISH GENERAL SALES 18-19 DP.pdf',
+            pdfBase64: multiOrderPayload2,
+            textContent: 'Order Reference ZD090124269341I 12/01/2024 SR_DrpProcd_ZD090124269341I_12012024.pdf',
+          },
+        ],
+        portalDocuments: [
+          {
+            tab: 'Order',
+            title: 'ASHISH GENERAL SALES 18-19 DP',
+            refNo: 'ZD090124269341I',
+            date: '2024-01-12',
+            fileName: 'ASHISH GENERAL SALES 18-19 DP.pdf',
+            pdfBase64: multiOrderPayload2,
+            textContent: 'Order Reference ZD090124269341I 12/01/2024 SR_DrpProcd_ZD090124269341I_12012024.pdf',
+          },
+        ],
+      },
+    ],
+  },
+});
+assert.equal(incrementalSecondAtt.recordsToSave.length, 1, 'Resync discovering missing 2nd Order PDF attachment must update instead of skipping');
+assert.equal(
+  (incrementalSecondAtt.recordsToSave[0].record.portalDocuments || []).filter((d) => d.dataUrl).length,
+  2,
+  'Incremental resync must preserve both Order PDFs'
+);
+
+// Verify extension multi-attachment capture, LitigationDocumentModal z-index > DetailModal, and zero unrendered <i> FontAwesome tags
+assert.ok(
+  bgSrc42.includes('triggerIndex') && bgSrc42.includes('maxAttachmentsForRow'),
+  'Extension must support multi-attachment triggerIndex capture in Order/Notice/Appeal rows'
+);
+const docModalSrc43 = fs.readFileSync(path.join(rootDir, 'components/LitigationDocumentModal.tsx'), 'utf8');
+const detailModalSrc43 = fs.readFileSync(path.join(rootDir, 'components/LitigationDetailModal.tsx'), 'utf8');
+const extractZ = (src) => Math.max(0, ...[...src.matchAll(/z-\[(\d+)\]/g)].map((m) => Number(m[1])));
+assert.ok(
+  extractZ(docModalSrc43) > extractZ(detailModalSrc43),
+  'LitigationDocumentModal z-index must be strictly higher than LitigationDetailModal so PDF opens in front'
+);
+assert.ok(docModalSrc43.includes('Open Tab'), 'LitigationDocumentModal must provide Open Tab PDF fallback');
+
+let rawFaIconTags = 0;
+for (const subDir of ['components', 'pages']) {
+  const stack = [path.join(rootDir, subDir)];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) stack.push(full);
+      else if (/\.(tsx|ts)$/.test(ent.name)) {
+        const txt = fs.readFileSync(full, 'utf8');
+        if (/<i\s+className=[^\n]*\bfa-/.test(txt)) rawFaIconTags++;
+      }
+    }
+  }
+}
+assert.equal(rawFaIconTags, 0, 'No raw <i className="fa-..."> elements should remain in components/ or pages/');
+
+// 44. Existing DB Pending Sec 61 notice (FY 2017-18, e.g. action/referred u/s 73) must merge into Sec 73 & emit supersededRecordIds for DB removal
+const existingDbSec61Pending = {
+  id: 'db_sec61_pending_1718',
+  clientId: 'c_sec61_db',
+  category: 'Notice',
+  status: 'Pending',
+  formType: 'ASMT-10',
+  section: '61',
+  referenceNo: 'ZD0908230028649',
+  caseId: 'AD090823002192D',
+  taxPeriod: '2017-18',
+  issuedDate: '2023-08-01',
+  dueDate: '2023-08-31',
+  portalStatus: 'Action initiated u/s 73',
+  remarks: 'Referred for adjudication u/s 73',
+};
+const existingDbSec73Order = {
+  id: 'db_sec73_drop_1718',
+  clientId: 'c_sec61_db',
+  category: 'Notice',
+  status: 'Drop',
+  formType: 'DRC-07',
+  section: '73',
+  referenceNo: 'ZD0909231274728',
+  caseId: 'AD090923015524F',
+  taxPeriod: '2017-18',
+  issuedDate: '2023-09-25',
+  orderDate: '2024-04-29',
+  oioRefNo: 'ZD0904240551123',
+};
+
+const cleanupReconcile = await reconcilePortalNoticeCases({
+  client: { id: 'c_sec61_db', name: 'Ashish General Sales', gstin: '09ASHISH1234F1Z2', lastNoticeSyncDate: '2026-12-01' },
+  existingRecords: [existingDbSec61Pending, existingDbSec73Order],
+  fallbackInput: { scopeCategory: 'Notice', storedLastNoticeSyncDate: '2026-12-01' },
+  extracted: {
+    gstin: '09ASHISH1234F1Z2',
+    cases: [],
+  },
+});
+
+assert.ok(
+  Array.isArray(cleanupReconcile.supersededRecordIds) &&
+    cleanupReconcile.supersededRecordIds.includes('db_sec61_pending_1718'),
+  'Old DB Pending Sec 61 FY 2017-18 notice must be marked in supersededRecordIds for removal when Sec 73 FY 2017-18 exists'
+);
+const updatedSec73FromSweep = cleanupReconcile.recordsToSave.find(
+  (s) => s.record?.id === 'db_sec73_drop_1718'
+);
+assert.ok(
+  updatedSec73FromSweep && updatedSec73FromSweep.record.previousNoticeRef === 'ZD0908230028649',
+  'Sec 73 FY 2017-18 record must absorb previousNoticeRef from superseded Sec 61 record'
+);
+assert.equal(normalizeGstFinancialYear('17-18'), '2017-18');
+const syncModalSrc44 = fs.readFileSync(path.join(rootDir, 'components/GSTNoticeSyncModal.tsx'), 'utf8');
+assert.ok(
+  syncModalSrc44.includes('supersededRecordIds') && syncModalSrc44.includes('deleteLitigationRecord'),
+  'GSTNoticeSyncModal must delete supersededRecordIds via api.deleteLitigationRecord'
+);
+
+// 45. Appeal Admitted Order/APL-01 FY extraction (ignoring © 2026-27 footer), Challenge-in-Appeal linking to Demand Order, & Dropdown UI
+const parsedAppealDoc45 = parseLitigationDocumentText(
+  'FORM GST APL-04\nSummary of the Demand after Issue of Order by Appellate Authority\nOrder Ref No: ZD090525066611A\nAppeal Rejected — Demand Confirmed\nOrder pertaining to the Financial Year 2020-21 (01/04/2020 to 31/03/2021)\n© 2026-27 Goods and Services Tax Network'
+);
+assert.equal(parsedAppealDoc45.taxPeriod, '2020-21', 'Parser must extract 2020-21 from Appeal Order text and ignore © 2026-27 footer');
+assert.equal(parsedAppealDoc45.suggestedStatus, 'Demand', 'Appeal Rejected / Demand Confirmed must classify as Demand');
+
+const existingDbSec73Demand2021 = {
+  id: 'db_sec73_demand_2021',
+  clientId: 'c_apl_link',
+  category: 'Notice',
+  status: 'Demand',
+  formType: 'DRC-07',
+  section: '73',
+  referenceNo: 'ZD091124428126K',
+  oioRefNo: 'AD091124200145N',
+  taxPeriod: '2020-21',
+  issuedDate: '2024-05-15',
+  orderDate: '2024-11-28',
+  totalDemandAmount: 485000,
+};
+
+const appealChallengeReconcile = await reconcilePortalNoticeCases({
+  client: { id: 'c_apl_link', name: 'Ashish General Sales', gstin: '09ASHISH1234F1Z2' },
+  existingRecords: [existingDbSec73Demand2021],
+  fallbackInput: { forceFullResync: true, scopeCategory: 'Appeal' },
+  extracted: {
+    gstin: '09ASHISH1234F1Z2',
+    cases: [
+      {
+        caseId: 'AP0905250099111',
+        referenceNo: 'ZD090525066611A',
+        sourceSectionKind: 'Appeal',
+        formType: 'APL-04',
+        section: '107',
+        taxPeriodFromHeader: '',
+        taxPeriod: '',
+        statusText: 'Appeal Rejected',
+        appeals: [
+          {
+            arn: 'AA0905250099999',
+            filedDate: '2025-05-19',
+            textContent: 'FORM GST APL-01 Date of Filing: 19/05/2025 Financial Year: 2020-21',
+          },
+        ],
+        orders: [
+          {
+            oioRefNo: 'ZD090525066611A',
+            orderDate: '2025-09-19',
+            statusText: 'Appeal Rejected',
+            fileName: 'APL04_ZD090525066611A.pdf',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK',
+            textContent: 'Appellate Order APL-04 passed for period 01/04/2020 to 31/03/2021 Appeal Rejected Demand Upheld',
+          },
+        ],
+        portalDocuments: [
+          {
+            tab: 'Order',
+            title: 'APL04_ZD090525066611A',
+            refNo: 'ZD090525066611A',
+            date: '2025-09-19',
+            fileName: 'APL04_ZD090525066611A.pdf',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK',
+            textContent: 'Appellate Order APL-04 passed for period 01/04/2020 to 31/03/2021 Appeal Rejected Demand Upheld',
+          },
+        ],
+      },
+    ],
+  },
+});
+
+const syncedAppeal45 = appealChallengeReconcile.recordsToSave.find((x) => x.record?.category === 'Appeal');
+const linkedDemandUpdate45 = (appealChallengeReconcile.linkedParentNoticeUpdates || []).find((x) => x.record?.id === 'db_sec73_demand_2021')?.record;
+assert.equal(syncedAppeal45?.record?.taxPeriod, '2020-21', 'Appeal with blank header Tax Period must extract 2020-21 from Order copy');
+assert.equal(syncedAppeal45?.record?.status, 'Demand', 'Appeal Rejected must save as Demand (Sustained)');
+assert.equal(syncedAppeal45?.record?.previousNoticeRef, 'ZD091124428126K', 'Appeal FY 2020-21 must match Sec 73 Demand Order via Tax Period');
+assert.ok(linkedDemandUpdate45 && linkedDemandUpdate45.challengedInAppeal === true, 'Existing Sec 73 Demand Order in DB must be marked challengedInAppeal=true in linkedParentNoticeUpdates when linked Appeal is synced');
+assert.equal(linkedDemandUpdate45?.aioArn, 'AA0905250099999');
+
+const noticeDemandSrc45 = fs.readFileSync(path.join(rootDir, 'pages/LitigationSuite/GSTNotices/NoticeDemand.tsx'), 'utf8');
+const appealDemandSrc45 = fs.readFileSync(path.join(rootDir, 'pages/LitigationSuite/GSTAppeals/AppealDemand.tsx'), 'utf8');
+assert.ok(
+  noticeDemandSrc45.includes('LitigationActionDropdown') &&
+    noticeDemandSrc45.includes('Challenged in Appeal') &&
+    !noticeDemandSrc45.includes("onClick={() => updateRecordStatus(rec, 'Drop', true)}"),
+  'NoticeDemand must show Challenged in Appeal and use dropdown instead of instant auto-Paid click'
+);
+assert.ok(
+  appealDemandSrc45.includes('LitigationActionDropdown') && appealDemandSrc45.includes('Escalate to GSTAT Tribunal'),
+  'AppealDemand must group Paid, GSTAT Tribunal, and High Court actions inside LitigationActionDropdown'
+);
+assert.ok(
+  !bgSrc42.includes('skipExtraDownloadsBecauseOrder || (isAppealFolder && !targetNotice)'),
+  'Extension must allow APL-01 binary capture when Appeal Admitted has no Order yet'
+);
+
+// 46. Reminders page delete / remove & restore option across all reminder origins
+const remindersSrc46 = fs.readFileSync(path.join(rootDir, 'pages/Administration/Reminders.tsx'), 'utf8');
+const reminderStoreSrc46 = fs.readFileSync(path.join(rootDir, 'services/reminderStore.ts'), 'utf8');
+const useModuleDataSrc46 = fs.readFileSync(path.join(rootDir, 'hooks/useModuleData.ts'), 'utf8');
+assert.ok(
+  remindersSrc46.includes('handleDeleteReminder') &&
+    remindersSrc46.includes('handleRestoreDismissedReminders') &&
+    remindersSrc46.includes('Delete Reminder'),
+  'Reminders page must provide Delete Reminder and Restore actions'
+);
+assert.ok(
+  reminderStoreSrc46.includes('dismissReminderItem') &&
+    reminderStoreSrc46.includes('filterDismissedReminders') &&
+    useModuleDataSrc46.includes('filterDismissedReminders'),
+  'useModuleData must persistently filter dismissed/deleted reminders across all filter views'
+);
+
+// 47. Appeal Admitted -> Filed (not Pending), Drop orders not skipped <= cutoff, Registration Orders excluded, & Demand Order not auto-copied to Appeal Pending
+const regAndDropAndAppealSync = await reconcilePortalNoticeCases({
+  client: {
+    id: 'c_reg_drop_apl',
+    name: 'Ashish General Sales',
+    gstin: '09ASHISH1234F1Z2',
+    lastNoticeSyncDate: '2026-12-17',
+    lastAppealSyncDate: '2026-12-17',
+  },
+  existingRecords: [
+    {
+      id: 'existing_wrong_demand_to_drop',
+      clientId: 'c_reg_drop_apl',
+      category: 'Notice',
+      status: 'Demand',
+      formType: 'DRC-07',
+      section: '73',
+      referenceNo: 'ZD0909231274728',
+      taxPeriod: '2017-18',
+      orderDate: '2024-04-29',
+    },
+  ],
+  fallbackInput: {
+    forceFullResync: false,
+    scopeCategory: 'Notice',
+    lastNoticeSyncDate: '2026-12-17',
+    lastAppealSyncDate: '2026-12-17',
+  },
+  extracted: {
+    gstin: '09ASHISH1234F1Z2',
+    cases: [
+      {
+        caseId: 'AA0904250099123',
+        referenceNo: 'AP0904250099123',
+        sourceSectionKind: 'Appeal',
+        formType: 'APL-02',
+        section: '107',
+        taxPeriod: '2020-21',
+        statusText: 'Appeal Admitted',
+        issuedDate: '2025-04-20',
+      },
+      {
+        caseId: 'AD090923015524F',
+        referenceNo: 'ZD0909231274728',
+        sourceSectionKind: 'Notice',
+        formType: 'DRC-07',
+        section: '73',
+        taxPeriod: '2017-18',
+        statusText: 'Order for Drop of proceedings',
+        orderDate: '2024-04-29',
+        orders: [
+          {
+            oioRefNo: 'ZD0904240551123',
+            orderDate: '2024-04-29',
+            statusText: 'Order for Drop of proceedings',
+            fileName: 'SR_DrpProcd_ZD0904240551123.pdf',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK',
+          },
+        ],
+      },
+      {
+        caseId: 'AD0901240011223',
+        referenceNo: 'ZD0901240011223',
+        sourceSectionKind: 'Notice',
+        formType: 'ASMT-12',
+        section: '61',
+        taxPeriod: '2019-20',
+        statusText: 'Order of acceptance of Reply (ASMT-12) issued',
+        orderDate: '2024-02-15',
+        orders: [
+          {
+            oioRefNo: 'ZD0902240099111',
+            orderDate: '2024-02-15',
+            statusText: 'Drop of proceedings',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK',
+          },
+        ],
+      },
+      {
+        caseId: 'AA0908220001112',
+        referenceNo: 'ZA0908220001112',
+        type: 'Registration',
+        formType: 'REG-06',
+        description: 'Order for Registration / Approval of Amendment of Core Fields',
+        statusText: 'Registration Approved',
+        orderDate: '2024-01-10',
+      },
+    ],
+  },
+});
+
+const aplAdmitted47 = regAndDropAndAppealSync.recordsToSave.find((x) => x.record?.referenceNo === 'AP0904250099123')?.record;
+assert.equal(aplAdmitted47?.category, 'Appeal');
+assert.equal(aplAdmitted47?.status, 'Filed', 'Appeal Admitted from GST portal must save as Appeal Filed (not Appeal Pending)');
+
+const correctedDrop47 = regAndDropAndAppealSync.recordsToSave.find((x) => x.record?.id === 'existing_wrong_demand_to_drop')?.record;
+assert.equal(correctedDrop47?.status, 'Drop', 'Wrongly-saved Demand record receiving a Drop order must update to Drop even <= cutoff date');
+
+const unsavedDrop47 = regAndDropAndAppealSync.recordsToSave.find((x) => x.record?.referenceNo === 'ZD0901240011223')?.record;
+assert.equal(unsavedDrop47?.status, 'Drop', 'Unsaved Drop Order must NOT be skipped by <= lastNoticeSyncDate cutoff');
+
+assert.ok(
+  regAndDropAndAppealSync.skippedItems.some((s) => s.referenceNo === 'ZA0908220001112'),
+  'Registration / Amendment order (REG-06) must be skipped'
+);
+const bgSrc47 = fs.readFileSync(path.join(rootDir, 'chrome-extension/background.js'), 'utf8');
+const syncModalSrc47 = fs.readFileSync(path.join(rootDir, 'components/GSTNoticeSyncModal.tsx'), 'utf8');
+assert.ok(bgSrc47.includes('isRegistrationOrderRow'), 'Extension must skip Registration / Amendment Orders');
+assert.ok(
+  syncModalSrc47.includes('createAppealOnDemand: Boolean(alreadyHasAppeal && false)'),
+  'Demand Orders must default createAppealOnDemand to false instead of auto-creating Appeal Pending'
+);
+
+// 48. Sec 73 must NEVER turn into Sec 74 from digits like ZD0909231274728 or 73/74 boilerplate; no My Applications hijack; skippedItems breakdown
+const parsedSec73With74Digits = parseLitigationDocumentText(
+  'FORM GST DRC-07\nOrder Reference No: ZD0909231274728\nProceedings u/s 73 / 74 for Tax Period: 2017-18\nSummary of the Order'
+);
+assert.equal(parsedSec73With74Digits.section, '73', 'Sec 73/74 boilerplate without fraud or 74 digits in ZD ref must stay Section 73');
+
+const sec73Vs74Sync = await reconcilePortalNoticeCases({
+  client: { id: 'c_73v74', name: 'Ashish General Sales', gstin: '09ASHISH1234F1Z2' },
+  existingRecords: [],
+  fallbackInput: { forceFullResync: true, scopeCategory: 'Notice' },
+  extracted: {
+    gstin: '09ASHISH1234F1Z2',
+    skippedItems: [{ referenceNo: 'ZA0908220001112', date: '2024-01-10', reason: 'Excluded: Registration / Amendment Order' }],
+    cases: [
+      {
+        caseId: 'AD090923015524F',
+        referenceNo: 'ZD0909231274728',
+        section: '74',
+        formType: 'DRC-07',
+        taxPeriod: '2017-18',
+        statusText: 'Order for Drop of proceedings',
+        orderDate: '2024-04-29',
+        orders: [
+          {
+            oioRefNo: 'ZD0904240551123',
+            orderDate: '2024-04-29',
+            statusText: 'Order for Drop of proceedings u/s 73',
+            textContent: 'Order Reference ZD0909231274728 passed under section 73 dropping proceedings',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK',
+          },
+        ],
+      },
+    ],
+  },
+});
+const savedSec73Fix48 = sec73Vs74Sync.recordsToSave.find((x) => x.record?.referenceNo === 'ZD0909231274728')?.record;
+assert.equal(savedSec73Fix48?.section, '73', 'PDF explicitly citing section 73 must override false rawCase.section=74');
+assert.ok(
+  sec73Vs74Sync.skippedItems.some((s) => s.referenceNo === 'ZA0908220001112'),
+  'Backend must preserve portal skippedItems reasons cleanly'
+);
+const bgSrc48 = fs.readFileSync(path.join(rootDir, 'chrome-extension/background.js'), 'utf8');
+const syncModalSrc48 = fs.readFileSync(path.join(rootDir, 'components/GSTNoticeSyncModal.tsx'), 'utf8');
+assert.ok(
+  bgSrc48.includes('explicitSec73InRow') &&
+    bgSrc48.includes('redirectedToMyApps') &&
+    bgSrc48.includes('portalSkippedItems') &&
+    !bgSrc48.includes('(/74/i.test(fullRowText)'),
+  'Extension must avoid false Sec 74 from digits, guard My Applications jumps, and emit skippedItems details'
+);
+assert.ok(syncModalSrc48.includes('Skipped Items Breakdown'), 'Sync modal must expose Skipped Items Breakdown UI');
+
+// 49. Appeal Admitted step-by-step flow (APPLICATIONS OIO for Tax Period -> ORDERS or latest NOTICES Hearing, zero MyApps) & View Notice header overlap fixes
+const appealAdmittedHearingFlow = await reconcilePortalNoticeCases({
+  client: { id: 'c_app49', name: 'Jai Ambey Enterprises', gstin: '09JAIAMB1234F1Z9' },
+  existingRecords: [],
+  fallbackInput: { forceFullResync: true, scopeCategory: 'Appeal' },
+  extracted: {
+    gstin: '09JAIAMB1234F1Z9',
+    cases: [
+      {
+        caseId: 'AD090525009911A',
+        referenceNo: 'AA090525009911A',
+        sourceSectionKind: 'Appeal',
+        section: '107',
+        statusText: 'Appeal Admitted',
+        preferSingleStagePdf: true,
+        appeals: [
+          {
+            arn: 'AA090525009911A',
+            filedDate: '2025-05-12',
+            textContent: 'FORM GST APL-01 | ARN: AA090525009911A | Date of Filing: 12/05/2025',
+            fileName: 'APL01_AA090525009911A.pdf',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK',
+          },
+          {
+            filedDate: '2025-05-12',
+            textContent: 'Order-in-Original Reference No: ZD0902250077123 dated 14/02/2025 u/s 73 for Financial Year 2017-18',
+            fileName: 'OIO_ZD0902250077123.pdf',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKT0lP',
+          },
+        ],
+        notices: [
+          {
+            referenceNo: 'ZD0908250011220',
+            issuedDate: '2025-08-01',
+            hearingDate: '2025-08-20',
+            description: 'First Personal Hearing Notice | Hearing Date: 20/08/2025',
+          },
+          {
+            referenceNo: 'ZD0910250033440',
+            issuedDate: '2025-10-05',
+            hearingDate: '2025-10-28',
+            description: 'Last Personal Hearing Notice | Hearing Date: 28/10/2025',
+            fileName: 'PH_2025_10_28.pdf',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKUEg=',
+          },
+        ],
+        orders: [],
+        portalDocuments: [
+          { tab: 'Appeal', title: 'Attached 73/74 OIO', refNo: 'ZD0902250077123', date: '2025-02-14', fileName: 'OIO_ZD0902250077123.pdf', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKT0lP' },
+          { tab: 'Notice', title: 'Latest Personal Hearing', refNo: 'ZD0910250033440', date: '2025-10-28', fileName: 'PH_2025_10_28.pdf', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKUEg=' },
+        ],
+      },
+      {
+        caseId: 'AD090624005566B',
+        referenceNo: 'AA090624005566B',
+        sourceSectionKind: 'Appeal',
+        section: '73',
+        statusText: 'Appeal Order Passed - Appeal Allowed',
+        preferSingleStagePdf: true,
+        appeals: [
+          {
+            arn: 'AA090624005566B',
+            filedDate: '2024-06-15',
+            textContent: 'Impugned Order No: ZD0903240044110 u/s 73 for Tax Period: 2018-19',
+            fileName: 'OIO_ZD0903240044110.pdf',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKT0lPMg==',
+          },
+        ],
+        orders: [
+          {
+            oioRefNo: 'ZD0911250088991',
+            orderDate: '2025-11-20',
+            statusText: 'Appeal Allowed',
+            textContent: 'FORM GST APL-04 | Date of Order: 20/11/2025 | Appeal Allowed',
+            fileName: 'APL04_ZD0911250088991.pdf',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKQVBMMDQ=',
+          },
+        ],
+        portalDocuments: [
+          { tab: 'Order', title: 'Appellate Order APL-04', refNo: 'ZD0911250088991', date: '2025-11-20', fileName: 'APL04_ZD0911250088991.pdf', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKQVBMMDQ=' },
+        ],
+      },
+    ],
+  },
+});
+const openAppealRec49 = appealAdmittedHearingFlow.recordsToSave.find((x) => x.record?.referenceNo === 'AA090525009911A')?.record;
+assert.equal(openAppealRec49?.category, 'Appeal');
+assert.equal(openAppealRec49?.section, '107', 'Appeal section must stay 107 even when attached OIO mentions u/s 73');
+assert.equal(openAppealRec49?.taxPeriod, '2017-18', 'Pending Appeal Admitted must extract Tax Period from attached APPLICATIONS OIO');
+assert.equal(openAppealRec49?.oioRefNo, 'ZD0902250077123', 'Pending Appeal Admitted must extract OIO ref across APPLICATIONS attachments');
+assert.equal(openAppealRec49?.hearingDate, '2025-10-28', 'Pending Appeal Admitted must record latest Personal Hearing Date');
+assert.equal(openAppealRec49?.activeDocName, 'PH_2025_10_28.pdf', 'Pending Appeal Admitted must keep latest Hearing notice active');
+assert.ok(
+  (openAppealRec49?.portalDocuments || []).some((d) => d.tab === 'Appeal' && d.dataUrl),
+  'Pending Appeal Admitted must keep attached APPLICATIONS OIO PDF accessible in portalDocuments'
+);
+
+const orderPassedAppealRec49 = appealAdmittedHearingFlow.recordsToSave.find((x) => x.record?.referenceNo === 'AA090624005566B')?.record;
+assert.equal(orderPassedAppealRec49?.category, 'Appeal');
+assert.equal(orderPassedAppealRec49?.section, '107', 'Order-passed Appeal section must normalize to 107');
+assert.equal(orderPassedAppealRec49?.taxPeriod, '2018-19', 'Order-passed Appeal must extract Tax Period from APPLICATIONS OIO');
+assert.equal(orderPassedAppealRec49?.orderDate, '2025-11-20', 'Order-passed Appeal must capture APL-04 Order Date');
+assert.equal(orderPassedAppealRec49?.status, 'Drop');
+assert.equal(orderPassedAppealRec49?.activeDocType, 'Order');
+
+const bgSrc49 = fs.readFileSync(path.join(rootDir, 'chrome-extension/background.js'), 'utf8');
+assert.ok(
+  bgSrc49.includes('appealOrderPassedInHeader') &&
+    bgSrc49.includes('appealOrderClearlyPending') &&
+    bgSrc49.includes('skipAppealApplicationPdf') &&
+    bgSrc49.includes('isMyAppTrigger') &&
+    bgSrc49.includes('pickLatestItemMeta') &&
+    bgSrc49.includes('coveredAppealCaseIds'),
+  'Extension must enforce exact Appeal Admitted workflow (APPLICATIONS OIO -> ORDERS or NOTICES Hearing, never MyApps)'
+);
+
+const detailModalSrc49 = fs.readFileSync(path.join(rootDir, 'components/LitigationDetailModal.tsx'), 'utf8');
+const docModalSrc49 = fs.readFileSync(path.join(rootDir, 'components/LitigationDocumentModal.tsx'), 'utf8');
+assert.ok(detailModalSrc49.includes('flex-wrap sm:flex-nowrap'), 'LitigationDetailModal header must wrap cleanly without overlap');
+assert.ok(docModalSrc49.includes('inline-flex max-w-full min-w-0'), 'LitigationPortalStatusBadge must constrain width without overflowing header');
+for (const noticePageFile of ['NoticePending.tsx', 'NoticeFiled.tsx', 'NoticeDrop.tsx', 'NoticeDemand.tsx']) {
+  const npSrc = fs.readFileSync(path.join(rootDir, 'pages/LitigationSuite/GSTNotices', noticePageFile), 'utf8');
+  assert.ok(
+    npSrc.includes('sticky top-0 right-0 z-40') && npSrc.includes('w-[186px] min-w-[186px] whitespace-nowrap'),
+    `${noticePageFile} sticky Actions th must align width (186px) and z-40 with td cells`
+  );
+}
+
+// 50. Unsaved Sec 73 Demand Order & Appeal Order must NEVER be skipped <= cutoff; Appeal checks ORDERS before NOTICES & never reopens redundant Hearing rows
+const demandAndAppealCutoffSync = await reconcilePortalNoticeCases({
+  client: {
+    id: 'c_sec73_cutoff',
+    name: 'Shree Ganesh Enterprises',
+    gstin: '09SHREE1234F1Z7',
+    gstProfile: {
+      gstin: '09SHREE1234F1Z7',
+      lastNoticeSyncDate: '2026-01-01',
+      lastAppealSyncDate: '2026-01-01',
+    },
+  },
+  existingRecords: [],
+  fallbackInput: { forceFullResync: false, scopeCategory: 'Notice', lastNoticeSyncDate: '2026-01-01', lastAppealSyncDate: '2026-01-01' },
+  extracted: {
+    gstin: '09SHREE1234F1Z7',
+    cases: [
+      {
+        caseId: 'AD090124001122X',
+        referenceNo: 'ZD090124001122X',
+        type: 'Determination Of Tax',
+        description: 'Order Creating Demand DRC-07',
+        section: '73',
+        formType: 'DRC-07',
+        taxPeriod: '2018-19',
+        issuedDate: '2024-01-10',
+        orderDate: '2024-04-25',
+        statusText: 'Demand Order Created',
+        orders: [
+          {
+            oioRefNo: 'ZD090424009912X',
+            orderDate: '2024-04-25',
+            totalDemandAmount: 95000,
+            statusText: 'Order for Creation of Demand u/s 73',
+            textContent: 'FORM GST DRC-07 | Demand Created Rs. 95000 u/s 73 for Tax Period 2018-19',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK',
+          },
+        ],
+      },
+      {
+        caseId: 'AD090624003344Y',
+        referenceNo: 'AA090624003344Y',
+        sourceSectionKind: 'Appeal',
+        section: '107',
+        taxPeriod: '2019-20',
+        statusText: 'Order Passed - Appeal Rejected',
+        orderDate: '2024-09-18',
+        orders: [
+          {
+            oioRefNo: 'ZD090924005566Y',
+            orderDate: '2024-09-18',
+            statusText: 'Appeal Rejected - Demand Confirmed',
+            textContent: 'FORM GST APL-04 | Appeal Rejected | Demand Confirmed',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKQVBMMDQ=',
+          },
+        ],
+      },
+    ],
+  },
+});
+const savedSec73Demand50 = demandAndAppealCutoffSync.recordsToSave.find((x) => x.record?.referenceNo === 'ZD090124001122X')?.record;
+const savedAppealDemand50 = demandAndAppealCutoffSync.recordsToSave.find((x) => x.record?.referenceNo === 'AA090624003344Y')?.record;
+assert.equal(savedSec73Demand50?.status, 'Demand', 'Unsaved Sec 73 Demand Order <= cutoff must be SAVED, never skipped');
+assert.equal(savedSec73Demand50?.section, '73');
+assert.equal(savedSec73Demand50?.orderDate, '2024-04-25');
+assert.equal(savedAppealDemand50?.status, 'Demand', 'Unsaved Appeal Order (Rejected/Demand) <= cutoff must be SAVED, never skipped');
+assert.equal(savedAppealDemand50?.orderDate, '2024-09-18');
+assert.equal(savedAppealDemand50?.category, 'Appeal');
+
+const bgSrc50 = fs.readFileSync(path.join(rootDir, 'chrome-extension/background.js'), 'utf8');
+assert.ok(
+  bgSrc50.includes('hasPrimaryAppealInList') &&
+    bgSrc50.includes('isAppealHearingOnlyRow') &&
+    bgSrc50.includes('coveredAppealChildRefs') &&
+    bgSrc50.includes('if (isStrictTok(refClean) && kids.some(isStrictTok)) return false;') &&
+    bgSrc50.includes("if (tb.kind !== 'Appeal' && tb.kind !== 'Order' && buckets.Order.some(isFinalAppealOrderItem))"),
+  'Extension must prevent same-date strict-ID collapse, check ORDERS before NOTICES in Appeal, and drop redundant standalone Hearing rows'
+);
+
+// 51. User Sync Scope selector (Notices Only / Appeals Only / Both) & post-cutoff new row auto-match + attach to existing Notice/Appeal
+const existingSavedNotice51 = {
+  id: 'rec-existing-notice-51',
+  clientId: 'c_scope51',
+  clientName: 'Saraswati Traders',
+  category: 'Notice',
+  status: 'Filed',
+  section: '73',
+  formType: 'DRC-01',
+  referenceNo: 'ZD0904250088111',
+  caseId: 'AD0904250088111',
+  taxPeriod: '2021-22',
+  issuedDate: '2025-04-10',
+  portalDocuments: [{ tab: 'Notice', title: 'SCN', refNo: 'ZD0904250088111', date: '2025-04-10', fileName: 'SCN.pdf' }],
+};
+const existingSavedAppeal51 = {
+  id: 'rec-existing-appeal-51',
+  clientId: 'c_scope51',
+  clientName: 'Saraswati Traders',
+  category: 'Appeal',
+  status: 'Filed',
+  section: '107',
+  formType: 'APL-01',
+  referenceNo: 'AA0905250099222',
+  arn: 'AA0905250099222',
+  taxPeriod: '2019-20',
+  issuedDate: '2025-05-12',
+  filedDate: '2025-05-12',
+  portalDocuments: [],
+};
+
+const postCutoffAutoAttachSync = await reconcilePortalNoticeCases({
+  client: {
+    id: 'c_scope51',
+    name: 'Saraswati Traders',
+    gstin: '09SARAS1234F1Z3',
+    gstProfile: {
+      gstin: '09SARAS1234F1Z3',
+      lastNoticeSyncDate: '2026-06-01',
+      lastAppealSyncDate: '2026-06-01',
+    },
+  },
+  existingRecords: [existingSavedNotice51, existingSavedAppeal51],
+  fallbackInput: { forceFullResync: false, scopeCategory: 'Both', lastNoticeSyncDate: '2026-06-01', lastAppealSyncDate: '2026-06-01' },
+  extracted: {
+    gstin: '09SARAS1234F1Z3',
+    cases: [
+      {
+        referenceNo: 'ZD0912260044555',
+        type: 'Appeal Hearing',
+        description: 'Notice for Personal Hearing in Appeal AA0905250099222',
+        section: '107',
+        taxPeriod: '2019-20',
+        issuedDate: '2026-12-05',
+        hearingDate: '2026-12-22',
+        isAppealHearingNotice: true,
+        referencedNoticeRefs: ['AA0905250099222'],
+        notices: [
+          {
+            referenceNo: 'ZD0912260044555',
+            issuedDate: '2026-12-05',
+            hearingDate: '2026-12-22',
+            description: 'Personal Hearing for Appeal AA0905250099222',
+            fileName: 'PH_Dec_2026.pdf',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKUEg=',
+          },
+        ],
+        portalDocuments: [
+          { tab: 'Hearing', title: 'Personal Hearing', refNo: 'ZD0912260044555', date: '2026-12-22', fileName: 'PH_Dec_2026.pdf', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKUEg=' },
+        ],
+      },
+      {
+        referenceNo: 'ZD0912260077888',
+        caseId: 'AD0904250088111',
+        type: 'Determination Of Tax',
+        description: 'Reminder / Personal Hearing Notice against DRC-01',
+        section: '73',
+        taxPeriod: '2021-22',
+        issuedDate: '2026-12-08',
+        hearingDate: '2026-12-28',
+        notices: [
+          {
+            referenceNo: 'ZD0912260077888',
+            issuedDate: '2026-12-08',
+            hearingDate: '2026-12-28',
+            description: 'Personal Hearing Notice',
+            fileName: 'Notice_PH_2026.pdf',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKTk9U',
+          },
+        ],
+        portalDocuments: [
+          { tab: 'Notice', title: 'Follow-up Hearing', refNo: 'ZD0912260077888', date: '2026-12-28', fileName: 'Notice_PH_2026.pdf', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKTk9U' },
+        ],
+      },
+    ],
+  },
+});
+
+assert.equal(postCutoffAutoAttachSync.recordsToSave.length, 2, 'Post-cutoff updates must attach onto existing Appeal and Notice with zero duplicate records created');
+const attachedAppeal51 = postCutoffAutoAttachSync.recordsToSave.find((x) => x.record?.id === 'rec-existing-appeal-51');
+assert.equal(attachedAppeal51?.action, 'update', 'Post-cutoff Appeal Hearing must update existing saved Appeal in DB');
+assert.equal(attachedAppeal51?.record?.hearingDate, '2026-12-22');
+assert.ok((attachedAppeal51?.record?.portalDocuments || []).some((d) => d.fileName === 'PH_Dec_2026.pdf'));
+
+const attachedNotice51 = postCutoffAutoAttachSync.recordsToSave.find((x) => x.record?.id === 'rec-existing-notice-51');
+assert.equal(attachedNotice51?.action, 'update', 'Post-cutoff Notice Reminder/Hearing must update existing saved Notice in DB');
+assert.equal(attachedNotice51?.record?.hearingDate, '2026-12-28');
+assert.ok((attachedNotice51?.record?.portalDocuments || []).some((d) => d.fileName === 'Notice_PH_2026.pdf'));
+
+const syncModalSrc51 = fs.readFileSync(path.join(rootDir, 'components/GSTNoticeSyncModal.tsx'), 'utf8');
+const bgSrc51 = fs.readFileSync(path.join(rootDir, 'chrome-extension/background.js'), 'utf8');
+assert.ok(
+  syncModalSrc51.includes('Kya Sync Karna Hai? (Sync Scope)') &&
+    syncModalSrc51.includes('Notices Only') &&
+    syncModalSrc51.includes('Appeals Only') &&
+    syncModalSrc51.includes('Both (Notice + Appeal)'),
+  'GSTNoticeSyncModal must provide explicit Sync Scope selector (Notices Only / Appeals Only / Both)'
+);
+assert.ok(
+  bgSrc51.includes('allowNotices') &&
+    bgSrc51.includes('allowAppeals') &&
+    bgSrc51.includes('scopeAllowsNotices') &&
+    bgSrc51.includes('scopeAllowsAppeals') &&
+    bgSrc51.includes('postCutoffRows'),
+  'Extension must honor Sync Scope and scan all post-cutoff new rows'
+);
+
+// 52. Full Chronological History Storage (Sec 61 Notice/Reply -> Sec 73 Notice/Reply/Hearing/Order -> Appeal Date -> Appeal Order Date)
+const fullHistorySync52 = await reconcilePortalNoticeCases({
+  client: { id: 'c_hist52', name: 'Verma & Sons', gstin: '09VERMA1234F1Z8' },
+  existingRecords: [],
+  fallbackInput: { forceFullResync: true, scopeCategory: 'Both' },
+  extracted: {
+    gstin: '09VERMA1234F1Z8',
+    cases: [
+      {
+        referenceNo: 'ZD0904220001001',
+        type: 'Scrutiny Of Returns',
+        description: 'ASMT-10 u/s 61',
+        formType: 'ASMT-10',
+        section: '61',
+        taxPeriod: '2018-19',
+        issuedDate: '2022-04-10',
+        dueDate: '2022-05-10',
+        replyDate: '2022-05-05',
+        replyReferenceNo: 'ASMT11_20220505',
+        statusText: 'Recommended for action u/s 73',
+        recommendedToSection: '73',
+        notices: [{ referenceNo: 'ZD0904220001001', issuedDate: '2022-04-10', dueDate: '2022-05-10' }],
+        replies: [{ arn: 'ASMT11_20220505', filedDate: '2022-05-05' }],
+      },
+      {
+        caseId: 'AD0912230002002',
+        referenceNo: 'ZD0912230002002',
+        type: 'Determination Of Tax',
+        description: 'SCN DRC-01 u/s 73',
+        formType: 'DRC-01',
+        section: '73',
+        taxPeriod: '2018-19',
+        issuedDate: '2023-12-01',
+        dueDate: '2024-01-01',
+        replyDate: '2023-12-20',
+        replyReferenceNo: 'AA0912230002002',
+        hearingDate: '2024-02-15',
+        orderDate: '2024-04-20',
+        statusText: 'Order for Creation of Demand DRC-07',
+        notices: [{ referenceNo: 'ZD0912230002002', issuedDate: '2023-12-01', dueDate: '2024-01-01' }],
+        replies: [{ arn: 'AA0912230002002', filedDate: '2023-12-20' }],
+        hearings: [{ hearingDate: '2024-02-15', remarks: 'Hearing Date: 15/02/2024' }],
+        orders: [{ oioRefNo: 'ZD0904240002999', orderDate: '2024-04-20', totalDemandAmount: 185000, statusText: 'Demand Created', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+      },
+      {
+        caseId: 'AD0907240003003',
+        referenceNo: 'AA0907240003003',
+        sourceSectionKind: 'Appeal',
+        section: '107',
+        taxPeriod: '2018-19',
+        oioRefNo: 'ZD0904240002999',
+        statusText: 'Order Passed - Appeal Allowed',
+        appeals: [{ arn: 'AA0907240003003', filedDate: '2024-07-10', textContent: 'Impugned Order No: ZD0904240002999 | Date of Filing: 10/07/2024' }],
+        orders: [{ oioRefNo: 'ZD0903250003999', orderDate: '2025-03-15', statusText: 'Appeal Allowed', textContent: 'FORM GST APL-04 | Appeal Allowed', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+      },
+    ],
+  },
+});
+
+const histNotice52 = fullHistorySync52.recordsToSave.find((x) => x.record?.category === 'Notice')?.record;
+const histAppeal52 = fullHistorySync52.recordsToSave.find((x) => x.record?.category === 'Appeal')?.record;
+
+assert.equal(histNotice52?.priorNoticeDate, '2022-04-10', 'Notice must preserve consolidated Sec 61 Notice Date');
+assert.equal(histNotice52?.priorReplyDate, '2022-05-05', 'Notice must preserve consolidated Sec 61 Reply Date');
+assert.equal(histNotice52?.issuedDate, '2023-12-01', 'Notice must preserve Sec 73 Notice Date');
+assert.equal(histNotice52?.filedDate, '2023-12-20', 'Notice must preserve Sec 73 Reply Date');
+assert.equal(histNotice52?.hearingDate, '2024-02-15', 'Notice must preserve Personal Hearing Date');
+assert.equal(histNotice52?.orderDate, '2024-04-20', 'Notice must preserve Order Date');
+assert.equal(histNotice52?.appealFiledDate, '2024-07-10', 'Parent Notice must record Appeal Filed Date');
+assert.equal(histNotice52?.appealOrderDate, '2025-03-15', 'Parent Notice must record Appeal Order Date');
+assert.ok(
+  String(histNotice52?.caseHistory || '').includes('2022-04-10') &&
+    String(histNotice52?.caseHistory || '').includes('2022-05-05') &&
+    String(histNotice52?.caseHistory || '').includes('2023-12-01') &&
+    String(histNotice52?.caseHistory || '').includes('2023-12-20') &&
+    String(histNotice52?.caseHistory || '').includes('2024-02-15') &&
+    String(histNotice52?.caseHistory || '').includes('2024-04-20') &&
+    String(histNotice52?.caseHistory || '').includes('2024-07-10') &&
+    String(histNotice52?.caseHistory || '').includes('2025-03-15'),
+  'Notice caseHistory must store complete chronology from Sec 61 through Appeal Order'
+);
+
+assert.equal(histAppeal52?.priorNoticeDate, '2022-04-10', 'Appeal must inherit original Sec 61 Notice Date');
+assert.equal(histAppeal52?.priorReplyDate, '2022-05-05', 'Appeal must inherit original Sec 61 Reply Date');
+assert.equal(histAppeal52?.oioDate, '2024-04-20', 'Appeal must store OIO Date');
+assert.equal(histAppeal52?.filedDate, '2024-07-10', 'Appeal must store APL-01 Filing Date');
+assert.equal(histAppeal52?.orderDate, '2025-03-15', 'Appeal must store APL-04 Appeal Order Date');
+assert.ok(
+  String(histAppeal52?.caseHistory || '').includes('2023-12-01') &&
+    String(histAppeal52?.caseHistory || '').includes('2023-12-20') &&
+    String(histAppeal52?.caseHistory || '').includes('2024-04-20') &&
+    String(histAppeal52?.caseHistory || '').includes('2024-07-10') &&
+    String(histAppeal52?.caseHistory || '').includes('2025-03-15'),
+  'Appeal caseHistory must store complete chronology (Notice, Reply, OIO, Appeal Filed, Appeal Order)'
+);
+
+const detailModalSrc52 = fs.readFileSync(path.join(rootDir, 'components/LitigationDetailModal.tsx'), 'utf8');
+assert.ok(
+  detailModalSrc52.includes('record.priorNoticeDate') &&
+    detailModalSrc52.includes('record.priorReplyDate') &&
+    detailModalSrc52.includes('record.appealFiledDate') &&
+    detailModalSrc52.includes('record.appealOrderDate'),
+  'LitigationDetailModal must display all preserved historical dates'
+);
+
+// 53. Real GST Appeal Admitted Portal DOM fixes (Order Under Appeal for Tax Period -> ORDERS APL-04 + attached Order PDF, skip Rectification/Upload Offline, bottom-row Hearing on Pending Appeal)
+const realAppealScreenshotFlow53 = await reconcilePortalNoticeCases({
+  client: { id: 'c_ashish_app53', name: 'M/S ASHISH GENERAL SALES', gstin: '09AEEPA8064L1ZA' },
+  existingRecords: [],
+  fallbackInput: { forceFullResync: true, scopeCategory: 'Appeal' },
+  extracted: {
+    gstin: '09AEEPA8064L1ZA',
+    cases: [
+      {
+        caseId: 'AD0905250044844',
+        referenceNo: 'ZD090525066611A',
+        sourceSectionKind: 'Appeal',
+        section: '107',
+        statusText: 'Appeal Order Passed',
+        preferSingleStagePdf: true,
+        appeals: [
+          {
+            arn: 'AD0905250044844',
+            filedDate: '2025-05-02',
+            textContent: 'Order Under Appeal - Assessment Demand Order | DRC07_ORDER_ZD090225333235K_20250224043701.pdf | ASHISH GENERAL SALES 20-21 OD-73.pdf',
+            fileName: 'DRC07_ORDER_ZD090225333235K_20250224043701.pdf',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKT0lPNTM=',
+          },
+        ],
+        orders: [
+          {
+            oioRefNo: 'ZD090925218919M',
+            orderDate: '2025-09-19',
+            statusText: 'Appeal Order Passed',
+            textContent: 'ZD090925218919M | APPEAL ORDER | 19/09/2025 | SHAMSHER JAMDAGNI | GST APL-04',
+            fileName: 'GST APL-04.pdf',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKQVBMMDQ=',
+          },
+          {
+            orderDate: '2025-09-19',
+            statusText: 'Appeal Order Passed',
+            textContent: 'order Ashish Sales | Appeal Allowed for Financial Year 2020-21',
+            fileName: 'order Ashish Sales.pdf',
+            pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKQVNISVNI',
+          },
+        ],
+        portalDocuments: [
+          { tab: 'Appeal', title: 'Order Under Appeal', refNo: 'ZD090225333235K', date: '2025-02-24', fileName: 'DRC07_ORDER_ZD090225333235K_20250224043701.pdf', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKT0lPNTM=' },
+          { tab: 'Order', title: 'APPEAL ORDER', refNo: 'ZD090925218919M', date: '2025-09-19', fileName: 'GST APL-04.pdf', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKQVBMMDQ=' },
+          { tab: 'Order', title: 'APPEAL ORDER', refNo: 'ZD090925218919M', date: '2025-09-19', fileName: 'order Ashish Sales.pdf', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQKQVNISVNI' },
+        ],
+      },
+    ],
+  },
+});
+
+const savedAshishAppeal53 = realAppealScreenshotFlow53.recordsToSave.find((x) => x.record?.referenceNo === 'ZD090525066611A')?.record;
+assert.equal(savedAshishAppeal53?.category, 'Appeal');
+assert.equal(savedAshishAppeal53?.taxPeriod, '2020-21', 'Appeal must extract FY 2020-21 from attached OIO/Order document');
+assert.equal(savedAshishAppeal53?.filedDate, '2025-05-02', 'Appeal must store Date Of Application/Case Creation as Appeal Filed Date');
+assert.equal(savedAshishAppeal53?.orderDate, '2025-09-19', 'Appeal must store APPEAL ORDER date');
+assert.equal(savedAshishAppeal53?.aioRefNo, 'ZD090925218919M', 'Appeal must extract APL-04 order reference across multi-attachment Order row');
+assert.equal(savedAshishAppeal53?.status, 'Drop');
+assert.ok(
+  (savedAshishAppeal53?.portalDocuments || []).some((d) => d.fileName === 'GST APL-04.pdf' && d.dataUrl) &&
+    (savedAshishAppeal53?.portalDocuments || []).some((d) => d.fileName === 'order Ashish Sales.pdf' && d.dataUrl) &&
+    (savedAshishAppeal53?.portalDocuments || []).some((d) => d.fileName === 'DRC07_ORDER_ZD090225333235K_20250224043701.pdf' && d.dataUrl),
+  'Appeal must retain GST APL-04, attached Order PDF (order Ashish Sales), and Order Under Appeal OIO PDF'
+);
+
+const bgSrc53 = fs.readFileSync(path.join(rootDir, 'chrome-extension/background.js'), 'utf8');
+assert.ok(
+  bgSrc53.includes('isFinalAppealOrderItem') &&
+    bgSrc53.includes('filedDateFromHeader') &&
+    bgSrc53.includes('rowMarker') &&
+    bgSrc53.includes('hasOrderUnderAppealRow') &&
+    bgSrc53.includes('upload\\s*offline') &&
+    bgSrc53.includes('Date\\s+[Oo]f\\s+Application'),
+  'Extension must ignore Rectification/Upload Offline tabs, distinguish APL-02 admission from APPEAL ORDER, target Order Under Appeal & rowMarker, and parse Date Of Application + colSpan Hearing tables'
+);
+
+assert.ok(
+  bgSrc53.indexOf('const ordersOut =') !== -1 &&
+    bgSrc53.indexOf('const latestHearingDate =') !== -1 &&
+    bgSrc53.indexOf('const ordersOut =') < bgSrc53.indexOf('const latestHearingDate ='),
+  'ordersOut must be initialized before latestHearingDate to avoid TDZ ReferenceError during live portal sync'
+);
+
+// 54. Appeal Relief (Drop) must automatically shift linked Parent Demand Order -> Notice Drop with Remark "Relief in Appeal"
+const noticeDemand54A = {
+  id: 'n_dem_54a',
+  clientId: 'c_rel_54',
+  category: 'Notice',
+  status: 'Demand',
+  section: '73',
+  taxPeriod: '2020-21',
+  referenceNo: 'ZD0901250099001',
+  oioRefNo: 'ZD0902250099009',
+  orderDate: '2025-02-24',
+  totalDemandAmount: 250000,
+  remarks: 'OIO Demand created u/s 73',
+};
+const appealRelief54A = {
+  id: 'a_drop_54a',
+  clientId: 'c_rel_54',
+  category: 'Appeal',
+  status: 'Drop',
+  taxPeriod: '2020-21',
+  previousNoticeRef: 'ZD0901250099001',
+  oioRefNo: 'ZD0902250099009',
+  referenceNo: 'AD0905250099111',
+  aioRefNo: 'ZD0909250099222',
+  orderDate: '2025-09-19',
+};
+assert.equal(
+  findLinkedParentNoticeForAppeal(appealRelief54A, [noticeDemand54A])?.id,
+  'n_dem_54a',
+  'Helper must locate linked Parent Demand Notice for Relief Appeal'
+);
+const reliefPatch54 = buildParentNoticeAppealReliefPatch(noticeDemand54A, appealRelief54A);
+assert.equal(reliefPatch54?.status, 'Drop');
+assert.equal(reliefPatch54?.isDemandPaid, false);
+assert.equal(reliefPatch54?.appealStatus, 'Drop');
+assert.ok(
+  String(reliefPatch54?.remarks || '').includes('Relief in Appeal') &&
+    String(reliefPatch54?.remarks || '').includes('ZD0909250099222') &&
+    String(reliefPatch54?.remarks || '').includes('OIO Demand created u/s 73'),
+  'Helper patch must prepend Relief in Appeal tag while preserving original remark'
+);
+assert.equal(
+  buildAppealReliefRemark('Relief in Appeal (Appeal ZD0909250099222) | OIO Demand', appealRelief54A),
+  'Relief in Appeal (Appeal ZD0909250099222) | OIO Demand',
+  'buildAppealReliefRemark must be idempotent'
+);
+assert.equal(
+  buildParentNoticeAppealReliefPatch(noticeDemand54A, { ...appealRelief54A, isDemandPaid: true }),
+  null,
+  'Paid Appeal demand closure must NOT be treated as Relief in Appeal'
+);
+
+// Portal Sync Pass 2 when Parent Demand Notice already exists in DB and only Appeals are synced
+const reliefDbSync54 = await reconcilePortalNoticeCases({
+  client: { id: 'c_rel_54', name: 'M/S RELIEF TEST TRADERS', gstin: '09RELIEF5401L1Z1' },
+  existingRecords: [noticeDemand54A],
+  fallbackInput: { forceFullResync: true, scopeCategory: 'Appeal' },
+  extracted: {
+    gstin: '09RELIEF5401L1Z1',
+    cases: [
+      {
+        caseId: 'AD0905250099111',
+        referenceNo: 'AD0905250099111',
+        sourceSectionKind: 'Appeal',
+        section: '107',
+        taxPeriod: '2020-21',
+        oioRefNo: 'ZD0902250099009',
+        statusText: 'Appeal Order Passed',
+        appeals: [{ arn: 'AD0905250099111', filedDate: '2025-05-02', textContent: 'Impugned Order: ZD0902250099009 | Period: 2020-21' }],
+        orders: [{ oioRefNo: 'ZD0909250099222', orderDate: '2025-09-19', statusText: 'Appeal Allowed', textContent: 'FORM GST APL-04 | Appeal Allowed with full relief', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+      },
+    ],
+  },
+});
+const linkedUpdate54 = reliefDbSync54.linkedParentNoticeUpdates.find((u) => u.record?.id === 'n_dem_54a');
+assert.ok(linkedUpdate54, 'Syncing Appeal Relief must emit linkedParentNoticeUpdates entry for DB Demand Notice');
+assert.equal(linkedUpdate54?.record.status, 'Drop', 'DB Demand Notice must shift to status Drop');
+assert.equal(linkedUpdate54?.record.isDemandPaid, false);
+assert.equal(linkedUpdate54?.record.appealStatus, 'Drop');
+assert.ok(
+  /relief in appeal/i.test(String(linkedUpdate54?.record.remarks || '')),
+  'Shifted DB Notice must include Relief in Appeal in remarks'
+);
+
+// Portal Sync Pass 2 when Demand Order AND Appeal Relief are synced in the SAME batch
+const reliefSameBatch54 = await reconcilePortalNoticeCases({
+  client: { id: 'c_rel_54b', name: 'M/S BATCH RELIEF', gstin: '09BATCH5401L1Z2' },
+  existingRecords: [],
+  fallbackInput: { forceFullResync: true, scopeCategory: 'Both' },
+  extracted: {
+    gstin: '09BATCH5401L1Z2',
+    cases: [
+      {
+        caseId: 'ZD0901250088001',
+        referenceNo: 'ZD0901250088001',
+        sourceSectionKind: 'Notice',
+        section: '73',
+        taxPeriod: '2021-22',
+        issuedDate: '2025-01-05',
+        orderDate: '2025-03-10',
+        oioRefNo: 'ZD0903250088009',
+        statusText: 'Order for Creation of Demand DRC-07',
+        notices: [{ referenceNo: 'ZD0901250088001', issuedDate: '2025-01-05', dueDate: '2025-02-05' }],
+        orders: [{ oioRefNo: 'ZD0903250088009', orderDate: '2025-03-10', totalDemandAmount: 95000, statusText: 'Demand Created', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+      },
+      {
+        caseId: 'AD0906250088111',
+        referenceNo: 'AD0906250088111',
+        sourceSectionKind: 'Appeal',
+        section: '107',
+        taxPeriod: '2021-22',
+        oioRefNo: 'ZD0903250088009',
+        statusText: 'Appeal Order Passed',
+        appeals: [{ arn: 'AD0906250088111', filedDate: '2025-06-01', textContent: 'Impugned Order: ZD0903250088009' }],
+        orders: [{ oioRefNo: 'ZD0911250088222', orderDate: '2025-11-20', statusText: 'Appeal Allowed', textContent: 'FORM GST APL-04 | Appeal Allowed', pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+      },
+    ],
+  },
+});
+const batchNotice54 = reliefSameBatch54.recordsToSave.find((x) => x.record?.category === 'Notice');
+assert.equal(batchNotice54?.record.status, 'Drop', 'Same-batch Parent Demand Notice must shift to Drop');
+assert.equal(batchNotice54?.suggestedOrderOutcome, 'Drop', 'Review item suggestedOrderOutcome must also reflect Drop');
+assert.equal(batchNotice54?.createAppealOnDemand, false, 'Must not queue duplicate Pending Appeal when Appeal Relief exists');
+assert.ok(
+  /relief in appeal/i.test(String(batchNotice54?.record.remarks || '')),
+  'Same-batch shifted Notice must include Relief in Appeal in remarks'
 );
 
 console.log('ALL_CLIENTIFY_TESTS_PASSED');

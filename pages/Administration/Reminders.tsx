@@ -10,9 +10,14 @@ import { GoogleCalendarModal } from '../../components/GoogleCalendarModal';
 import { syncDeadlineToGoogleCalendar } from '../../services/googleCalendar';
 import { exportToCSV, printList } from '../../exportUtils';
 import { toast } from 'sonner';
-import { Calendar, RefreshCw } from 'lucide-react';
+import { Calendar, RefreshCw, Trash2, RotateCcw } from 'lucide-react';
 import { Client, LitigationRecord } from '../../types.ts';
 import { GSTNoticeSyncModal } from '../../components/GSTNoticeSyncModal';
+import {
+  dismissReminderItem,
+  getDismissedReminderKeys,
+  restoreAllDismissedReminders,
+} from '../../services/reminderStore';
 
 interface UnifiedDeadline {
   id: string;
@@ -38,6 +43,7 @@ export const Reminders: React.FC = () => {
   const [syncTargetRecord, setSyncTargetRecord] = useState<LitigationRecord | null>(null);
   const [syncClients, setSyncClients] = useState<Client[]>([]);
   const [syncLitRecords, setSyncLitRecords] = useState<LitigationRecord[]>([]);
+  const [dismissedCount, setDismissedCount] = useState<number>(() => getDismissedReminderKeys().size);
   const [isFilterDropdownOpen, setIsFilterDropdownOpen] = useState(false);
   const filterDropdownRef = useRef<HTMLDivElement>(null);
   const snoozeMenuRef = useRef<HTMLDivElement>(null);
@@ -50,6 +56,7 @@ export const Reminders: React.FC = () => {
 
   useEffect(() => {
     const syncHandler = () => {
+      setDismissedCount(getDismissedReminderKeys().size);
       queryClient.invalidateQueries({ queryKey: ['reminders_data'] });
     };
     window.addEventListener('clientify_db_change', syncHandler);
@@ -270,6 +277,30 @@ export const Reminders: React.FC = () => {
     }
   };
 
+  const handleDeleteReminder = (item: UnifiedDeadline) => {
+    const label = item.client && item.client !== 'All' ? `${item.title} (${item.client})` : item.title;
+    if (
+      !window.confirm(
+        `Remove "${label}" from Reminders list?\n(This removes it from Reminders without deleting your underlying client/litigation record.)`
+      )
+    ) {
+      return;
+    }
+    const nextCount = dismissReminderItem(item);
+    setDismissedCount(nextCount);
+    queryClient.invalidateQueries({ queryKey: ['reminders_data'] });
+    window.dispatchEvent(new CustomEvent('clientify_db_change'));
+    toast.success('Reminder removed from list');
+  };
+
+  const handleRestoreDismissedReminders = () => {
+    restoreAllDismissedReminders();
+    setDismissedCount(0);
+    queryClient.invalidateQueries({ queryKey: ['reminders_data'] });
+    window.dispatchEvent(new CustomEvent('clientify_db_change'));
+    toast.success('All removed reminders restored');
+  };
+
   const handleExportCSV = () => {
     const headers = ['S.No.', 'Entity Identity', 'Module', 'Task Reference', 'Target Date', 'Remaining Days', 'Status'];
     const rows = filteredRecords.map((item, idx) => {
@@ -460,6 +491,18 @@ export const Reminders: React.FC = () => {
             onExportPDF={handleExportPDF} 
           />
 
+          {dismissedCount > 0 && (
+            <button
+              type="button"
+              onClick={handleRestoreDismissedReminders}
+              className="h-9 px-2.5 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-lg font-bold text-xs shadow-2xs transition-all flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95"
+              title="Restore previously deleted/removed reminders"
+            >
+              <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+              <span>Restore ({dismissedCount})</span>
+            </button>
+          )}
+
           <button 
             type="button"
             onClick={() => {
@@ -596,34 +639,45 @@ export const Reminders: React.FC = () => {
                         )}
                       </div>
 
-                      {/* Snooze Options */}
-                      <div className="relative">
-                        <button 
-                          type="button"
-                          onClick={() => setActiveSnoozeId(activeSnoozeId === item.id ? null : item.id)}
-                          className="px-2.5 py-1 rounded-lg text-xs font-bold uppercase tracking-wider bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-600 hover:text-white dark:hover:bg-indigo-600 transition-all flex items-center gap-1 shadow-2xs cursor-pointer"
-                        >
-                          <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-                          <span>Snooze</span>
-                        </button>
-
-                        {activeSnoozeId === item.id && (
-                          <div 
-                            ref={snoozeMenuRef}
-                            className="absolute right-0 bottom-full mb-1.5 w-36 bg-white dark:bg-slate-800 rounded-xl shadow-xl border border-slate-200 dark:border-slate-700 p-1.5 z-40 animate-in zoom-in-95 space-y-0.5"
+                      {/* Snooze & Delete Actions */}
+                      <div className="flex items-center gap-1.5">
+                        <div className="relative">
+                          <button 
+                            type="button"
+                            onClick={() => setActiveSnoozeId(activeSnoozeId === item.id ? null : item.id)}
+                            className="px-2.5 py-1 rounded-lg text-xs font-bold uppercase tracking-wider bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-600 hover:text-white dark:hover:bg-indigo-600 transition-all flex items-center gap-1 shadow-2xs cursor-pointer"
                           >
-                            <p className="text-[10px] font-black uppercase tracking-wider text-slate-400 dark:text-slate-500 px-2 py-1">Snooze By</p>
-                            <button onClick={() => handleSnooze(item, 3)} className="w-full text-left px-2 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-700 hover:text-indigo-600 dark:hover:text-indigo-400 rounded-lg transition-colors cursor-pointer">
-                              +3 Days
-                            </button>
-                            <button onClick={() => handleSnooze(item, 7)} className="w-full text-left px-2 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-700 hover:text-indigo-600 dark:hover:text-indigo-400 rounded-lg transition-colors cursor-pointer">
-                              +7 Days
-                            </button>
-                            <button onClick={() => handleSnooze(item, 15)} className="w-full text-left px-2 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-700 hover:text-indigo-600 dark:hover:text-indigo-400 rounded-lg transition-colors cursor-pointer">
-                              +15 Days
-                            </button>
-                          </div>
-                        )}
+                            <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+                            <span>Snooze</span>
+                          </button>
+
+                          {activeSnoozeId === item.id && (
+                            <div 
+                              ref={snoozeMenuRef}
+                              className="absolute right-0 bottom-full mb-1.5 w-36 bg-white dark:bg-slate-800 rounded-xl shadow-xl border border-slate-200 dark:border-slate-700 p-1.5 z-40 animate-in zoom-in-95 space-y-0.5"
+                            >
+                              <p className="text-[10px] font-black uppercase tracking-wider text-slate-400 dark:text-slate-500 px-2 py-1">Snooze By</p>
+                              <button onClick={() => handleSnooze(item, 3)} className="w-full text-left px-2 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-700 hover:text-indigo-600 dark:hover:text-indigo-400 rounded-lg transition-colors cursor-pointer">
+                                +3 Days
+                              </button>
+                              <button onClick={() => handleSnooze(item, 7)} className="w-full text-left px-2 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-700 hover:text-indigo-600 dark:hover:text-indigo-400 rounded-lg transition-colors cursor-pointer">
+                                +7 Days
+                              </button>
+                              <button onClick={() => handleSnooze(item, 15)} className="w-full text-left px-2 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-700 hover:text-indigo-600 dark:hover:text-indigo-400 rounded-lg transition-colors cursor-pointer">
+                                +15 Days
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteReminder(item)}
+                          className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 hover:bg-rose-600 hover:text-white transition-all cursor-pointer shadow-2xs"
+                          title="Delete Reminder from list"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -642,7 +696,7 @@ export const Reminders: React.FC = () => {
                   <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[26%] min-w-[200px]">Task Reference</th>
                   <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[12%] min-w-[110px] whitespace-nowrap">Target Date</th>
                   <th className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 w-[12%] min-w-[110px] whitespace-nowrap">Remaining</th>
-                  <th className="sticky top-0 right-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 text-right w-[140px] min-w-[140px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">Actions</th>
+                  <th className="sticky top-0 right-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2 border-b border-slate-200/90 dark:border-slate-700/90 text-right w-[176px] min-w-[176px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
@@ -717,7 +771,7 @@ export const Reminders: React.FC = () => {
                             </span>
                           )}
                         </td>
-                        <td className="sticky right-0 z-20 bg-white/95 dark:bg-slate-900/95 group-hover:bg-indigo-50/40 dark:group-hover:bg-slate-850 backdrop-blur-md px-3 py-1.5 text-right w-[140px] min-w-[140px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">
+                        <td className="sticky right-0 z-20 bg-white/95 dark:bg-slate-900/95 group-hover:bg-indigo-50/40 dark:group-hover:bg-slate-850 backdrop-blur-md px-3 py-1.5 text-right w-[176px] min-w-[176px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">
                           <div className="flex items-center justify-end gap-1.5">
                             {/* Calendar Sync Button */}
                             <button
@@ -780,6 +834,16 @@ export const Reminders: React.FC = () => {
                                 </div>
                               )}
                             </div>
+
+                            {/* Delete Reminder Button */}
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteReminder(item)}
+                              className="h-6 w-6 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 hover:bg-rose-600 hover:text-white transition-all flex items-center justify-center shadow-2xs cursor-pointer"
+                              title="Delete Reminder from list"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
                           </div>
                         </td>
                       </tr>

@@ -18,7 +18,11 @@ import { formatDate } from '../../../dateUtils';
 import ViewControl from '../../../components/ViewControl';
 import { TableFilter } from '../../../components/TableFilter';
 import { parseCSVLine, openWhatsAppShare, findExistingLitigationRecord } from '../../../services/litigationImportHelper';
-import { autoBillForLitigationStage } from '../../../services/litigationAutomationService';
+import {
+  autoBillForLitigationStage,
+  syncParentNoticeOnAppealRelief,
+} from '../../../services/litigationAutomationService';
+import FaIcon from '../../../components/FaIcon';
 
 type DueDateFilter = 'All' | 'gt15' | 'gt5' | 'urgent';
 
@@ -63,6 +67,9 @@ const AppealPending: React.FC = () => {
     queryClient.invalidateQueries({ queryKey: ['gst_appeal_pending'] });
     queryClient.invalidateQueries({ queryKey: ['gst_appeal_filed'] });
     queryClient.invalidateQueries({ queryKey: ['gst_appeal_demand'] });
+    queryClient.invalidateQueries({ queryKey: ['gst_appeal_drop'] });
+    queryClient.invalidateQueries({ queryKey: ['gst_notice_demand'] });
+    queryClient.invalidateQueries({ queryKey: ['gst_notice_drop'] });
     queryClient.invalidateQueries({ queryKey: ['tribunal_records'] });
     queryClient.invalidateQueries({ queryKey: ['highcourt_records'] });
     queryClient.invalidateQueries({ queryKey: ['litigation_filing_page_data'] });
@@ -105,8 +112,16 @@ const AppealPending: React.FC = () => {
         await api.saveHighCourtRecord({ ...recordToSave, category: 'HighCourt' });
         toast.success('Matter successfully escalated to High Court Pending!');
       } else {
-        await api.saveLitigationRecord({ ...recordToSave, category: 'Appeal' });
-        toast.success('Appeal record saved successfully');
+        const savedAppeal = await api.saveLitigationRecord({ ...recordToSave, category: 'Appeal' });
+        const shiftedNotice =
+          savedAppeal.status === 'Drop' && !savedAppeal.isDemandPaid
+            ? await syncParentNoticeOnAppealRelief(savedAppeal).catch(() => null)
+            : null;
+        toast.success(
+          shiftedNotice
+            ? 'Appeal saved & linked Demand Order shifted to Drop (Relief in Appeal)'
+            : 'Appeal record saved successfully'
+        );
       }
 
       setIsModalOpen(false);
@@ -485,7 +500,7 @@ const AppealPending: React.FC = () => {
             title="Auto-Login & Fetch Appeals, Replies & Orders via Chrome/Edge Extension"
             className="h-9 bg-emerald-600 hover:bg-emerald-700 text-white font-bold tracking-wide px-2.5 sm:px-3 rounded-lg shadow-2xs transition-all text-xs flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95"
           >
-            <i className="fas fa-cloud-download-alt text-[11px]" />
+            <FaIcon className="fas fa-cloud-download-alt text-[11px]" />
             <span className="whitespace-nowrap">Sync Portal</span>
           </button>
 
@@ -581,7 +596,7 @@ const AppealPending: React.FC = () => {
                           title="Fetch Reply / Order Updates for This Appeal from GST Portal"
                           className="h-7 w-7 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 flex items-center justify-center transition-all cursor-pointer active:scale-95 shrink-0"
                         >
-                          <i className="fas fa-sync-alt text-[10px]" />
+                          <FaIcon className="fas fa-sync-alt text-[10px]" />
                         </button>
                         <LitigationDocButton record={rec} onClick={setDocModalRecord} />
                         <button 
@@ -659,7 +674,7 @@ const AppealPending: React.FC = () => {
                   <th className="px-3 py-2.5 min-w-[100px] whitespace-nowrap">Due Days</th>
                   <th className="px-3 py-2.5 min-w-[95px] text-center whitespace-nowrap">Status</th>
                   <th className="px-3 py-2.5 min-w-[150px]">Remark</th>
-                  <th className="sticky top-0 right-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2.5 text-right w-[156px] min-w-[156px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)] border-b border-slate-200/90 dark:border-slate-700/90">Actions</th>
+                  <th className="sticky top-0 right-0 z-40 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2.5 text-right w-[156px] min-w-[156px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)] border-b border-slate-200/90 dark:border-slate-700/90">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 text-xs">
@@ -746,7 +761,7 @@ const AppealPending: React.FC = () => {
                               title="Fetch Reply / Order Updates for This Appeal from GST Portal"
                               className="h-7 w-7 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 flex items-center justify-center transition-all cursor-pointer active:scale-95 shrink-0"
                             >
-                              <i className="fas fa-sync-alt text-[10px]" />
+                              <FaIcon className="fas fa-sync-alt text-[10px]" />
                             </button>
                             <LitigationDocButton record={rec} onClick={setDocModalRecord} />
                             <button 
@@ -851,7 +866,7 @@ const AppealPending: React.FC = () => {
                 className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors text-left cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                  <i className="fas fa-sync-alt text-xs" />
+                  <FaIcon className="fas fa-sync-alt text-xs" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="font-semibold text-emerald-700 dark:text-emerald-300 truncate">Fetch Replies / Order for This Appeal</div>

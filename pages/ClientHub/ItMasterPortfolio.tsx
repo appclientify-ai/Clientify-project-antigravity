@@ -11,6 +11,7 @@ import ITDetailModal from '../../components/ITDetailModal.tsx';
 import ITPortalSyncModal from '../../components/ITPortalSyncModal.tsx';
 import Loader from '../../components/Loader.tsx';
 import { toast } from 'sonner';
+import FaIcon from '../../components/FaIcon';
 
 interface ItMasterPortfolioProps {
   clients?: Client[];
@@ -444,7 +445,7 @@ const ItMasterPortfolio: React.FC<ItMasterPortfolioProps> = ({
                       className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 shrink-0"
                       title="Fetch IT Client Profile Only (Name, Father, DOB, Mobile, Email & Bank)"
                     >
-                      <i className="fas fa-sync-alt text-xs" />
+                      <FaIcon className="fas fa-sync-alt text-xs" />
                     </button>
                     <button 
                       type="button"
@@ -682,7 +683,7 @@ const ItMasterPortfolio: React.FC<ItMasterPortfolioProps> = ({
                             className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 shrink-0"
                             title="Fetch IT Client Profile Only (Name, Father, DOB, Mobile, Email & Bank)"
                           >
-                            <i className="fas fa-sync-alt text-[11px]" />
+                            <FaIcon className="fas fa-sync-alt text-[11px]" />
                           </button>
                           <button 
                             type="button"
@@ -923,7 +924,7 @@ const ItMasterPortfolio: React.FC<ItMasterPortfolioProps> = ({
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-sky-50 dark:bg-sky-950/60 flex items-center justify-center text-sky-600 dark:text-sky-400 text-xs shrink-0">
-                  <i className="fas fa-user-check" />
+                  <FaIcon className="fas fa-user-check" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <span className="text-xs font-semibold text-sky-700 dark:text-sky-300 block truncate">Fetch IT Profile Details Only</span>
@@ -942,7 +943,7 @@ const ItMasterPortfolio: React.FC<ItMasterPortfolioProps> = ({
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 text-xs shrink-0">
-                  <i className="fas fa-sync-alt" />
+                  <FaIcon className="fas fa-sync-alt" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 block truncate">Fetch Filed ITRs (Auto-Mark Filed)</span>

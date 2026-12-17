@@ -17,14 +17,23 @@ import ViewControl from '../../../components/ViewControl';
 import { ExportImportMenu } from '../../../components/ExportImportMenu';
 import { exportToCSV, printList } from '../../../exportUtils';
 import { TableFilter } from '../../../components/TableFilter';
-import { parseCSVLine, openWhatsAppShare, findExistingLitigationRecord } from '../../../services/litigationImportHelper';
+import { parseCSVLine, openWhatsAppShare, findExistingLitigationRecord, findLinkedAppealForNotice } from '../../../services/litigationImportHelper';
+import FaIcon from '../../../components/FaIcon';
+import LitigationActionDropdown from '../../../components/LitigationActionDropdown';
 
 export const NoticeDemand: React.FC = () => {
   const queryClient = useQueryClient();
 
   const { data: pageData, isLoading: isPageLoading } = useModuleData('gst_notice_demand');
+  const { data: fullLitData } = useModuleData<{ clients: Client[]; litigation: LitigationRecord[] }>(
+    'litigation_filing_page_data'
+  );
 
   const allRecords = useMemo(() => pageData?.litigation || [], [pageData]);
+  const allLitigation = useMemo(
+    () => (fullLitData?.litigation?.length ? fullLitData.litigation : allRecords),
+    [fullLitData, allRecords]
+  );
   const clients = useMemo(() => pageData?.clients || [], [pageData]);
   const records = useMemo(() => allRecords, [allRecords]);
   const isLoading = isPageLoading && !pageData;
@@ -98,12 +107,26 @@ export const NoticeDemand: React.FC = () => {
   };
 
   const handleSave = async (data: Partial<LitigationRecord>) => {
-    await api.saveLitigationRecord({ ...data });
+    const saved = await api.saveLitigationRecord({ ...data });
+    if (targetCategory === 'Appeal' && isReissueMode && selectedRecord?.id) {
+      await api.saveLitigationRecord({
+        ...selectedRecord,
+        challengedInAppeal: true,
+        appealStatus: saved?.status || 'Pending',
+        aioArn: selectedRecord.aioArn || saved?.arn || saved?.referenceNo || '',
+      }).catch(() => {});
+    }
     setIsModalOpen(false);
     setIsViewModalOpen(false);
     setIsReissueMode(false);
     refreshData();
-    toast.success(selectedRecord?.id ? 'Demand record updated' : 'Notice recorded successfully');
+    toast.success(
+      targetCategory === 'Appeal' && isReissueMode
+        ? 'Appeal filed & Demand Order marked Challenged in Appeal'
+        : selectedRecord?.id
+          ? 'Demand record updated'
+          : 'Notice recorded successfully'
+    );
   };
 
   const updateRecordStatus = async (record: LitigationRecord, newStatus: LitigationStatus, isPaid: boolean = false) => {
@@ -125,12 +148,65 @@ export const NoticeDemand: React.FC = () => {
 
   const sections = useMemo<string[]>(() => (Array.from(new Set(records.map(r => r.section).filter((s): s is string => Boolean(s)))) as string[]).sort(), [records]);
 
+  const renderDemandStatusControl = (rec: LitigationRecord) => {
+    const linkedAppeal = findLinkedAppealForNotice(rec, allLitigation);
+    const isChallenged = Boolean(linkedAppeal || rec.challengedInAppeal || rec.aioArn);
+    const appealRef = linkedAppeal?.arn || linkedAppeal?.referenceNo || rec.aioArn || '';
+    const appSt = linkedAppeal?.status || rec.appealStatus;
+    const appSub = isChallenged
+      ? `${appSt === 'Drop' ? 'Appeal Allowed' : appSt === 'Demand' ? 'Appeal Sustained' : appSt === 'Filed' ? 'Appeal Filed' : 'Appeal Pending'}${appealRef ? ` • ${appealRef}` : ''}`
+      : undefined;
+    return (
+      <LitigationActionDropdown
+        label={isChallenged ? 'Challenged in Appeal' : 'Demand Order'}
+        subLabel={appSub}
+        variant={isChallenged ? 'indigo' : 'danger'}
+        title={
+          isChallenged
+            ? 'Order challenged in First Appeal — click to choose action or record payment'
+            : 'Click to choose action (Challenge in Appeal / Mark Paid & Closed)'
+        }
+        options={[
+          {
+            label: 'Challenge in First Appeal (S.107)',
+            description: 'Create/track APL-01 First Appeal against this order',
+            icon: '⚖️',
+            tone: 'indigo',
+            onSelect: () => {
+              setSelectedRecord(rec);
+              setTargetCategory('Appeal');
+              setIsReissueMode(true);
+              setIsModalOpen(true);
+            },
+          },
+          {
+            label: 'Mark Demand Paid & Closed',
+            description: 'Record DRC-03 / payment & conclude case',
+            icon: '💰',
+            tone: 'emerald',
+            onSelect: () => updateRecordStatus(rec, 'Drop', true),
+          },
+          {
+            label: 'Revert to Reply Filed',
+            description: 'Move notice back to Reply Filed stage',
+            icon: '↩️',
+            tone: 'amber',
+            onSelect: () => updateRecordStatus(rec, 'Filed'),
+          },
+        ]}
+      />
+    );
+  };
+
   const filteredRecords = useMemo(() => {
     const s = search.toLowerCase().trim();
     let list = records.filter(r => {
       const client = clients.find(c => c.id === r.clientId);
+      const linkedAppeal = findLinkedAppealForNotice(r, allLitigation);
+      const challengedTxt = (linkedAppeal || r.challengedInAppeal || r.aioArn) ? 'challenged in appeal' : '';
       return (r.clientName || '').toLowerCase().includes(s) ||
         (r.referenceNo || '').toLowerCase().includes(s) ||
+        challengedTxt.includes(s) ||
         (client?.gstProfile?.gstin || '').toLowerCase().includes(s);
     });
 
@@ -412,7 +488,7 @@ export const NoticeDemand: React.FC = () => {
             title="Auto-Login & Fetch New Notices, Replies & Orders via Chrome/Edge Extension"
             className="h-9 bg-emerald-600 hover:bg-emerald-700 text-white font-bold tracking-wide px-2.5 sm:px-3 rounded-lg shadow-2xs transition-all text-xs flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95"
           >
-            <i className="fas fa-cloud-download-alt text-[11px]" />
+            <FaIcon className="fas fa-cloud-download-alt text-[11px]" />
             <span className="whitespace-nowrap">Sync Portal</span>
           </button>
 
@@ -492,12 +568,7 @@ export const NoticeDemand: React.FC = () => {
                     </div>
 
                     <div className="flex items-center justify-between pt-2 border-t border-slate-200/60 dark:border-slate-750">
-                      <button
-                        onClick={() => updateRecordStatus(rec, 'Drop', true)}
-                        className="px-2.5 py-1 rounded-lg text-xs font-bold uppercase tracking-wider bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-600 hover:text-white transition-all cursor-pointer"
-                      >
-                        Demand Paid
-                      </button>
+                      {renderDemandStatusControl(rec)}
 
                       <div className="flex items-center gap-1.5">
                         <LitigationDocButton record={rec} onClick={setDocModalRecord} />
@@ -577,7 +648,7 @@ export const NoticeDemand: React.FC = () => {
                   <th className="px-3 py-2.5 min-w-[110px] whitespace-nowrap">Order Date</th>
                   <th className="px-3 py-2.5 min-w-[110px] text-center whitespace-nowrap">Demand Status</th>
                   <th className="px-3 py-2.5 min-w-[150px]">Remark</th>
-                  <th className="sticky top-0 right-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2.5 text-right w-[156px] min-w-[156px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)] border-b border-slate-200/90 dark:border-slate-700/90">Actions</th>
+                  <th className="sticky top-0 right-0 z-40 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md px-3 py-2.5 text-right w-[186px] min-w-[186px] whitespace-nowrap shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)] border-b border-slate-200/90 dark:border-slate-700/90">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
@@ -632,13 +703,7 @@ export const NoticeDemand: React.FC = () => {
                         </td>
                         <td className="px-3 py-2 text-center whitespace-nowrap">
                           <div className="flex flex-col items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => updateRecordStatus(rec, 'Drop', true)}
-                              className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200/60 dark:border-rose-800/60 hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-all cursor-pointer"
-                            >
-                              Demand Order
-                            </button>
+                            {renderDemandStatusControl(rec)}
                             <LitigationPortalStatusBadge record={rec} compact />
                           </div>
                         </td>
@@ -661,7 +726,7 @@ export const NoticeDemand: React.FC = () => {
                               title="Fetch Reply / Order Updates for This Notice from GST Portal"
                               className="h-7 w-7 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 flex items-center justify-center transition-all cursor-pointer active:scale-95 shrink-0"
                             >
-                              <i className="fas fa-sync-alt text-[10px]" />
+                              <FaIcon className="fas fa-sync-alt text-[10px]" />
                             </button>
                             <LitigationDocButton record={rec} onClick={setDocModalRecord} />
                             {/* View Button */}
@@ -1002,7 +1067,7 @@ export const NoticeDemand: React.FC = () => {
         isOpen={isPortalSyncOpen}
         onClose={() => { setIsPortalSyncOpen(false); setSyncTargetRecord(null); }}
         clients={clients}
-        existingRecords={allRecords}
+        existingRecords={allLitigation}
         targetRecord={syncTargetRecord}
         onSynced={refreshData}
       />

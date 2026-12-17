@@ -10,7 +10,9 @@ import {
   LITIGATION_SCOPE_META,
   LitigationBillingRules,
   LitigationBillingScope,
+  buildParentNoticeAppealReliefPatch,
   findExistingLitigationInvoice,
+  findLinkedParentNoticeForAppeal,
   mergeLitigationBillingRules,
 } from '../shared/litigationHelpers.js';
 
@@ -161,4 +163,66 @@ export async function autoBillForLitigationStage(params: {
 
   const saved = await api.saveInvoice(invPayload);
   return { status: 'created', invoice: saved };
+}
+
+/**
+ * Shifts the linked parent Notice Demand Order to 'Drop' with "Relief in Appeal" remark
+ * whenever a GST Appeal receives relief (status === 'Drop' && !isDemandPaid).
+ */
+export async function syncParentNoticeOnAppealRelief(
+  savedAppeal: Partial<LitigationRecord>,
+  existingPool?: Partial<LitigationRecord>[]
+): Promise<LitigationRecord | null> {
+  if (
+    !savedAppeal ||
+    (savedAppeal.category && savedAppeal.category !== 'Appeal') ||
+    savedAppeal.status !== 'Drop' ||
+    savedAppeal.isDemandPaid
+  ) {
+    return null;
+  }
+
+  const pool =
+    Array.isArray(existingPool) && existingPool.length > 0
+      ? existingPool
+      : await api.getLitigationRecords().catch(() => []);
+
+  const parentNotice = findLinkedParentNoticeForAppeal(savedAppeal, pool) as LitigationRecord | null;
+  if (!parentNotice?.id) return null;
+
+  const patch = buildParentNoticeAppealReliefPatch(parentNotice, savedAppeal);
+  if (!patch) return null;
+
+  const orderDt = patch.appealOrderDate ? ` • ${patch.appealOrderDate}` : '';
+  const historyEntry = `• Appeal Relief Granted (Drop) • ${
+    patch.aioRefNo || patch.aioArn || savedAppeal.referenceNo || 'APL-04'
+  }${orderDt} → Demand Shifted to Drop`;
+  const existingLines = String(parentNotice.caseHistory || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const alreadyHasHistory = existingLines.some(
+    (l) => l.toLowerCase().includes('appeal relief granted') && (!orderDt || l.includes(patch.appealOrderDate || ''))
+  );
+  const nextHistory = alreadyHasHistory ? parentNotice.caseHistory : [...existingLines, historyEntry].join('\n');
+
+  const alreadySynced =
+    parentNotice.status === 'Drop' &&
+    !parentNotice.isDemandPaid &&
+    Boolean(parentNotice.challengedInAppeal) &&
+    parentNotice.appealStatus === 'Drop' &&
+    /\brelief\s+in\s+appeal\b/i.test(String(parentNotice.remarks || '')) &&
+    (!patch.aioArn || parentNotice.aioArn === patch.aioArn) &&
+    (!patch.aioRefNo || parentNotice.aioRefNo === patch.aioRefNo) &&
+    (!patch.appealOrderDate || parentNotice.appealOrderDate === patch.appealOrderDate);
+
+  if (alreadySynced && alreadyHasHistory) {
+    return parentNotice;
+  }
+
+  return await api.saveLitigationRecord({
+    ...parentNotice,
+    ...patch,
+    caseHistory: nextHistory,
+  });
 }

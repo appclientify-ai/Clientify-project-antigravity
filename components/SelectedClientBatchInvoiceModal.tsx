@@ -4,6 +4,7 @@ import { Client, InvoiceRecord, InvoiceSettings } from '../types';
 import { createInvoiceNoAllocator } from '../services/returnBillingService';
 import { api } from '../services/api';
 import { toast } from 'sonner';
+import FaIcon from './FaIcon';
 
 type BillingPlanMode = 'Yearly' | 'Quarterly' | 'Monthly' | 'ITR' | 'Custom';
 type ClientSegmentFilter = 'All' | 'Monthly' | 'Quarterly' | 'Composition' | 'IncomeTax';
@@ -321,7 +322,7 @@ export const SelectedClientBatchInvoiceModal: React.FC<SelectedClientBatchInvoic
           <div>
             <h3 className="text-base font-black text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
               <span className="h-7 w-7 rounded-xl bg-indigo-600 text-white flex items-center justify-center text-xs">
-                <i className="fas fa-layer-group"></i>
+                <FaIcon className="fas fa-layer-group" />
               </span>
               Selected-Client Batch Invoice Generator
             </h3>
@@ -658,7 +659,7 @@ export const SelectedClientBatchInvoiceModal: React.FC<SelectedClientBatchInvoic
               disabled={isGenerating || selectedClients.length === 0}
               className="h-9 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-sm cursor-pointer disabled:opacity-50 flex items-center gap-2"
             >
-              {isGenerating && <i className="fas fa-circle-notch fa-spin"></i>}
+              {isGenerating && <FaIcon className="fas fa-circle-notch fa-spin" />}
               <span>
                 {isGenerating
                   ? 'Generating...'

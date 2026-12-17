@@ -11,6 +11,7 @@ import {
   sendCertificateEmailViaGmail,
 } from '../services/googleWorkspace';
 import { toast } from 'sonner';
+import FaIcon from './FaIcon';
 
 interface LitigationDocButtonProps {
   record: LitigationRecord;
@@ -33,10 +34,18 @@ interface DocTabEntry {
 function collectRecordDocuments(record: LitigationRecord): DocTabEntry[] {
   const entries: DocTabEntry[] = [];
   const seen = new Set<string>();
+  const seenPayloads = new Set<string>();
+  const payloadSignature = (tab: string, dataUrl?: string) =>
+    dataUrl && dataUrl.length > 80
+      ? `${tab}|${dataUrl.length}|${dataUrl.slice(0, 120)}|${dataUrl.slice(-64)}`
+      : '';
   const pushDoc = (entry: DocTabEntry) => {
-    const k = `${entry.tab}|${entry.fileName || entry.refNo || ''}|${(entry.dataUrl || '').slice(0, 64)}`;
+    const pSig = payloadSignature(entry.tab, entry.dataUrl);
+    if (pSig && seenPayloads.has(pSig)) return;
+    const k = `${entry.tab}|${entry.fileName || entry.refNo || ''}|${(entry.dataUrl || '').slice(0, 120)}|${entry.dataUrl?.length || 0}`;
     if (seen.has(k)) return;
     seen.add(k);
+    if (pSig) seenPayloads.add(pSig);
     entries.push(entry);
   };
 
@@ -44,11 +53,21 @@ function collectRecordDocuments(record: LitigationRecord): DocTabEntry[] {
     record.portalDocuments.forEach((pd, idx) => {
       if (!pd) return;
       if (!pd.dataUrl && !pd.driveId && !pd.driveUrl && !pd.textSummary) return;
+      const rawTitle = (pd.title || '').trim();
+      const rawFile = (pd.fileName || '').replace(/\.pdf$/i, '').trim();
+      const isGenericLabel = (v: string) =>
+        !v || /^(notices?|orders?|replies|reply|appeals?|documents?|doc|pdf)$/i.test(v);
+      const tabName = pd.tab || 'Notice';
+      const detailLabel = !isGenericLabel(rawFile)
+        ? rawFile
+        : !isGenericLabel(rawTitle) && rawTitle.toLowerCase() !== tabName.toLowerCase()
+          ? rawTitle
+          : '';
       pushDoc({
         key: `portal_${idx}_${pd.tab}`,
-        tab: pd.tab || 'Notice',
-        label: pd.title && pd.title !== pd.tab ? `${pd.tab}: ${pd.title}` : pd.tab || 'Document',
-        fileName: pd.fileName || `${record.referenceNo || 'GST'}_${pd.tab || 'Doc'}.pdf`,
+        tab: tabName,
+        label: detailLabel ? `${tabName}: ${detailLabel.slice(0, 44)}` : tabName,
+        fileName: pd.fileName || `${record.referenceNo || 'GST'}_${pd.tab || 'Doc'}_${idx + 1}.pdf`,
         dataUrl: pd.dataUrl,
         driveId: pd.driveId,
         driveUrl: pd.driveUrl,
@@ -144,7 +163,7 @@ export const LitigationDocButton: React.FC<LitigationDocButtonProps> = ({ record
           : 'bg-slate-50 text-slate-400 border-slate-200 hover:text-indigo-600 hover:border-indigo-200 hover:bg-indigo-50'
       }`}
     >
-      <i className={`fas ${hasDoc ? (isOrder ? 'fa-gavel' : 'fa-file-pdf') : 'fa-file-upload'} text-[10px]`}></i>
+      <FaIcon className={`fas ${hasDoc ? (isOrder ? 'fa-gavel' : 'fa-file-pdf') : 'fa-file-upload'} text-[10px]`} />
       <span>{pdfCount > 1 ? `${pdfCount} PDFs` : hasDoc ? (isOrder ? 'ORD' : 'PDF') : 'DOC'}</span>
     </button>
   );
@@ -158,6 +177,21 @@ export interface PortalStatusBadgeMeta {
 
 export function getPortalStatusBadgeMeta(record?: Partial<LitigationRecord> | null): PortalStatusBadgeMeta | null {
   if (!record) return null;
+  if (
+    (record.category || 'Notice') === 'Notice' &&
+    record.status === 'Drop' &&
+    !record.isDemandPaid &&
+    (record.appealStatus === 'Drop' || /\brelief\s+in\s+appeal\b/i.test(String(record.remarks || '')))
+  ) {
+    const appealMeta = [record.aioRefNo || record.aioArn, record.appealOrderDate || record.aioDate]
+      .filter(Boolean)
+      .join(' • ');
+    return {
+      fullText: appealMeta ? `Relief in Appeal (${appealMeta})` : 'Relief in Appeal — Order Dropped u/s 107',
+      shortLabel: 'Relief in Appeal (Drop)',
+      tone: 'drop',
+    };
+  }
   const raw = String(record.portalStatus || '').trim();
   const fallbackRec73 = !raw && /\brecommend(?:ed|ation)?\b.*\b(?:73|74|u\/s\s*7[34]|adjudicat|drc-?01)\b/i.test(String(record.remarks || ''))
     ? 'Recommended for action u/s 73'
@@ -213,7 +247,7 @@ export const LitigationPortalStatusBadge: React.FC<{
   return (
     <span
       title={`GST Portal Status: ${meta.fullText}`}
-      className={`inline-flex items-center gap-1 rounded-md border font-bold ${palette} ${
+      className={`inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border font-bold ${palette} ${
         compact ? 'px-1.5 py-0.5 text-[10px] leading-tight max-w-[195px] truncate' : 'px-2.5 py-1 text-[11px]'
       }`}
     >
@@ -646,7 +680,7 @@ export const LitigationDocumentModal: React.FC<LitigationDocumentModalProps> = (
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[10000] bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-[1000060] bg-slate-900/75 backdrop-blur-sm flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div
@@ -654,8 +688,8 @@ export const LitigationDocumentModal: React.FC<LitigationDocumentModalProps> = (
         onClick={e => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between gap-4">
-          <div className="min-w-0">
+        <div className="px-5 sm:px-6 py-4 bg-slate-900 text-white flex items-start sm:items-center justify-between gap-3 shrink-0 overflow-hidden">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
               <span
                 className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider ${
@@ -685,16 +719,16 @@ export const LitigationDocumentModal: React.FC<LitigationDocumentModalProps> = (
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center"
+            className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center shrink-0"
           >
-            <i className="fas fa-times"></i>
+            <FaIcon className="fas fa-times" />
           </button>
         </div>
 
         {/* Notice -> Order auto-cleanup indicator */}
         {record.noticeDocClearedForOrder && isOrder && (
           <div className="px-6 py-2 bg-emerald-50 border-b border-emerald-100 text-[11px] font-semibold text-emerald-800 flex items-center gap-2">
-            <i className="fas fa-check-circle text-emerald-600"></i>
+            <FaIcon className="fas fa-check-circle text-emerald-600" />
             <span>
               Final Order Copy is stored. Prior Notice PDF copy was automatically deleted from App Vault & Google Drive.
             </span>
@@ -723,7 +757,7 @@ export const LitigationDocumentModal: React.FC<LitigationDocumentModalProps> = (
                       : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                   }`}
                 >
-                  <i className={`fas ${entry.dataUrl || entry.driveId ? 'fa-file-pdf text-rose-500' : 'fa-file-alt text-slate-400'} ${active ? '!text-white' : ''} text-[11px]`} />
+                  <FaIcon className={`fas ${entry.dataUrl || entry.driveId ? 'fa-file-pdf text-rose-500' : 'fa-file-alt text-slate-400'} ${active ? '!text-white' : ''} text-[11px]`} />
                   <span>{entry.label}</span>
                   {entry.date && <span className={`text-[10px] font-mono ${active ? 'text-indigo-200' : 'text-slate-400'}`}>({entry.date})</span>}
                 </button>
@@ -758,7 +792,7 @@ export const LitigationDocumentModal: React.FC<LitigationDocumentModalProps> = (
                     onClick={() => noticeInputRef.current?.click()}
                     className="px-3 py-1.5 rounded-xl bg-white border border-slate-300 hover:border-indigo-400 text-slate-700 text-xs font-bold transition-colors"
                   >
-                    <i className="fas fa-upload mr-1.5 text-indigo-500"></i>
+                    <FaIcon className="fas fa-upload mr-1.5 text-indigo-500" />
                     {hasDoc ? 'Replace Notice PDF' : 'Upload Notice PDF'}
                   </button>
                 )}
@@ -769,9 +803,9 @@ export const LitigationDocumentModal: React.FC<LitigationDocumentModalProps> = (
                   className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors"
                 >
                   {isProcessingUpload ? (
-                    <i className="fas fa-circle-notch fa-spin mr-1.5"></i>
+                    <FaIcon className="fas fa-circle-notch fa-spin mr-1.5" />
                   ) : (
-                    <i className="fas fa-gavel mr-1.5"></i>
+                    <FaIcon className="fas fa-gavel mr-1.5" />
                   )}
                   {isOrder
                     ? 'Replace Order Copy PDF'
@@ -789,38 +823,49 @@ export const LitigationDocumentModal: React.FC<LitigationDocumentModalProps> = (
                 className="px-2.5 py-1.5 rounded-xl bg-amber-50 border border-amber-200 hover:bg-amber-100 text-amber-800 text-xs font-bold"
                 title="Download Linked Reply Submission PDF"
               >
-                <i className="fas fa-reply mr-1"></i>Reply PDF
+                <FaIcon className="fas fa-reply mr-1" />Reply PDF
               </a>
             )}
             {hasDoc && (
               <>
                 <button
                   type="button"
-                  onClick={handleDownload}
-                  className="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-bold"
+                  onClick={() => {
+                    const targetUrl = blobPreviewUrl || effectiveDocData;
+                    if (targetUrl) window.open(targetUrl, '_blank', 'noopener,noreferrer');
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-bold inline-flex items-center"
+                  title="Open PDF in a new browser tab"
                 >
-                  <i className="fas fa-download mr-1 text-indigo-600"></i>Download
+                  <FaIcon className="fas fa-external-link-alt mr-1 text-indigo-600" />Open Tab
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownload}
+                  className="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-bold inline-flex items-center"
+                >
+                  <FaIcon className="fas fa-download mr-1 text-indigo-600" />Download
                 </button>
                 <button
                   type="button"
                   onClick={handlePrint}
                   className="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-bold"
                 >
-                  <i className="fas fa-print mr-1 text-slate-600"></i>Print
+                  <FaIcon className="fas fa-print mr-1 text-slate-600" />Print
                 </button>
                 <button
                   type="button"
                   onClick={handleWhatsAppShare}
                   className="px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-700 text-xs font-bold"
                 >
-                  <i className="fab fa-whatsapp mr-1"></i>WhatsApp
+                  <FaIcon className="fab fa-whatsapp mr-1" />WhatsApp
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowEmailPrompt(s => !s)}
                   className="px-2.5 py-1.5 rounded-xl bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-700 text-xs font-bold"
                 >
-                  <i className="fas fa-envelope mr-1"></i>Email PDF
+                  <FaIcon className="fas fa-envelope mr-1" />Email PDF
                 </button>
               </>
             )}
@@ -831,7 +876,7 @@ export const LitigationDocumentModal: React.FC<LitigationDocumentModalProps> = (
                 rel="noopener noreferrer"
                 className="px-2.5 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 text-xs font-bold hover:bg-blue-100"
               >
-                <i className="fab fa-google-drive mr-1"></i>Drive
+                <FaIcon className="fab fa-google-drive mr-1" />Drive
               </a>
             ) : hasDoc && onUpdateDocument ? (
               <button
@@ -841,7 +886,7 @@ export const LitigationDocumentModal: React.FC<LitigationDocumentModalProps> = (
                 className="px-2.5 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 text-xs font-bold hover:bg-blue-100 disabled:opacity-50"
                 title="Save Notice / Order PDF to separate Google Drive folder"
               >
-                <i className={`fab fa-google-drive mr-1 ${isSyncingDrive ? 'fa-spin' : ''}`}></i>
+                <FaIcon className={`fab fa-google-drive mr-1 ${isSyncingDrive ? 'fa-spin' : ''}`} />
                 {isSyncingDrive ? 'Saving...' : 'Save to Drive'}
               </button>
             ) : null}
@@ -852,7 +897,7 @@ export const LitigationDocumentModal: React.FC<LitigationDocumentModalProps> = (
                 rel="noopener noreferrer"
                 className="px-2.5 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold hover:bg-rose-100"
               >
-                <i className="fas fa-envelope-open-text mr-1"></i>Gmail
+                <FaIcon className="fas fa-envelope-open-text mr-1" />Gmail
               </a>
             )}
             {hasDoc && onUpdateDocument && (
@@ -862,7 +907,7 @@ export const LitigationDocumentModal: React.FC<LitigationDocumentModalProps> = (
                 title="Delete active PDF"
                 className="w-8 h-8 rounded-xl bg-rose-50 border border-rose-200 hover:bg-rose-100 text-rose-600 flex items-center justify-center text-xs"
               >
-                <i className="fas fa-trash-alt"></i>
+                <FaIcon className="fas fa-trash-alt" />
               </button>
             )}
           </div>
@@ -894,7 +939,7 @@ export const LitigationDocumentModal: React.FC<LitigationDocumentModalProps> = (
         <div className="flex-1 bg-slate-100 p-4 overflow-auto min-h-[380px] flex items-center justify-center">
           {isLoadingDrivePdf ? (
             <div className="text-center space-y-2 text-slate-600">
-              <i className="fas fa-circle-notch fa-spin text-2xl text-indigo-600"></i>
+              <FaIcon className="fas fa-circle-notch fa-spin text-2xl text-indigo-600" />
               <p className="text-xs font-semibold">Loading PDF from Google Drive Vault...</p>
             </div>
           ) : hasDoc ? (
@@ -922,7 +967,7 @@ export const LitigationDocumentModal: React.FC<LitigationDocumentModalProps> = (
           ) : (
             <div className="text-center max-w-md space-y-3 py-10">
               <div className="w-16 h-16 rounded-2xl bg-slate-200 text-slate-400 flex items-center justify-center text-2xl mx-auto">
-                <i className="fas fa-file-pdf"></i>
+                <FaIcon className="fas fa-file-pdf" />
               </div>
               <div>
                 <h4 className="text-sm font-bold text-slate-800">No Notice or Order PDF Attached Yet</h4>

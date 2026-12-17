@@ -13,6 +13,7 @@ import {
 } from '../services/googleWorkspace';
 import { scanGstMailboxAndSyncReturns } from '../services/gstMailSyncService';
 import { toast } from 'sonner';
+import FaIcon from './FaIcon';
 
 const LAST_AUTO_MAIL_SYNC_KEY = 'clientify_last_return_mail_sync_ts';
 const AUTO_SYNC_COOLDOWN_MS = 2 * 60 * 1000; // 2 minutes
@@ -103,7 +104,7 @@ export const ReturnMailSyncButton: React.FC<ReturnMailSyncButtonProps> = ({
       title="Scan monitored Gmail inbox to auto-update GSTR Return & Challan Paid statuses"
       className="h-9 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 disabled:opacity-60 whitespace-nowrap"
     >
-      <i className={`fas ${isSyncing ? 'fa-circle-notch fa-spin' : 'fa-envelope-open-text'} text-[11px]`}></i>
+      <FaIcon className={`fas ${isSyncing ? 'fa-circle-notch fa-spin' : 'fa-envelope-open-text'} text-[11px]`} />
       <span>{isSyncing ? 'Syncing Mail...' : label}</span>
     </button>
   );

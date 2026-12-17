@@ -279,8 +279,17 @@ export interface LitigationRecord {
   hearingDate?: string;
   oioRefNo?: string;
   oioDate?: string;
+  aioRefNo?: string;
   aioArn?: string;
   aioDate?: string;
+  priorNoticeDate?: string;
+  priorNoticeDueDate?: string;
+  priorReplyDate?: string;
+  priorReplyRef?: string;
+  appealFiledDate?: string;
+  appealOrderDate?: string;
+  challengedInAppeal?: boolean;
+  appealStatus?: LitigationStatus;
   tioRefNo?: string;
   tioDate?: string;
   caseHistory?: string;
@@ -318,6 +327,7 @@ export interface LitigationRecord {
   }>;
   portalLastEventDate?: string;
   portalStatus?: string;
+  multiAttachmentSynced?: boolean;
 }
 
 export type GSTRegistrationType = 'New Registration' | 'Amendment' | 'Cancellation';
@@ -507,6 +517,7 @@ export interface GoogleVaultSettings {
   noticeDriveFolderName?: string;
   autoSaveToDrive: boolean;
   autoSendToGmail: boolean;
+  sendDriveShareEmail?: boolean;
   connectedEmail?: string;
   monitoredEmail?: string;
   monitorSenderFilter?: string;
