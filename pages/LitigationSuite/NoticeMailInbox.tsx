@@ -117,6 +117,8 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
     getGoogleVaultSettingsLocal().monitorLookbackDays || 45
   );
   const [search, setSearch] = useState('');
+  const [returnTypeFilter, setReturnTypeFilter] = useState<string>('ALL');
+  const [noticeTypeFilter, setNoticeTypeFilter] = useState<string>('ALL');
 
   const [isScanning, setIsScanning] = useState(false);
   const [isFetchingAll, setIsFetchingAll] = useState(false);
@@ -240,12 +242,15 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
 
         if (!silent) {
           const pendingCnt = dedupeNoticeQueueItems(res.queueItems).filter(x => !x.isProcessed).length;
+          const litPart = res.litUpdated > 0 ? `, ${res.litUpdated} Notice/Appeal Update(s)` : '';
+          const regPart = res.regUpdated > 0 ? `, ${res.regUpdated} Reg Update(s)` : '';
+          const gstr10Part = res.gstr10Created > 0 ? `, ${res.gstr10Created} GSTR-10 Work Task(s)` : '';
           toast.success(
-            `Scan complete: ${pendingCnt} Notice/Order mail(s), ${res.returnsUpdated} Return(s) & ${res.challansLogged} Challan(s) auto-synced.`
+            `Scan complete: ${pendingCnt} Pending Review, ${res.returnsUpdated} Return(s), ${res.challansLogged} Challan(s)${litPart}${regPart}${gstr10Part} auto-synced.`
           );
-        } else if (res.returnsUpdated > 0 || res.challansLogged > 0) {
+        } else if (res.returnsUpdated > 0 || res.challansLogged > 0 || res.regUpdated > 0 || res.gstr10Created > 0 || res.litUpdated > 0) {
           toast.success(
-            `Auto-synced ${res.returnsUpdated} Return(s) & ${res.challansLogged} Challan(s) from Gmail!`
+            `Auto-synced ${res.returnsUpdated} Return(s), ${res.challansLogged} Challan(s)${res.litUpdated > 0 ? `, ${res.litUpdated} Notice/Appeal` : ''}${res.regUpdated > 0 ? `, ${res.regUpdated} Reg` : ''}${res.gstr10Created > 0 ? `, ${res.gstr10Created} GSTR-10` : ''} from Gmail!`
           );
         }
       } catch (err: any) {
@@ -565,10 +570,29 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
     return showProcessed ? deduped : deduped.filter(q => !q.isProcessed);
   }, [queueItems, showProcessed]);
 
+  const noticeTypeCounts = useMemo(() => {
+    return {
+      ALL: activeQueue.length,
+      NOTICE_ISSUED: activeQueue.filter(q => q.parsed?.emailType === 'NOTICE_ISSUED').length,
+      CANCELLATION_NOTICE: activeQueue.filter(q => q.parsed?.registrationData?.eventType === 'CANCELLATION_NOTICE').length,
+      HEARING_NOTICE: activeQueue.filter(q => (q.parsed?.litigationStage || q.parsed?.litigationData?.litigationStage) === 'HEARING_NOTICE').length,
+      REPLY_FILED: activeQueue.filter(q => q.parsed?.emailType === 'REPLY_FILED').length,
+      ORDER_PASSED: activeQueue.filter(q => q.parsed?.emailType === 'ORDER_PASSED').length,
+    };
+  }, [activeQueue]);
+
   const filteredQueue = useMemo(() => {
+    let base = activeQueue;
+    if (noticeTypeFilter === 'CANCELLATION_NOTICE') {
+      base = base.filter(q => q.parsed?.registrationData?.eventType === 'CANCELLATION_NOTICE');
+    } else if (noticeTypeFilter === 'HEARING_NOTICE') {
+      base = base.filter(q => (q.parsed?.litigationStage || q.parsed?.litigationData?.litigationStage) === 'HEARING_NOTICE');
+    } else if (noticeTypeFilter !== 'ALL') {
+      base = base.filter(q => q.parsed?.emailType === noticeTypeFilter);
+    }
     const s = search.toLowerCase().trim();
-    if (!s) return activeQueue;
-    return activeQueue.filter(item => {
+    if (!s) return base;
+    return base.filter(item => {
       const cname = item.matchedClient?.tradeName || item.matchedClient?.legalName || '';
       const mailDt = formatMailDateTime({
         internalDate: item.mail?.internalDate,
@@ -585,7 +609,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
         (item.parsed?.arn || '').toLowerCase().includes(s)
       );
     });
-  }, [activeQueue, search]);
+  }, [activeQueue, noticeTypeFilter, search]);
 
   const filedPeriodKeysFromLogs = useMemo(() => {
     const keys = new Set<string>();
@@ -650,10 +674,33 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
     return Math.max(0, dedupedLogs.length - visibleLogsBase.length);
   }, [dedupedLogs, visibleLogsBase]);
 
+  const matchesReturnTypeFilter = useCallback((l: ChallanReturnMailLogItem, typeKey: string): boolean => {
+    if (!typeKey || typeKey === 'ALL') return true;
+    const rt = String(l.returnType || '').toUpperCase();
+    if (typeKey === 'CHALLAN_PAID') return l.emailType === 'CHALLAN_PAID';
+    if (typeKey === 'REG_EVENTS') return l.emailType === 'GST_REG_EVENT';
+    if (typeKey === 'LIT_EVENTS') return l.emailType === 'GST_LIT_EVENT';
+    if (typeKey === 'GSTR-9') return rt === 'GSTR-9' || rt === 'GSTR-9C';
+    return rt === typeKey;
+  }, []);
+
+  const returnTypeCounts = useMemo(() => {
+    const keys = ['ALL', 'GSTR-3B', 'GSTR-1', 'IFF', 'CMP-08', 'GSTR-4', 'GSTR-9', 'CHALLAN_PAID', 'LIT_EVENTS', 'REG_EVENTS'] as const;
+    const counts: Record<string, number> = {};
+    for (const k of keys) {
+      counts[k] = visibleLogsBase.filter(l => matchesReturnTypeFilter(l, k)).length;
+    }
+    return counts;
+  }, [visibleLogsBase, matchesReturnTypeFilter]);
+
   const filteredLogs = useMemo(() => {
+    let base = visibleLogsBase;
+    if (returnTypeFilter !== 'ALL') {
+      base = base.filter(l => matchesReturnTypeFilter(l, returnTypeFilter));
+    }
     const s = search.toLowerCase().trim();
-    if (!s) return visibleLogsBase;
-    return visibleLogsBase.filter(l => {
+    if (!s) return base;
+    return base.filter(l => {
       const logDt = formatMailDateTime({
         internalDate: l.internalDate,
         dateHeader: l.mailDate,
@@ -665,11 +712,13 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
         (l.gstin || '').toLowerCase().includes(s) ||
         (l.returnType || '').toLowerCase().includes(s) ||
         (l.arn || '').toLowerCase().includes(s) ||
+        (l.referenceNo || '').toLowerCase().includes(s) ||
         (l.cpin || '').toLowerCase().includes(s) ||
+        (l.trn || '').toLowerCase().includes(s) ||
         logDt.toLowerCase().includes(s)
       );
     });
-  }, [visibleLogsBase, search]);
+  }, [visibleLogsBase, returnTypeFilter, matchesReturnTypeFilter, search]);
 
   const pendingCount = useMemo(
     () => dedupeNoticeQueueItems(queueItems).filter(q => !q.isProcessed).length,
@@ -827,6 +876,19 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
             />
             {activeTab === 'notices' && (
               <>
+                <select
+                  value={noticeTypeFilter}
+                  onChange={e => setNoticeTypeFilter(e.target.value)}
+                  className="h-9 px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 outline-none cursor-pointer"
+                  title="Filter mails by Notice / Reply / Order / Cancellation type"
+                >
+                  <option value="ALL">All Mail Types ({noticeTypeCounts.ALL})</option>
+                  <option value="NOTICE_ISSUED">New Notices ({noticeTypeCounts.NOTICE_ISSUED})</option>
+                  <option value="HEARING_NOTICE">Personal Hearing ({noticeTypeCounts.HEARING_NOTICE})</option>
+                  <option value="CANCELLATION_NOTICE">Cancellation Notices REG-17/31 ({noticeTypeCounts.CANCELLATION_NOTICE})</option>
+                  <option value="REPLY_FILED">Reply / Appeal Filed ({noticeTypeCounts.REPLY_FILED})</option>
+                  <option value="ORDER_PASSED">Orders Passed ({noticeTypeCounts.ORDER_PASSED})</option>
+                </select>
                 <button
                   type="button"
                   onClick={() => setShowProcessed(s => !s)}
@@ -861,6 +923,27 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
             )}
             {activeTab === 'returns' && (
               <>
+                <select
+                  value={returnTypeFilter}
+                  onChange={e => setReturnTypeFilter(e.target.value)}
+                  className={`h-9 px-3 rounded-xl border text-xs font-bold outline-none cursor-pointer ${
+                    returnTypeFilter !== 'ALL'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200'
+                      : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                  }`}
+                  title="Filter synced mails by Return / Challan / Registration Type"
+                >
+                  <option value="ALL">All Types ({returnTypeCounts.ALL})</option>
+                  <option value="GSTR-3B">GSTR-3B ({returnTypeCounts['GSTR-3B']})</option>
+                  <option value="GSTR-1">GSTR-1 ({returnTypeCounts['GSTR-1']})</option>
+                  <option value="CHALLAN_PAID">Challan Paid ({returnTypeCounts.CHALLAN_PAID})</option>
+                  <option value="CMP-08">CMP-08 ({returnTypeCounts['CMP-08']})</option>
+                  <option value="IFF">IFF ({returnTypeCounts.IFF})</option>
+                  <option value="GSTR-4">GSTR-4 ({returnTypeCounts['GSTR-4']})</option>
+                  <option value="GSTR-9">GSTR-9 / 9C ({returnTypeCounts['GSTR-9']})</option>
+                  <option value="LIT_EVENTS">Notice / Reply / Order / Appeal ({returnTypeCounts.LIT_EVENTS})</option>
+                  <option value="REG_EVENTS">Registration / Cancel ({returnTypeCounts.REG_EVENTS})</option>
+                </select>
                 <label
                   className="h-9 px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center gap-2 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
                   title="Automatically hide Challan Paid rows once GSTR-3B / CMP-08 is Filed for that period"
@@ -934,12 +1017,21 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                   ? 'bg-indigo-100 text-indigo-800 border-indigo-200'
                   : 'bg-amber-100 text-amber-800 border-amber-200';
 
+              const stage = item.parsed.litigationStage || lit?.litigationStage || '';
               const typeLabel =
                 item.parsed.emailType === 'ORDER_PASSED'
                   ? '⚖️ Order Passed'
-                  : item.parsed.emailType === 'REPLY_FILED'
-                  ? '✅ Reply / Appeal Filed'
-                  : '📩 New Notice';
+                  : stage === 'APPEAL_ADMITTED'
+                    ? '🎓 Appeal Admitted (APL-02)'
+                    : stage === 'APPEAL_FILED'
+                      ? '📑 Appeal Filed (APL-01)'
+                      : stage === 'HEARING_NOTICE'
+                        ? lit?.isAppealContext
+                          ? '🎤 Appeal Personal Hearing'
+                          : '🎤 Notice Personal Hearing'
+                        : item.parsed.emailType === 'REPLY_FILED'
+                          ? '✅ Reply Filed'
+                          : '📩 New Notice';
 
               return (
                 <div
@@ -962,6 +1054,11 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                         {lit?.formType && (
                           <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-black uppercase">
                             {lit.formType}
+                          </span>
+                        )}
+                        {item.parsed.registrationData?.eventType === 'CANCELLATION_NOTICE' && (
+                          <span className="px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-black uppercase">
+                            🚨 Cancellation Notice
                           </span>
                         )}
                         <span
@@ -1062,10 +1159,12 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                       </span>
                     </div>
                     <div>
-                      <span className="text-[10px] text-slate-400 block uppercase font-bold">Demand / Due</span>
+                      <span className="text-[10px] text-slate-400 block uppercase font-bold">Demand / Hearing / Due</span>
                       <span className="font-bold text-rose-700 dark:text-rose-400">
                         {formatInrAmount(lit?.totalDemandAmount) !== null
                           ? `₹${formatInrAmount(lit?.totalDemandAmount)}`
+                          : lit?.hearingDate
+                          ? `Hearing ${lit.hearingDate}`
                           : lit?.dueDate
                           ? `Due ${lit.dueDate}`
                           : '—'}
@@ -1191,13 +1290,57 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
         ) : (
           /* TAB 2: AUTO-SYNCED RETURNS & CHALLANS LOG */
           <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
+            {visibleLogsBase.length > 0 && (
+              <div className="px-4 py-2.5 bg-slate-50/70 dark:bg-slate-800/40 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 mr-1">Type Filter:</span>
+                {[
+                  { key: 'ALL', label: 'All' },
+                  { key: 'GSTR-3B', label: 'GSTR-3B' },
+                  { key: 'GSTR-1', label: 'GSTR-1' },
+                  { key: 'CHALLAN_PAID', label: 'Challan Paid' },
+                  { key: 'CMP-08', label: 'CMP-08' },
+                  { key: 'IFF', label: 'IFF' },
+                  { key: 'GSTR-4', label: 'GSTR-4' },
+                  { key: 'GSTR-9', label: 'GSTR-9/9C' },
+                  { key: 'LIT_EVENTS', label: 'Reply / Order / Appeal' },
+                  { key: 'REG_EVENTS', label: 'Reg / Cancel' },
+                ]
+                  .filter(opt => opt.key === 'ALL' || returnTypeCounts[opt.key] > 0 || returnTypeFilter === opt.key)
+                  .map(opt => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => setReturnTypeFilter(opt.key)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer border ${
+                        returnTypeFilter === opt.key
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                          : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-300'
+                      }`}
+                    >
+                      {opt.label} ({returnTypeCounts[opt.key] || 0})
+                    </button>
+                  ))}
+              </div>
+            )}
             {filteredLogs.length === 0 ? (
               <div className="p-12 text-center space-y-2">
                 <p className="text-sm font-black text-slate-800 dark:text-white">
-                  No Auto-Synced Return or Challan Mails Yet
+                  {returnTypeFilter !== 'ALL'
+                    ? `No ${returnTypeFilter} Mails Found in Auto-Synced Log`
+                    : 'No Auto-Synced Return or Challan Mails Yet'}
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Click &quot;Auto Scan Gmail&quot; to read GSTR-1, GSTR-3B, CMP-08, GSTR-4, GSTR-9 &amp; Challan Paid mails and auto-update client statuses.
+                  {returnTypeFilter !== 'ALL' ? (
+                    <button
+                      type="button"
+                      onClick={() => setReturnTypeFilter('ALL')}
+                      className="text-indigo-600 font-bold underline cursor-pointer"
+                    >
+                      Show All Types
+                    </button>
+                  ) : (
+                    'Click "Auto Scan Gmail" to read GSTR-1, GSTR-3B, CMP-08, GSTR-4, GSTR-9, Challan, Registration TRN/ARN & Cancellation mails.'
+                  )}
                 </p>
               </div>
             ) : (
@@ -1207,7 +1350,28 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                     <tr>
                       <th className="px-4 py-3 whitespace-nowrap">Mail Date</th>
                       <th className="px-4 py-3">Client / GSTIN</th>
-                      <th className="px-4 py-3">Type</th>
+                      <th className="px-4 py-3 whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          <span>Type</span>
+                          <select
+                            aria-label="Filter by Type"
+                            value={returnTypeFilter}
+                            onChange={e => setReturnTypeFilter(e.target.value)}
+                            className="px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200 normal-case cursor-pointer outline-none"
+                          >
+                            <option value="ALL">All</option>
+                            <option value="GSTR-3B">GSTR-3B</option>
+                            <option value="GSTR-1">GSTR-1</option>
+                            <option value="CHALLAN_PAID">Challan</option>
+                            <option value="CMP-08">CMP-08</option>
+                            <option value="IFF">IFF</option>
+                            <option value="GSTR-4">GSTR-4</option>
+                            <option value="GSTR-9">GSTR-9</option>
+                            <option value="LIT_EVENTS">Notice/Reply/Appeal</option>
+                            <option value="REG_EVENTS">Reg/Cancel</option>
+                          </select>
+                        </div>
+                      </th>
                       <th className="px-4 py-3">Period / FY</th>
                       <th className="px-4 py-3">ARN / CPIN / Amount</th>
                       <th className="px-4 py-3">Updated Module</th>
@@ -1223,6 +1387,24 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                         fallbackDate: log.eventDate,
                         syncedAt: log.syncedAt,
                       });
+                      const badgeCls =
+                        log.emailType === 'RETURN_FILED'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : log.emailType === 'GST_LIT_EVENT'
+                            ? /ORDER/i.test(String(log.litStage || ''))
+                              ? /Dropped/i.test(String(log.returnType || ''))
+                                ? 'bg-teal-100 text-teal-800'
+                                : 'bg-rose-100 text-rose-800'
+                              : /HEARING/i.test(String(log.litStage || ''))
+                                ? 'bg-amber-100 text-amber-900'
+                                : 'bg-indigo-100 text-indigo-800'
+                            : log.emailType === 'GST_REG_EVENT'
+                              ? /CANCEL|REJECT/i.test(String(log.regEventType || ''))
+                                ? 'bg-rose-100 text-rose-800'
+                                : /QUERY/i.test(String(log.regEventType || ''))
+                                  ? 'bg-orange-100 text-orange-800'
+                                  : 'bg-cyan-100 text-cyan-800'
+                              : 'bg-amber-100 text-amber-800';
                       return (
                       <tr key={log.id || log.mailId || idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                         <td className="px-4 py-3 whitespace-nowrap" title={log.mailDate || log.syncedAt || ''}>
@@ -1236,20 +1418,16 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                           <div className="font-mono text-[11px] text-slate-500">{log.gstin || '—'}</div>
                         </td>
                         <td className="px-4 py-3">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                              log.emailType === 'RETURN_FILED'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-amber-100 text-amber-800'
-                            }`}
-                          >
-                            {log.returnType || (log.emailType === 'CHALLAN_PAID' ? 'Challan Paid' : 'Return Filed')}
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${badgeCls}`}>
+                            {log.returnType || (log.emailType === 'CHALLAN_PAID' ? 'Challan Paid' : log.emailType === 'GST_REG_EVENT' ? 'Registration' : 'Return Filed')}
                           </span>
                         </td>
                         <td className="px-4 py-3 font-semibold text-slate-700 dark:text-slate-300">
                           {log.periodLabel || log.fy || '—'} {log.fy && log.periodLabel !== log.fy ? `(${log.fy})` : ''}
                         </td>
                         <td className="px-4 py-3 font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                          {log.referenceNo && <div>Ref: {log.referenceNo}</div>}
+                          {log.trn && <div>TRN: {log.trn}</div>}
                           {log.arn && <div>ARN: {log.arn}</div>}
                           {log.cpin && <div>CPIN: {log.cpin}</div>}
                           {amtText !== null && (
@@ -1261,6 +1439,36 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
+                            {log.emailType === 'GST_LIT_EVENT' && onViewChange && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onViewChange(
+                                    log.targetModule === 'appeal' ? 'lit-appeal-filed' : 'lit-notice-pending'
+                                  )
+                                }
+                                className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[11px] cursor-pointer"
+                              >
+                                {log.targetModule === 'appeal' ? 'Open Appeals ↗' : 'Open Notices ↗'}
+                              </button>
+                            )}
+                            {log.emailType === 'GST_REG_EVENT' && onViewChange && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onViewChange(
+                                    log.targetModule === 'work'
+                                      ? 'misc-work'
+                                      : log.targetModule === 'litigation'
+                                        ? 'lit-notice-pending'
+                                        : 'misc-gst-reg'
+                                  )
+                                }
+                                className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[11px] cursor-pointer"
+                              >
+                                {log.targetModule === 'work' ? 'Work Log ↗' : 'Open Reg ↗'}
+                              </button>
+                            )}
                             {log.emailType === 'CHALLAN_PAID' &&
                               (!log.targetModule || log.appliedToModule === 'Challan Paid Log') && (
                                 <button

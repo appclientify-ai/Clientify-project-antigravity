@@ -192,7 +192,8 @@ const Miscellaneouswork: React.FC = () => {
       (r.clientName || '').toLowerCase().includes(s) || 
       (r.mobile && String(r.mobile).includes(s)) ||
       (String(r.description || '')).toLowerCase().includes(s) ||
-      (String(r.assignedTo || '')).toLowerCase().includes(s)
+      (String(r.assignedTo || '')).toLowerCase().includes(s) ||
+      (String(r.gstin || '')).toLowerCase().includes(s)
     ).sort((a, b) => (new Date(b.startDate || 0).getTime() || 0) - (new Date(a.startDate || 0).getTime() || 0));
   }, [records, search, statusFilter]);
 
@@ -390,8 +391,13 @@ const Miscellaneouswork: React.FC = () => {
                       <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 border border-indigo-100 dark:border-indigo-800/50">
                         #{(idx + 1).toString().padStart(2, '0')}
                       </span>
-                      <div className="flex items-center gap-2 text-[10px] font-medium text-slate-400 dark:text-slate-500 uppercase font-mono">
+                      <div className="flex flex-wrap items-center gap-2 text-[10px] font-medium text-slate-400 dark:text-slate-500 uppercase font-mono">
                         <span>Logged: {formatDate(rec.startDate)}</span>
+                        {(rec.dueDate || rec.targetDate) && (
+                          <span className="text-rose-600 dark:text-rose-400 font-bold">
+                            • Due: {formatDate(rec.dueDate || rec.targetDate)}
+                          </span>
+                        )}
                         {rec.completionDate && (
                           <span className="text-emerald-600 dark:text-emerald-400 font-bold">
                             • Done: {formatDate(rec.completionDate)}
@@ -658,7 +664,12 @@ const Miscellaneouswork: React.FC = () => {
                          </span>
                       </td>
                       <td className="px-2 py-2 font-medium text-slate-700 dark:text-slate-300 uppercase whitespace-nowrap text-xs font-mono text-center">
-                        {formatDate(rec.startDate)}
+                        <div>{formatDate(rec.startDate)}</div>
+                        {(rec.dueDate || rec.targetDate) && (
+                          <div className="text-[10px] font-bold text-rose-600 dark:text-rose-400 mt-0.5">
+                            Due: {formatDate(rec.dueDate || rec.targetDate)}
+                          </div>
+                        )}
                       </td>
                       <td className="px-2 py-2 font-medium uppercase whitespace-nowrap text-xs font-mono text-center">
                         {rec.completionDate ? (

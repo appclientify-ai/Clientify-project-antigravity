@@ -237,7 +237,7 @@ const WorkForm: React.FC<WorkFormProps> = ({ isOpen, onClose, onSave, initialDat
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
               <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider mb-1.5 block">
                 Logged Date <span className="text-rose-500">*</span>
@@ -260,6 +260,18 @@ const WorkForm: React.FC<WorkFormProps> = ({ isOpen, onClose, onSave, initialDat
                 className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 font-bold text-xs text-slate-900 dark:text-white outline-none uppercase font-mono"
                 value={formData.completionDate || ''} 
                 onChange={e => setFormData({...formData, completionDate: e.target.value})} 
+              />
+            </div>
+
+            <div>
+              <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider mb-1.5 block">
+                Due Date / Reminder Date
+              </label>
+              <input 
+                type="date" 
+                className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 font-bold text-xs text-slate-900 dark:text-white outline-none uppercase font-mono"
+                value={formData.dueDate || formData.targetDate || ''} 
+                onChange={e => setFormData({...formData, dueDate: e.target.value, targetDate: e.target.value})} 
               />
             </div>
           </div>

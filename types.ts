@@ -321,18 +321,33 @@ export interface LitigationRecord {
 }
 
 export type GSTRegistrationType = 'New Registration' | 'Amendment' | 'Cancellation';
-export type GSTRegistrationStatus = 'Pending' | 'Data Requested' | 'In Progress' | 'ARN Generated' | 'Completed' | 'Rejected';
+export type GSTRegistrationStatus =
+  | 'Pending'
+  | 'Data Requested'
+  | 'In Progress'
+  | 'TRN Generated'
+  | 'ARN Generated'
+  | 'Query Raised'
+  | 'Reply Filed'
+  | 'Completed'
+  | 'Rejected';
 
 export interface GSTRegistrationRecord {
   id: string;
+  clientId?: string;
   clientName: string;
   mobile: string;
   appType: GSTRegistrationType;
   status: GSTRegistrationStatus;
   appDate: string;
+  trn?: string;
   arn: string;
+  gstin?: string;
+  dueDate?: string;
+  queryDetails?: string;
   completionDate?: string;
   remarks?: string;
+  sourceMailId?: string;
 }
 
 export type FoodLicenseType = 'FSSAI Basic Registration' | 'State License' | 'Central License';
@@ -375,10 +390,16 @@ export interface MiscWorkRecord {
   clientName: string;
   mobile: string;
   description: string;
+  workType?: string;
   status: MiscWorkStatus;
+  priority?: 'High' | 'Medium' | 'Low';
   assignedTo: string;
   startDate: string;
+  dueDate?: string;
+  targetDate?: string;
   completionDate?: string;
+  gstin?: string;
+  sourceMailId?: string;
   remarks?: string;
 }
 
@@ -491,6 +512,7 @@ export interface GoogleVaultSettings {
   monitorSenderFilter?: string;
   monitorLookbackDays?: number;
   autoSyncReturnMails?: boolean;
+  autoSyncNewNotices?: boolean;
   autoDownloadMailPdfs?: boolean;
   autoBackgroundMailWatch?: boolean;
   autoHideFiledChallans?: boolean;

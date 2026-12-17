@@ -221,10 +221,13 @@ const GSTRegistrationForm: React.FC<GSTRegistrationFormProps> = ({ isOpen, onClo
                 onChange={e => setFormData({...formData, status: e.target.value as GSTRegistrationStatus})}
               >
                 <option value="Pending">Pending</option>
+                <option value="TRN Generated">TRN Generated</option>
                 <option value="Data Requested">Data Requested</option>
                 <option value="In Progress">In Progress</option>
                 <option value="ARN Generated">ARN Generated</option>
-                <option value="Completed">Completed</option>
+                <option value="Query Raised">Query Raised (REG-03)</option>
+                <option value="Reply Filed">Reply Filed (REG-04)</option>
+                <option value="Completed">Completed / Approved</option>
                 <option value="Rejected">Rejected</option>
               </select>
             </div>
@@ -246,13 +249,50 @@ const GSTRegistrationForm: React.FC<GSTRegistrationFormProps> = ({ isOpen, onClo
 
             <div>
               <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider mb-1.5 block">
-                ARN No
+                ARN / Reference No
               </label>
               <input 
                 className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 font-bold text-xs text-slate-900 dark:text-white uppercase font-mono tracking-widest outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all"
                 value={formData.arn} 
                 onChange={e => setFormData({...formData, arn: e.target.value})} 
                 placeholder="e.g. AA070126..." 
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider mb-1.5 block">
+                TRN No (Part-A)
+              </label>
+              <input 
+                className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 font-bold text-xs text-slate-900 dark:text-white uppercase font-mono outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all"
+                value={formData.trn || ''} 
+                onChange={e => setFormData({...formData, trn: e.target.value.toUpperCase()})} 
+                placeholder="e.g. 092600123456TRN" 
+              />
+            </div>
+            <div>
+              <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider mb-1.5 block">
+                Allotted / Cancelled GSTIN
+              </label>
+              <input 
+                maxLength={15}
+                className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 font-bold text-xs text-slate-900 dark:text-white uppercase font-mono outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all"
+                value={formData.gstin || ''} 
+                onChange={e => setFormData({...formData, gstin: e.target.value.toUpperCase()})} 
+                placeholder="15-char GSTIN" 
+              />
+            </div>
+            <div>
+              <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider mb-1.5 block">
+                Query Reply Due Date
+              </label>
+              <input 
+                type="date" 
+                className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 font-bold text-xs text-slate-900 dark:text-white outline-none uppercase focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all font-mono"
+                value={formData.dueDate || ''} 
+                onChange={e => setFormData({...formData, dueDate: e.target.value})} 
               />
             </div>
           </div>

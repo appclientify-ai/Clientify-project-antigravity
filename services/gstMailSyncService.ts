@@ -22,11 +22,15 @@ import {
 } from './googleWorkspace';
 import {
   buildGstMailSemanticKey,
+  buildGstr10CancellationWorkTask,
+  buildLitigationEmailMergedRecord,
   buildReturnLogSemanticKey,
   dedupeReturnChallanLogList,
   getQuarterMetaForMonth,
   ParsedGstEmail,
   parseGstEmailMessage,
+  resolveGstRegistrationSyncUpsert,
+  resolveLitigationEmailSyncPlan,
   resolveTargetChallanPeriodForClient,
 } from '../shared/gstPortalParser';
 import { triggerInAppNotification } from '../components/NotificationCenter';
@@ -38,14 +42,18 @@ const NOTIFIED_MAIL_SYNC_IDS_KEY = 'clientify_notified_mail_sync_ids_v1';
 export interface ChallanReturnMailLogItem {
   id: string;
   mailId: string;
-  emailType: 'RETURN_FILED' | 'CHALLAN_PAID';
+  emailType: 'RETURN_FILED' | 'CHALLAN_PAID' | 'GST_REG_EVENT' | 'GST_LIT_EVENT';
   gstin: string;
   clientId?: string;
   clientName: string;
   returnType?: string;
+  regEventType?: string;
+  litStage?: string;
+  referenceNo?: string;
+  trn?: string;
   fy?: string;
   periodLabel?: string;
-  targetModule?: 'monthly' | 'quarterly' | 'composition' | 'annual' | '';
+  targetModule?: 'monthly' | 'quarterly' | 'composition' | 'annual' | 'registration' | 'work' | 'litigation' | 'appeal' | '';
   periodKey?: string;
   arn?: string;
   cpin?: string;
@@ -66,6 +74,8 @@ export type LitigationShiftAction =
   | 'SHIFT_TO_DEMAND_ORDER'
   | 'SHIFT_TO_DROP_ORDER'
   | 'CREATE_ORDER'
+  | 'UPDATE_APPEAL_ADMITTED'
+  | 'UPDATE_HEARING_DATE'
   | 'ALREADY_EXISTS';
 
 export interface LitigationRecommendation {
@@ -177,137 +187,37 @@ export function matchClientForGstEmail(parsed: ParsedGstEmail, clients: Client[]
 function findBestLitigationMatch(
   parsed: ParsedGstEmail,
   client: Client | null,
-  existingRecords: LitigationRecord[]
+  existingRecords: LitigationRecord[],
+  subject = ''
 ): LitigationRecord | undefined {
-  const lit = parsed.litigationData;
-  if (!lit) return undefined;
-
-  const ref = (lit.referenceNo || '').trim().toUpperCase();
-  const arn = (lit.arn || parsed.arn || '').trim().toUpperCase();
-  const oio = (lit.oioRefNo || '').trim().toUpperCase();
-
-  let best: { record: LitigationRecord; score: number } | undefined;
-
-  for (const rec of existingRecords) {
-    let score = 0;
-    const recRef = (rec.referenceNo || '').trim().toUpperCase();
-    const recArn = (rec.arn || '').trim().toUpperCase();
-    const recReply = (rec.replyReferenceNo || '').trim().toUpperCase();
-    const recOio = (rec.oioRefNo || '').trim().toUpperCase();
-
-    if (ref && (recRef === ref || recOio === ref)) score += 120;
-    if (oio && (recRef === oio || recOio === oio)) score += 110;
-    if (arn && (recArn === arn || recReply === arn)) score += 100;
-
-    if (client && rec.clientId === client.id) {
-      score += 35;
-      if (lit.section && rec.section && lit.section.toLowerCase() === rec.section.toLowerCase()) {
-        score += 20;
-      }
-      if (lit.taxPeriod && rec.taxPeriod && lit.taxPeriod === rec.taxPeriod) {
-        score += 15;
-      }
-      if (rec.status === 'Pending' || rec.status === 'Filed') {
-        score += 15;
-      }
-    } else if (!client) {
-      // Cross-client exact ref matches only when unambiguous ref is present
-      if (score < 100) score = 0;
-    } else {
-      // Different client
-      if (score < 100) score = 0;
-    }
-
-    if (score >= 55 && (!best || score > best.score)) {
-      best = { record: rec, score };
-    }
-  }
-
-  return best?.record;
+  const plan = resolveLitigationEmailSyncPlan({
+    parsed,
+    mail: { subject },
+    client,
+    existingRecords,
+  });
+  return (plan?.matchedRecord as LitigationRecord) || undefined;
 }
 
 export function recommendLitigationAction(
   parsed: ParsedGstEmail,
   client: Client | null,
-  existingRecords: LitigationRecord[]
+  existingRecords: LitigationRecord[],
+  subject = ''
 ): LitigationRecommendation {
-  const lit = parsed.litigationData;
-  const isAppealForm = Boolean(
-    /\bAPL-0|Appeal\b/i.test(lit?.formType || '') || /\bAPL-0/i.test(lit?.referenceNo || '')
-  );
-  const matched = findBestLitigationMatch(parsed, client, existingRecords);
-  const defaultCat: LitigationCategory = matched?.category || (isAppealForm ? 'Appeal' : 'Notice');
-
-  if (parsed.emailType === 'ORDER_PASSED') {
-    const isDrop = lit?.suggestedStatus === 'Drop';
-    const targetStatus: LitigationStatus = isDrop ? 'Drop' : 'Demand';
-    if (matched) {
-      return {
-        action: isDrop ? 'SHIFT_TO_DROP_ORDER' : 'SHIFT_TO_DEMAND_ORDER',
-        targetCategory: matched.category || defaultCat,
-        targetStatus,
-        badgeText: isDrop ? 'Shift → Dropped / Relief' : 'Shift → Demand Order',
-        targetDescription: `Match found (${matched.category} #${matched.referenceNo || matched.arn || 'Case'} • ${matched.status}). Move to ${isDrop ? 'Closed / Dropped' : 'Confirmed Demand'} & delete old Notice PDF.`,
-        matchedRecord: matched,
-      };
-    }
-    return {
-      action: 'CREATE_ORDER',
-      targetCategory: defaultCat,
-      targetStatus,
-      badgeText: isDrop ? 'New Dropped Order' : 'New Demand Order',
-      targetDescription: `No open Notice found. Add directly to ${defaultCat} → ${isDrop ? 'Closed / Relieved' : 'Confirmed Demand'}.`,
-    };
-  }
-
-  if (parsed.emailType === 'REPLY_FILED') {
-    if (matched) {
-      if (matched.status === 'Filed') {
-        return {
-          action: 'ALREADY_EXISTS',
-          targetCategory: matched.category,
-          targetStatus: 'Filed',
-          badgeText: 'Already Marked Filed',
-          targetDescription: `Existing ${matched.category} (${matched.referenceNo || matched.arn}) is already in Filed status.`,
-          matchedRecord: matched,
-        };
-      }
-      return {
-        action: 'SHIFT_TO_FILED',
-        targetCategory: matched.category,
-        targetStatus: 'Filed',
-        badgeText: matched.category === 'Appeal' ? 'Shift → Appeal Filed' : 'Shift → Reply Filed',
-        targetDescription: `Match found (${matched.category} #${matched.referenceNo || 'Pending'}). Move from ${matched.status} → Filed with ARN & Filing Date.`,
-        matchedRecord: matched,
-      };
-    }
-    return {
-      action: isAppealForm ? 'CREATE_APPEAL' : 'CREATE_NOTICE',
-      targetCategory: isAppealForm ? 'Appeal' : 'Notice',
-      targetStatus: 'Filed',
-      badgeText: isAppealForm ? 'Add Appeal (Filed)' : 'Add Reply Filed Notice',
-      targetDescription: `No pending case matched. Add new record directly in ${isAppealForm ? 'GST Appeals → Filed' : 'GST Notices → Filed'}.`,
-    };
-  }
-
-  // NOTICE_ISSUED (or OTHER litigation fallback)
-  if (matched) {
-    return {
-      action: 'ALREADY_EXISTS',
-      targetCategory: matched.category,
-      targetStatus: matched.status,
-      badgeText: `Already Tracked (${matched.status})`,
-      targetDescription: `Same reference/period already exists under ${matched.category} (${matched.status}). Update with latest mail/PDF if needed.`,
-      matchedRecord: matched,
-    };
-  }
-
+  const plan = resolveLitigationEmailSyncPlan({
+    parsed,
+    mail: { subject },
+    client,
+    existingRecords,
+  });
   return {
-    action: isAppealForm ? 'CREATE_APPEAL' : 'CREATE_NOTICE',
-    targetCategory: isAppealForm ? 'Appeal' : 'Notice',
-    targetStatus: 'Pending',
-    badgeText: isAppealForm ? 'New Pending Appeal' : 'New Pending Notice',
-    targetDescription: `Add new ${lit?.formType || 'Notice'} under ${isAppealForm ? 'GST Appeals → Pending' : 'GST Notices → Pending Reply'}.`,
+    action: plan.action as LitigationShiftAction,
+    targetCategory: plan.targetCategory as LitigationCategory,
+    targetStatus: plan.targetStatus as LitigationStatus,
+    badgeText: plan.badgeText,
+    targetDescription: plan.targetDescription,
+    matchedRecord: (plan.matchedRecord as LitigationRecord) || undefined,
   };
 }
 
@@ -331,6 +241,8 @@ export async function syncLitigationEmailItem(
     targetCategory?: LitigationCategory;
     targetStatus?: LitigationStatus;
     matchedRecord?: LitigationRecord;
+    existingRecordsPool?: LitigationRecord[];
+    skipDbChangeDispatch?: boolean;
   }
 ): Promise<{ savedRecord: LitigationRecord; warnings: string[] }> {
   const settings = getGoogleVaultSettingsLocal();
@@ -344,10 +256,6 @@ export async function syncLitigationEmailItem(
     throw new Error('Please match or select a Client / Taxpayer before fetching into Litigation Vault.');
   }
 
-  const targetCategory = override?.targetCategory || item.recommendation.targetCategory || 'Notice';
-  const targetStatus = override?.targetStatus || item.recommendation.targetStatus || 'Pending';
-  const matchedRec = override?.matchedRecord !== undefined ? override.matchedRecord : item.recommendation.matchedRecord;
-
   let lit = { ...(item.parsed.litigationData || {}) };
   let activeDocData = '';
   let activeDocName = '';
@@ -355,6 +263,9 @@ export async function syncLitigationEmailItem(
   const att = getPreferredPdfAttachment(item.mail);
   let preSavedDriveId = att?.driveId || '';
   let preSavedDriveUrl = att?.driveUrl || '';
+
+  const hintCategory =
+    override?.targetCategory || item.recommendation.targetCategory || (lit.isAppealContext ? 'Appeal' : 'Notice');
 
   if (att && (settings.autoDownloadMailPdfs ?? true)) {
     try {
@@ -372,7 +283,7 @@ export async function syncLitigationEmailItem(
       }
       if (activeDocData && activeDocName.toLowerCase().endsWith('.pdf')) {
         try {
-          const parsedRes = await api.parseLitigationPdf(activeDocData, activeDocName, targetCategory);
+          const parsedRes = await api.parseLitigationPdf(activeDocData, activeDocName, hintCategory);
           lit = {
             ...lit,
             ...Object.fromEntries(
@@ -388,18 +299,39 @@ export async function syncLitigationEmailItem(
     }
   }
 
+  // Re-evaluate smart match after PDF text extraction (PDFs often carry Filing No, OIO No, Demand Amount, Hearing Date)
+  const freshPlan = resolveLitigationEmailSyncPlan({
+    parsed: item.parsed,
+    litData: lit,
+    mail: item.mail,
+    client: targetClient,
+    existingRecords:
+      override?.existingRecordsPool ||
+      (override?.matchedRecord ? [override.matchedRecord] : item.recommendation.matchedRecord ? [item.recommendation.matchedRecord] : []),
+  });
+
+  const resolvedPlan = {
+    ...freshPlan,
+    targetCategory: override?.targetCategory || freshPlan.targetCategory || hintCategory,
+    targetStatus: override?.targetStatus || freshPlan.targetStatus || 'Pending',
+    matchedRecord:
+      override?.matchedRecord !== undefined
+        ? override.matchedRecord
+        : freshPlan.matchedRecord || item.recommendation.matchedRecord || null,
+  };
+
   const isOrderStage =
+    resolvedPlan.stage === 'ORDER_PASSED' ||
     item.parsed.emailType === 'ORDER_PASSED' ||
-    targetStatus === 'Demand' ||
-    targetStatus === 'Drop' ||
+    resolvedPlan.targetStatus === 'Demand' ||
+    resolvedPlan.targetStatus === 'Drop' ||
     lit.docKind === 'Order';
   const docType: 'Notice' | 'Order' = isOrderStage ? 'Order' : 'Notice';
 
   const priorNoticeDriveId =
-    docType === 'Order' && matchedRec?.activeDocType === 'Notice' ? matchedRec.activeDocDriveId : undefined;
-  const hadPriorNoticeDoc = Boolean(
-    matchedRec?.activeDocType === 'Notice' && (matchedRec?.activeDocData || matchedRec?.activeDocDriveId || matchedRec?.activeDocName)
-  );
+    docType === 'Order' && resolvedPlan.matchedRecord?.activeDocType === 'Notice'
+      ? resolvedPlan.matchedRecord.activeDocDriveId
+      : undefined;
 
   const isSeparateDriveConfigured = Boolean(
     settings.driveEmail &&
@@ -426,11 +358,11 @@ export async function syncLitigationEmailItem(
         fileName: activeDocName || `${docType}_${Date.now()}.pdf`,
         gstin: targetClient.gstProfile?.gstin || item.parsed.gstin || '',
         clientName: targetClient.tradeName || targetClient.legalName,
-        category: targetCategory,
+        category: resolvedPlan.targetCategory as LitigationCategory,
         docType,
         formType: lit.formType,
-        referenceNo: lit.referenceNo || matchedRec?.referenceNo,
-        arn: lit.arn || item.parsed.arn || matchedRec?.arn,
+        referenceNo: lit.referenceNo || resolvedPlan.matchedRecord?.referenceNo,
+        arn: lit.arn || item.parsed.arn || resolvedPlan.matchedRecord?.arn,
         previousNoticeDriveId: priorNoticeDriveId,
       });
       cloudPatch = {
@@ -450,92 +382,25 @@ export async function syncLitigationEmailItem(
     await deleteFileFromDrive(priorNoticeDriveId, { interactive: false });
   }
 
-  const defaultDate = item.parsed.eventDate || new Date().toISOString().split('T')[0];
-  const calcDueDate = (() => {
-    if (lit.dueDate) return lit.dueDate;
-    const base = lit.issuedDate || defaultDate;
-    const d = new Date(base);
-    if (isNaN(d.getTime())) return base;
-    d.setDate(d.getDate() + (targetCategory === 'Appeal' ? 90 : 30));
-    return d.toISOString().split('T')[0];
-  })();
-
-  const baseRecord: Partial<LitigationRecord> = matchedRec ? { ...matchedRec } : {};
-  const mergedRecord: Partial<LitigationRecord> = {
-    ...baseRecord,
-    clientId: targetClient.id,
-    clientName: targetClient.tradeName || targetClient.legalName,
-    category: targetCategory,
-    status: targetStatus,
-    formType: lit.formType || baseRecord.formType,
-    referenceNo: baseRecord.referenceNo || lit.referenceNo || lit.oioRefNo || item.parsed.arn || `MAIL-${item.mail.id.slice(-8)}`,
-    arn: lit.arn || item.parsed.arn || baseRecord.arn,
-    din: lit.din || baseRecord.din,
-    filingNo: lit.filingNo || baseRecord.filingNo,
-    oioRefNo: lit.oioRefNo || baseRecord.oioRefNo,
-    oioDate: lit.oioDate || baseRecord.oioDate,
-    section: lit.section || baseRecord.section || (targetCategory === 'Appeal' ? '107' : '73'),
-    taxPeriod: lit.taxPeriod || item.parsed.fy || baseRecord.taxPeriod,
-    issuingAuthority: lit.issuingAuthority || baseRecord.issuingAuthority,
-    issuedDate: baseRecord.issuedDate || lit.issuedDate || defaultDate,
-    dueDate: baseRecord.dueDate || calcDueDate,
-    filedDate:
-      targetStatus === 'Filed'
-        ? lit.filedDate || defaultDate
-        : lit.filedDate || baseRecord.filedDate,
-    replyReferenceNo:
-      targetStatus === 'Filed'
-        ? lit.arn || item.parsed.arn || baseRecord.replyReferenceNo
-        : baseRecord.replyReferenceNo,
-    hearingDate: lit.hearingDate || baseRecord.hearingDate,
-    orderDate:
-      docType === 'Order'
-        ? lit.orderDate || defaultDate
-        : lit.orderDate || baseRecord.orderDate,
-    taxAmount: lit.taxAmount !== undefined ? lit.taxAmount : baseRecord.taxAmount,
-    interestAmount: lit.interestAmount !== undefined ? lit.interestAmount : baseRecord.interestAmount,
-    penaltyAmount: lit.penaltyAmount !== undefined ? lit.penaltyAmount : baseRecord.penaltyAmount,
-    totalDemandAmount:
-      lit.totalDemandAmount !== undefined ? lit.totalDemandAmount : baseRecord.totalDemandAmount,
-    preDepositAmount:
-      lit.preDepositAmount !== undefined ? lit.preDepositAmount : baseRecord.preDepositAmount,
-    remarks: baseRecord.remarks
-      ? `${baseRecord.remarks}\n[Gmail Sync] ${item.mail.subject}`
-      : `[Gmail Sync] ${item.mail.subject}`,
-  };
-
-  if (activeDocData || cloudPatch.activeDocDriveUrl) {
-    mergedRecord.activeDocType = docType;
-    if (activeDocData) mergedRecord.activeDocData = activeDocData;
-    mergedRecord.activeDocName = activeDocName || `${docType}_${mergedRecord.referenceNo || Date.now()}.pdf`;
-    mergedRecord.activeDocDriveId = cloudPatch.activeDocDriveId || '';
-    mergedRecord.activeDocDriveUrl = cloudPatch.activeDocDriveUrl || '';
-    mergedRecord.activeDocGmailId = cloudPatch.activeDocGmailId || item.mail.id;
-    mergedRecord.activeDocGmailUrl = cloudPatch.activeDocGmailUrl || item.mail.gmailUrl;
-    mergedRecord.activeDocGmailAccount = cloudPatch.activeDocGmailAccount || '';
-    mergedRecord.activeDocSavedAt = cloudPatch.activeDocSavedAt || new Date().toISOString();
-    mergedRecord.noticeDocClearedForOrder = docType === 'Order' && hadPriorNoticeDoc;
-  } else if (docType === 'Order' && hadPriorNoticeDoc) {
-    // Final order confirmed -> clear previous Notice PDF even before new PDF is attached manually
-    mergedRecord.activeDocType = 'Order';
-    mergedRecord.activeDocData = '';
-    mergedRecord.activeDocName = '';
-    mergedRecord.activeDocDriveId = '';
-    mergedRecord.activeDocDriveUrl = '';
-    mergedRecord.activeDocGmailId = item.mail.id;
-    mergedRecord.activeDocGmailUrl = item.mail.gmailUrl;
-    mergedRecord.noticeDocClearedForOrder = true;
-  } else if (!mergedRecord.activeDocGmailUrl) {
-    mergedRecord.activeDocGmailId = item.mail.id;
-    mergedRecord.activeDocGmailUrl = item.mail.gmailUrl;
-  }
+  const mergedRecord = buildLitigationEmailMergedRecord({
+    plan: resolvedPlan,
+    parsed: item.parsed,
+    litData: lit,
+    mail: item.mail,
+    client: targetClient,
+    activeDocData,
+    activeDocName,
+    cloudPatch,
+  });
 
   const saved = await api.saveLitigationRecord(mergedRecord);
   const allMailIdsToMark = Array.from(
     new Set([item.mail.id, ...(item.duplicateMailIds || [])].filter(Boolean))
   );
   await markGstMailIdsProcessed(allMailIdsToMark);
-  window.dispatchEvent(new Event('clientify_db_change'));
+  if (!override?.skipDbChangeDispatch) {
+    window.dispatchEvent(new Event('clientify_db_change'));
+  }
 
   return { savedRecord: saved || (mergedRecord as LitigationRecord), warnings };
 }
@@ -551,6 +416,8 @@ export async function applyReturnAndChallanEmailsToAppData(
 ): Promise<{
   returnsUpdated: number;
   challansLogged: number;
+  regUpdated: number;
+  gstr10Created: number;
   processedReturnMailIds: string[];
   newLogEntries: ChallanReturnMailLogItem[];
 }> {
@@ -568,43 +435,250 @@ export async function applyReturnAndChallanEmailsToAppData(
   let needGstr4 = false;
   let needGstr9 = false;
 
-  const candidateItems: Array<{ mail: RawGmailMessage; parsed: ParsedGstEmail; client: Client }> = [];
+  const candidateItems: Array<{ mail: RawGmailMessage; parsed: ParsedGstEmail; client: Client | null }> = [];
+  let hasRegEvents = false;
+  let hasCancellationWorkEvents = false;
 
   for (const mail of rawMessages) {
     if (processedIds.has(mail.id)) continue;
     const parsed = parseGstEmailMessage(mail);
-    if (parsed.emailType !== 'RETURN_FILED' && parsed.emailType !== 'CHALLAN_PAID') continue;
+    const isRegOrCancelNotice = Boolean(
+      parsed.emailType === 'GST_REG_EVENT' ||
+      (parsed.emailType === 'NOTICE_ISSUED' && parsed.registrationData?.eventType === 'CANCELLATION_NOTICE')
+    );
+    if (parsed.emailType !== 'RETURN_FILED' && parsed.emailType !== 'CHALLAN_PAID' && !isRegOrCancelNotice) {
+      continue;
+    }
     const client = matchClientForGstEmail(parsed, clients);
-    if (!client) continue;
+    if (!client && !isRegOrCancelNotice) continue;
+    if (parsed.registrationData) {
+      hasRegEvents = true;
+      if (['CANCELLATION_APPLIED', 'CANCELLED_ORDER'].includes(parsed.registrationData.eventType)) {
+        hasCancellationWorkEvents = true;
+      }
+    }
     candidateItems.push({ mail, parsed, client });
   }
 
   if (candidateItems.length === 0) {
-    return { returnsUpdated: 0, challansLogged: 0, processedReturnMailIds: [], newLogEntries: [] };
+    return {
+      returnsUpdated: 0,
+      challansLogged: 0,
+      regUpdated: 0,
+      gstr10Created: 0,
+      processedReturnMailIds: [],
+      newLogEntries: [],
+    };
   }
 
-  const [monthlyExisting, quarterlyExisting, compExisting, gstr4Existing, gstr9Existing, existingLog] =
-    await Promise.all([
-      api.getAppData('clientify_monthly_filing_v3').catch(() => ({})),
-      api.getAppData('clientify_quarterly_filing_v3').catch(() => ({})),
-      api.getAppData('clientify_composition_filing_v3').catch(() => ({})),
-      api.getAppData('clientify_gstr4_filing_v1').catch(() => ({})),
-      api.getAppData('clientify_gstr9_filing_data_v2').catch(() => ({})),
-      api.getAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY).catch(() => []),
-    ]);
+  const [
+    monthlyExisting,
+    quarterlyExisting,
+    compExisting,
+    gstr4Existing,
+    gstr9Existing,
+    existingLog,
+    existingRegsRaw,
+    existingWorkRaw,
+  ] = await Promise.all([
+    api.getAppData('clientify_monthly_filing_v3').catch(() => ({})),
+    api.getAppData('clientify_quarterly_filing_v3').catch(() => ({})),
+    api.getAppData('clientify_composition_filing_v3').catch(() => ({})),
+    api.getAppData('clientify_gstr4_filing_v1').catch(() => ({})),
+    api.getAppData('clientify_gstr9_filing_data_v2').catch(() => ({})),
+    api.getAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY).catch(() => []),
+    hasRegEvents ? api.getGSTRegistrations(true).catch(() => []) : Promise.resolve([]),
+    hasCancellationWorkEvents ? api.getMiscWork(true).catch(() => []) : Promise.resolve([]),
+  ]);
 
+  let regListWorking: any[] = Array.isArray(existingRegsRaw) ? [...existingRegsRaw] : [];
+  let workListWorking: any[] = Array.isArray(existingWorkRaw) ? [...existingWorkRaw] : [];
   const prevLogCleaned = dedupeReturnChallanLogList(Array.isArray(existingLog) ? existingLog : []);
   const existingMailIdsInLog = new Set(prevLogCleaned.map((x: any) => String(x?.mailId || '')).filter(Boolean));
   const existingSemanticKeysInLog = new Set(prevLogCleaned.map((x: any) => buildReturnLogSemanticKey(x)));
 
   let returnsUpdated = 0;
   let challansLogged = 0;
+  let regUpdated = 0;
+  let gstr10Created = 0;
+  const regSaves: Promise<any>[] = [];
+  const workSaves: Promise<any>[] = [];
+  const clientSaves: Promise<any>[] = [];
+  const updatedClientIds = new Set<string>();
 
   const orderedCandidates = [...candidateItems].sort(
     (a, b) => Number(a.mail?.internalDate || 0) - Number(b.mail?.internalDate || 0)
   );
 
   for (const { mail, parsed, client } of orderedCandidates) {
+    const isCancelNoticeOnly =
+      parsed.emailType === 'NOTICE_ISSUED' && parsed.registrationData?.eventType === 'CANCELLATION_NOTICE';
+
+    if (parsed.emailType === 'GST_REG_EVENT' || isCancelNoticeOnly) {
+      const reg = parsed.registrationData!;
+      const regEntityName =
+        client?.tradeName ||
+        client?.legalName ||
+        reg.tradeName ||
+        reg.gstin ||
+        (reg.trn ? `TRN ${reg.trn}` : 'GST Applicant');
+      const logEmailType = 'GST_REG_EVENT';
+      const preKey = buildReturnLogSemanticKey({
+        emailType: logEmailType,
+        gstin: reg.gstin || parsed.gstin || client?.gstProfile?.gstin || '',
+        trn: reg.trn,
+        arn: reg.arn || parsed.arn,
+        regEventType: reg.eventType,
+        eventDate: reg.eventDate || parsed.eventDate,
+        subject: mail.subject,
+      });
+
+      if (existingMailIdsInLog.has(mail.id) || (preKey && existingSemanticKeysInLog.has(preKey))) {
+        if (!isCancelNoticeOnly) appliedMailIds.push(mail.id);
+        continue;
+      }
+
+      let moduleDesc = 'GST Registration';
+      let labelType = 'Registration';
+      let targetMod: ChallanReturnMailLogItem['targetModule'] = 'registration';
+
+      if (isCancelNoticeOnly) {
+        labelType = `Cancel Notice (${reg.formType || 'REG-17'})`;
+        moduleDesc = 'Litigation Alert (Cancellation SCN)';
+        targetMod = 'litigation';
+      } else {
+        const upsert = resolveGstRegistrationSyncUpsert(regListWorking, reg, {
+          mailId: mail.id,
+          internalDate: mail.internalDate,
+          clientId: client?.id,
+          clientName: regEntityName,
+          mobile: client?.mobile,
+        });
+        if (upsert.action !== 'noop' && upsert.payload) {
+          regUpdated++;
+          const savedId = upsert.payload.id || `temp_${Date.now()}_${regUpdated}`;
+          if (upsert.action === 'update') {
+            regListWorking = regListWorking.map(r =>
+              (r.id || r._id) === savedId ? { ...upsert.payload, id: savedId } : r
+            );
+          } else {
+            regListWorking = [{ ...upsert.payload, id: savedId }, ...regListWorking];
+          }
+          regSaves.push(
+            api
+              .saveGSTRegistration({ ...upsert.payload, id: upsert.action === 'update' ? upsert.payload.id : undefined })
+              .catch(() => null)
+          );
+        }
+
+        if (reg.eventType === 'TRN_GENERATED') {
+          labelType = 'New Reg (TRN)';
+          moduleDesc = `GST Reg (${reg.trn || 'TRN Added'})`;
+        } else if (reg.eventType === 'ARN_GENERATED') {
+          labelType = `Reg ARN (${reg.formType || 'REG-01'})`;
+          moduleDesc = 'GST Registration (ARN)';
+        } else if (reg.eventType === 'QUERY_RAISED') {
+          labelType = `Reg Query (${reg.formType || 'REG-03'})`;
+          moduleDesc = `Query Raised${reg.dueDate ? ` • Due ${reg.dueDate}` : ''}`;
+        } else if (reg.eventType === 'QUERY_REPLIED') {
+          labelType = `Reg Reply (${reg.formType || 'REG-04'})`;
+          moduleDesc = 'GST Reg Clarification Replied';
+        } else if (reg.eventType === 'REG_APPROVED') {
+          labelType = `Reg Approved (${reg.formType || 'REG-06'})`;
+          moduleDesc = `Approved${reg.gstin ? ` • ${reg.gstin}` : ''}`;
+        } else if (reg.eventType === 'REG_REJECTED') {
+          labelType = `Reg Rejected (${reg.formType || 'REG-05'})`;
+          moduleDesc = 'GST Registration Rejected';
+        } else if (reg.eventType === 'CANCELLATION_DROPPED') {
+          labelType = 'Cancel Dropped (REG-20)';
+          moduleDesc = 'Cancellation Proceedings Dropped';
+        } else if (reg.eventType === 'CANCELLATION_APPLIED' || reg.eventType === 'CANCELLED_ORDER') {
+          const isOrder = reg.eventType === 'CANCELLED_ORDER';
+          labelType = isOrder
+            ? `Cancelled (${reg.formType || 'REG-19'})`
+            : `Cancel Applied (${reg.formType || 'REG-16'})`;
+          targetMod = 'work';
+
+          if (client && !updatedClientIds.has(client.id) && isOrder) {
+            const curStatus = client.gstProfile?.gstStatus;
+            const cancelDate = reg.cancellationDate || reg.eventDate || client.gstProfile?.cancelDate || '';
+            if (curStatus !== 'Cancelled' || (!client.gstProfile?.cancelDate && cancelDate)) {
+              updatedClientIds.add(client.id);
+              clientSaves.push(
+                api
+                  .saveClient({
+                    ...client,
+                    gstProfile: {
+                      ...client.gstProfile,
+                      gstStatus: 'Cancelled',
+                      ...(cancelDate ? { cancelDate } : {}),
+                    },
+                  })
+                  .catch(() => null)
+              );
+            }
+          }
+
+          const gstr10Task = buildGstr10CancellationWorkTask(workListWorking, {
+            client,
+            regData: reg,
+            mailMeta: { mailId: mail.id, internalDate: mail.internalDate, clientName: regEntityName },
+          });
+          if (gstr10Task.action !== 'noop' && gstr10Task.payload) {
+            gstr10Created++;
+            if (gstr10Task.action === 'update') {
+              workListWorking = workListWorking.map(w =>
+                (w.id || w._id) === gstr10Task.payload.id ? gstr10Task.payload : w
+              );
+            } else {
+              workListWorking = [gstr10Task.payload, ...workListWorking];
+            }
+            workSaves.push(api.saveMiscWork(gstr10Task.payload).catch(() => null));
+          }
+          moduleDesc = `Work Log & Reminder: GSTR-10 Due ${gstr10Task.dueDate || '3m'}`;
+        }
+      }
+
+      const regLogEntry: ChallanReturnMailLogItem = {
+        id: `${mail.id}_${Date.now()}`,
+        mailId: mail.id,
+        emailType: 'GST_REG_EVENT',
+        gstin: reg.gstin || parsed.gstin || client?.gstProfile?.gstin || '',
+        ...(client?.id ? { clientId: client.id } : {}),
+        clientName: regEntityName,
+        returnType: labelType,
+        regEventType: reg.eventType,
+        ...(reg.trn ? { trn: reg.trn } : {}),
+        periodLabel: reg.dueDate
+          ? `Due ${reg.dueDate}`
+          : reg.gstr10DueDate
+            ? `GSTR-10 Due ${reg.gstr10DueDate}`
+            : reg.eventDate || parsed.eventDate || '',
+        targetModule: targetMod,
+        ...(reg.arn || parsed.arn ? { arn: reg.arn || parsed.arn } : {}),
+        ...(reg.eventDate || parsed.eventDate ? { eventDate: reg.eventDate || parsed.eventDate } : {}),
+        ...(mail.dateHeader ? { mailDate: mail.dateHeader } : {}),
+        ...(typeof mail.internalDate === 'number' && Number.isFinite(mail.internalDate) && mail.internalDate > 0
+          ? { internalDate: mail.internalDate }
+          : {}),
+        subject: mail.subject,
+        gmailUrl: mail.gmailUrl,
+        appliedToModule: moduleDesc,
+        syncedAt: new Date().toISOString(),
+      };
+      if (!isCancelNoticeOnly) {
+        appliedMailIds.push(mail.id);
+      }
+      const entrySemKey = buildReturnLogSemanticKey(regLogEntry);
+      if (!existingSemanticKeysInLog.has(entrySemKey)) {
+        existingMailIdsInLog.add(mail.id);
+        existingSemanticKeysInLog.add(entrySemKey);
+        newLogEntries.push(regLogEntry);
+      }
+      continue;
+    }
+
+    if (!client) continue;
     if (existingMailIdsInLog.has(mail.id)) {
       appliedMailIds.push(mail.id);
       continue;
@@ -843,17 +917,23 @@ export async function applyReturnAndChallanEmailsToAppData(
     saves.push(api.saveAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY, combinedLog));
   }
 
-  await Promise.all(saves);
+  await Promise.all([...saves, ...regSaves, ...workSaves, ...clientSaves]);
 
-  if (appliedMailIds.length > 0) {
-    await markGstMailIdsProcessed(appliedMailIds);
-    notifyMailSyncUpdates(newLogEntries);
+  if (appliedMailIds.length > 0 || newLogEntries.length > 0) {
+    if (appliedMailIds.length > 0) {
+      await markGstMailIdsProcessed(appliedMailIds);
+    }
+    if (newLogEntries.length > 0) {
+      notifyMailSyncUpdates(newLogEntries);
+    }
     window.dispatchEvent(new Event('clientify_db_change'));
   }
 
   return {
     returnsUpdated,
     challansLogged,
+    regUpdated,
+    gstr10Created,
     processedReturnMailIds: appliedMailIds,
     newLogEntries,
   };
@@ -899,7 +979,79 @@ export function notifyMailSyncUpdates(entries: Array<Partial<ChallanReturnMailLo
 
   const challans = fresh.filter(e => e.emailType === 'CHALLAN_PAID');
   const returns = fresh.filter(e => e.emailType === 'RETURN_FILED');
-  const firstMod = fresh.find(e => e.targetModule)?.targetModule;
+  const regEvents = fresh.filter(e => e.emailType === 'GST_REG_EVENT');
+  const cancelNotices = regEvents.filter(e => e.regEventType === 'CANCELLATION_NOTICE');
+  const cancelledOrders = regEvents.filter(
+    e => e.regEventType === 'CANCELLED_ORDER' || e.regEventType === 'CANCELLATION_APPLIED'
+  );
+  const regUpdatesOnly = regEvents.filter(
+    e =>
+      e.regEventType !== 'CANCELLATION_NOTICE' &&
+      e.regEventType !== 'CANCELLED_ORDER' &&
+      e.regEventType !== 'CANCELLATION_APPLIED'
+  );
+
+  if (cancelNotices.length > 0) {
+    const sum = cancelNotices
+      .slice(0, 2)
+      .map(e => `${e.clientName || e.gstin} (${e.returnType || 'REG-17/31'})`)
+      .join(' • ');
+    triggerInAppNotification(
+      `🚨 GST Cancellation Notice (${cancelNotices.length})`,
+      sum,
+      'urgent',
+      '/lit-notice-mail',
+      'system'
+    );
+  }
+  if (cancelledOrders.length > 0) {
+    const sum = cancelledOrders
+      .slice(0, 2)
+      .map(e => `${e.clientName || e.gstin} -> GSTR-10 Added to Work Log & Reminder`)
+      .join(' • ');
+    triggerInAppNotification(
+      `⚠️ GST Registration Cancelled + GSTR-10 Added (${cancelledOrders.length})`,
+      sum,
+      'urgent',
+      '/misc-work',
+      'system'
+    );
+  }
+  if (regUpdatesOnly.length > 0) {
+    const sum = regUpdatesOnly
+      .slice(0, 2)
+      .map(e => `${e.clientName || e.trn || 'Applicant'} (${e.appliedToModule || e.returnType})`)
+      .join(' • ');
+    triggerInAppNotification(
+      `🆔 GST Registration Updated from Gmail (${regUpdatesOnly.length})`,
+      sum,
+      'info',
+      '/misc-gst-reg',
+      'system'
+    );
+  }
+
+  const litEvents = fresh.filter(e => e.emailType === 'GST_LIT_EVENT');
+  if (litEvents.length > 0) {
+    const appealOnly = litEvents.every(e => e.targetModule === 'appeal');
+    const sum = litEvents
+      .slice(0, 2)
+      .map(e => `${e.clientName || e.gstin} (${e.returnType || e.litStage || 'Updated'})`)
+      .join(' • ');
+    const more = litEvents.length > 2 ? ` +${litEvents.length - 2} more` : '';
+    triggerInAppNotification(
+      `⚖️ Auto-Synced Notice / Appeal Updates (${litEvents.length})`,
+      `${sum}${more}`,
+      litEvents.some(e => e.litStage === 'ORDER_PASSED' || e.litStage === 'HEARING_NOTICE') ? 'urgent' : 'success',
+      appealOnly ? '/lit-appeal-filed' : '/lit-notice-pending',
+      'system'
+    );
+  }
+
+  const retAndChallan = [...challans, ...returns];
+  if (retAndChallan.length === 0) return;
+
+  const firstMod = retAndChallan.find(e => e.targetModule)?.targetModule;
   const route =
     firstMod === 'quarterly'
       ? '/compliance-quarterly'
@@ -907,11 +1059,11 @@ export function notifyMailSyncUpdates(entries: Array<Partial<ChallanReturnMailLo
         ? '/compliance-composition'
         : '/compliance-monthly';
 
-  const summaryItems = fresh
+  const summaryItems = retAndChallan
     .slice(0, 3)
     .map(e => `${e.clientName || e.gstin || 'Client'} (${e.appliedToModule || e.periodLabel || 'Updated'})`)
     .join(' • ');
-  const moreSuffix = fresh.length > 3 ? ` +${fresh.length - 3} more` : '';
+  const moreSuffix = retAndChallan.length > 3 ? ` +${retAndChallan.length - 3} more` : '';
 
   const title =
     challans.length > 0 && returns.length === 0
@@ -1054,13 +1206,16 @@ let activeMailScanPromise: Promise<{
   queueItems: GstMailQueueItem[];
   returnsUpdated: number;
   challansLogged: number;
+  regUpdated: number;
+  gstr10Created: number;
+  litUpdated: number;
   recentLogs: ChallanReturnMailLogItem[];
 }> | null = null;
 let activeMailScanIncludeProcessed = false;
 
 /**
- * Loads full Gmail inbox scan, optionally auto-syncs Return/Challan statuses,
- * and builds the actionable Notice / Reply / Order Mail Queue (hiding processed items).
+ * Loads full Gmail inbox scan, optionally auto-syncs Return/Challan/Registration & Reply/Order/Appeal/Hearing updates,
+ * and builds the actionable Notice Mail Queue (hiding processed items).
  */
 export async function scanGstMailboxAndSyncReturns(options?: {
   clients: Client[];
@@ -1073,6 +1228,9 @@ export async function scanGstMailboxAndSyncReturns(options?: {
   queueItems: GstMailQueueItem[];
   returnsUpdated: number;
   challansLogged: number;
+  regUpdated: number;
+  gstr10Created: number;
+  litUpdated: number;
   recentLogs: ChallanReturnMailLogItem[];
 }> {
   const wantProcessed = Boolean(options?.includeProcessed);
@@ -1127,16 +1285,21 @@ async function buildQueueFromMessages(
   }
 ) {
   const clients = options?.clients || [];
-  const litigation = options?.litigation || [];
+  let workingLitigation = [...(options?.litigation || [])];
   let processedIds = options?.processedIdsOverride || (await loadProcessedGstMailIds());
 
   let returnsUpdated = 0;
   let challansLogged = 0;
+  let regUpdated = 0;
+  let gstr10Created = 0;
+  let litUpdated = 0;
 
   if (options?.autoApplyReturns ?? getGoogleVaultSettingsLocal().autoSyncReturnMails ?? true) {
     const syncRes = await applyReturnAndChallanEmailsToAppData(rawMessages, clients, processedIds);
     returnsUpdated = syncRes.returnsUpdated;
     challansLogged = syncRes.challansLogged;
+    regUpdated = syncRes.regUpdated;
+    gstr10Created = syncRes.gstr10Created;
     if (syncRes.processedReturnMailIds.length > 0) {
       processedIds = await loadProcessedGstMailIds();
     }
@@ -1146,7 +1309,7 @@ async function buildQueueFromMessages(
     api.getAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY).catch(() => []),
     options?.skipCloudMerge ? Promise.resolve([]) : api.getAppData(CLOUD_MAIL_QUEUE_KEY).catch(() => []),
   ]);
-  const recentLogs: ChallanReturnMailLogItem[] = dedupeReturnChallanLogList(
+  let recentLogs: ChallanReturnMailLogItem[] = dedupeReturnChallanLogList(
     Array.isArray(recentLogsRaw) ? recentLogsRaw.filter(Boolean) : []
   );
   const cloudMsgs: RawGmailMessage[] = Array.isArray(cloudQueueRaw) ? cloudQueueRaw : [];
@@ -1171,10 +1334,119 @@ async function buildQueueFromMessages(
     }
   }
 
-  const allMsgs = Array.from(mergedById.values()).sort((a, b) => b.internalDate - a.internalDate);
+  const allMsgsDesc = Array.from(mergedById.values()).sort((a, b) => b.internalDate - a.internalDate);
+
+  // Auto-fetch & feed matched Notice Reply, Order, Appeal Filed, Appeal Admitted & Personal Hearing mails into Notice / Appeal records
+  const settings = getGoogleVaultSettingsLocal();
+  const shouldAutoSyncUpdates = (options?.autoApplyReturns ?? settings.autoSyncReturnMails ?? true) && !options?.skipCloudMerge;
+  if (shouldAutoSyncUpdates) {
+    const chronoMsgs = [...allMsgsDesc].sort((a, b) => Number(a.internalDate || 0) - Number(b.internalDate || 0));
+    const litCandidates: Array<{ mail: RawGmailMessage; parsed: ParsedGstEmail; matchedClient: Client }> = [];
+    for (const mail of chronoMsgs) {
+      if (processedIds.has(mail.id)) continue;
+      const parsed = parseGstEmailMessage(mail);
+      if (parsed.emailType !== 'NOTICE_ISSUED' && parsed.emailType !== 'REPLY_FILED' && parsed.emailType !== 'ORDER_PASSED') {
+        continue;
+      }
+      const stage = parsed.litigationStage || parsed.litigationData?.litigationStage || 'NEW_NOTICE';
+      const isAutoUpdateStage = ['REPLY_FILED', 'ORDER_PASSED', 'APPEAL_FILED', 'APPEAL_ADMITTED', 'HEARING_NOTICE'].includes(stage);
+      if (!isAutoUpdateStage && !settings.autoSyncNewNotices) continue;
+      const matchedClient = matchClientForGstEmail(parsed, clients);
+      if (!matchedClient) continue;
+      litCandidates.push({ mail, parsed, matchedClient });
+    }
+
+    if (litCandidates.length > 0) {
+      const existingLitSemKeys = new Set(recentLogs.map(x => buildReturnLogSemanticKey(x)));
+      const newLitLogs: ChallanReturnMailLogItem[] = [];
+      for (const { mail, parsed, matchedClient } of litCandidates) {
+        if (processedIds.has(mail.id)) continue;
+        const plan = resolveLitigationEmailSyncPlan({
+          parsed,
+          mail,
+          client: matchedClient,
+          existingRecords: workingLitigation,
+        });
+        const queueProxy: GstMailQueueItem = {
+          mail,
+          parsed,
+          matchedClient,
+          recommendation: {
+            action: plan.action as LitigationShiftAction,
+            targetCategory: plan.targetCategory as LitigationCategory,
+            targetStatus: plan.targetStatus as LitigationStatus,
+            badgeText: plan.badgeText,
+            targetDescription: plan.targetDescription,
+            matchedRecord: (plan.matchedRecord as LitigationRecord) || undefined,
+          },
+          isProcessed: false,
+        };
+        try {
+          const syncOut = await syncLitigationEmailItem(queueProxy, clients, {
+            existingRecordsPool: workingLitigation,
+            skipDbChangeDispatch: true,
+          });
+          litUpdated++;
+          const savedRec = syncOut.savedRecord;
+          workingLitigation = [
+            savedRec,
+            ...workingLitigation.filter(r => r.id !== savedRec.id),
+          ];
+          const stageLabelMap: Record<string, string> = {
+            REPLY_FILED: 'Reply Filed',
+            ORDER_PASSED: savedRec.status === 'Drop' ? 'Order (Dropped)' : 'Order (Demand)',
+            APPEAL_FILED: 'Appeal Filed (APL-01)',
+            APPEAL_ADMITTED: 'Appeal Admitted (APL-02)',
+            HEARING_NOTICE: savedRec.category === 'Appeal' ? 'Appeal PH Hearing' : 'Notice PH Hearing',
+            NEW_NOTICE: parsed.litigationData?.formType || 'New Notice',
+          };
+          const litStage = plan.stage || parsed.litigationStage || 'NEW_NOTICE';
+          const logEntry: ChallanReturnMailLogItem = {
+            id: `${mail.id}_${Date.now()}`,
+            mailId: mail.id,
+            emailType: 'GST_LIT_EVENT',
+            gstin: parsed.gstin || matchedClient.gstProfile?.gstin || '',
+            clientId: matchedClient.id,
+            clientName: matchedClient.tradeName || matchedClient.legalName,
+            returnType: stageLabelMap[litStage] || 'Notice/Appeal Update',
+            litStage,
+            referenceNo: savedRec.referenceNo || parsed.litigationData?.referenceNo,
+            arn: savedRec.arn || parsed.arn,
+            periodLabel: savedRec.taxPeriod || parsed.fy || '',
+            targetModule: savedRec.category === 'Appeal' ? 'appeal' : 'litigation',
+            eventDate: parsed.eventDate,
+            mailDate: mail.dateHeader,
+            internalDate: mail.internalDate,
+            subject: mail.subject,
+            gmailUrl: mail.gmailUrl,
+            appliedToModule: `${savedRec.category} -> ${savedRec.status}${savedRec.hearingDate && litStage === 'HEARING_NOTICE' ? ` (PH ${savedRec.hearingDate})` : ''}`,
+            syncedAt: new Date().toISOString(),
+          };
+          const semKey = buildReturnLogSemanticKey(logEntry);
+          if (!existingLitSemKeys.has(semKey)) {
+            existingLitSemKeys.add(semKey);
+            newLitLogs.push(logEntry);
+          }
+          processedIds.add(mail.id);
+        } catch {
+          // Leave in manual queue if saving fails
+        }
+      }
+
+      if (newLitLogs.length > 0) {
+        recentLogs = dedupeReturnChallanLogList([...newLitLogs, ...recentLogs]).slice(0, 250);
+        await api.saveAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY, recentLogs).catch(() => {});
+        notifyMailSyncUpdates(newLitLogs);
+      }
+      if (litUpdated > 0) {
+        processedIds = await loadProcessedGstMailIds();
+        window.dispatchEvent(new Event('clientify_db_change'));
+      }
+    }
+  }
 
   const rawQueueItems: GstMailQueueItem[] = [];
-  for (const mail of allMsgs) {
+  for (const mail of allMsgsDesc) {
     const parsed = parseGstEmailMessage(mail);
     if (
       parsed.emailType !== 'NOTICE_ISSUED' &&
@@ -1185,7 +1457,7 @@ async function buildQueueFromMessages(
     }
 
     const matchedClient = matchClientForGstEmail(parsed, clients);
-    const recommendation = recommendLitigationAction(parsed, matchedClient, litigation);
+    const recommendation = recommendLitigationAction(parsed, matchedClient, workingLitigation, mail.subject);
     const isProcessed = processedIds.has(mail.id);
 
     rawQueueItems.push({
@@ -1201,6 +1473,9 @@ async function buildQueueFromMessages(
     queueItems: dedupeNoticeQueueItems(rawQueueItems),
     returnsUpdated,
     challansLogged,
+    regUpdated,
+    gstr10Created,
+    litUpdated,
     recentLogs,
   };
 }

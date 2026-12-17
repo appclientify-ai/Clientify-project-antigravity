@@ -1060,19 +1060,24 @@ export const getRemindersLitigation = async (req, res) => {
       }
     }
     const litColl = getCollection('litigation');
-    const rawLit = await litColl.find({
+    const rawLitAll = await litColl.find({
       createdBy: { $in: userMatches },
-      'status': 'Pending'
+      status: { $in: ['Pending', 'Filed'] }
     }).toArray();
-    
+    const rawLit = rawLitAll.filter(
+      (r) => r && (r.status === 'Pending' || (r.status === 'Filed' && Boolean(r.hearingDate)))
+    );
+
     let records = rawLit;
     if (records.length === 0) {
-      const oldLit = await getCollection('items').find({
+      const oldLitAll = await getCollection('items').find({
         createdBy: { $in: userMatches },
         name: 'litigation',
-        'data.status': 'Pending'
+        'data.status': { $in: ['Pending', 'Filed'] }
       }).toArray();
-      records = oldLit.map(item => ({ ...item.data, id: item._id }));
+      records = oldLitAll
+        .map(item => ({ ...item.data, id: item._id }))
+        .filter((r) => r && (r.status === 'Pending' || (r.status === 'Filed' && Boolean(r.hearingDate))));
     } else {
       records = records.map(item => ({ ...item, id: item._id }));
     }
@@ -1129,17 +1134,22 @@ export const getRemindersAll = async (req, res) => {
     }
 
     const litColl = getCollection('litigation');
-    let rawLit = await litColl.find({
+    let rawLitAll = await litColl.find({
       createdBy: { $in: userMatches },
-      'status': 'Pending'
+      status: { $in: ['Pending', 'Filed'] }
     }).toArray();
+    let rawLit = rawLitAll.filter(
+      (r) => r && (r.status === 'Pending' || (r.status === 'Filed' && Boolean(r.hearingDate)))
+    );
     if (rawLit.length === 0) {
-      const oldLit = await getCollection('items').find({
+      const oldLitAll = await getCollection('items').find({
         createdBy: { $in: userMatches },
         name: 'litigation',
-        'data.status': 'Pending'
+        'data.status': { $in: ['Pending', 'Filed'] }
       }).toArray();
-      rawLit = oldLit.map(item => ({ ...item.data, id: item._id }));
+      rawLit = oldLitAll
+        .map(item => ({ ...item.data, id: item._id }))
+        .filter((r) => r && (r.status === 'Pending' || (r.status === 'Filed' && Boolean(r.hearingDate))));
     } else {
       rawLit = rawLit.map(item => ({ ...item, id: item._id }));
     }

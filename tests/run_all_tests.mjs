@@ -13,7 +13,10 @@ const require = createRequire(path.join(rootDir, 'package.json'));
 const { jsPDF } = require('jspdf');
 
 import {
+  addMonthsToIsoDate,
   buildGstMailSemanticKey,
+  buildGstr10CancellationWorkTask,
+  buildLitigationEmailMergedRecord,
   buildReturnLogSemanticKey,
   dedupeReturnChallanLogList,
   extractGstEmailPeriod,
@@ -22,6 +25,8 @@ import {
   parseGstEmailMessage,
   parseGstJurisdiction,
   parseLitigationDocumentText,
+  resolveGstRegistrationSyncUpsert,
+  resolveLitigationEmailSyncPlan,
 } from '../shared/gstPortalParser.js';
 import {
   buildGoogleAppsScriptSource,
@@ -3607,5 +3612,378 @@ const dedupedChallans = dedupeReturnChallanLogList([
 ]);
 assert.equal(dedupedChallans.length, 2, 'Same-CPIN Challan duplicate must collapse while distinct CPIN stays separate');
 assert.equal(dedupedChallans[0].appliedToModule, 'GSTR-3B Challan Paid (2025-26_November)');
+
+// 37. GST Registration Lifecycle (TRN -> ARN -> REG-03 Query -> REG-06 Approval), Cancellation Notice (REG-17),
+//     Registration Cancellation -> GSTR-10 Work Log + 3m Reminder, and NoticeMailInbox Type Filters
+console.log('Running GST Registration TRN/ARN/Query/Approval, Cancellation GSTR-10 Work Log & Mail Type Filter tests...');
+
+const trnMail = parseGstEmailMessage({
+  id: 'm_trn_1',
+  subject: 'Temporary Reference Number (TRN) Generated for New GST Registration',
+  bodyText: 'Dear SHARMA ENTERPRISES, Your Temporary Reference Number (TRN) 092600123456TRN has been generated on 01/12/2026. Mobile: 9876543210.',
+  internalDate: 1796083200000,
+});
+assert.equal(trnMail.emailType, 'GST_REG_EVENT');
+assert.equal(trnMail.registrationData?.eventType, 'TRN_GENERATED');
+assert.equal(trnMail.registrationData?.trn, '092600123456TRN');
+
+const arnMail = parseGstEmailMessage({
+  id: 'm_arn_2',
+  subject: 'Application for New Registration (FORM GST REG-01) - ARN Generated',
+  bodyText: 'Trade Name: SHARMA ENTERPRISES. Against TRN: 092600123456TRN, Application Reference Number (ARN): AA0912260044556 submitted on 03/12/2026.',
+  internalDate: 1796256000000,
+});
+assert.equal(arnMail.emailType, 'GST_REG_EVENT');
+assert.equal(arnMail.registrationData?.eventType, 'ARN_GENERATED');
+assert.equal(arnMail.registrationData?.trn, '092600123456TRN');
+assert.equal(arnMail.registrationData?.arn, 'AA0912260044556');
+
+const queryMail = parseGstEmailMessage({
+  id: 'm_qry_3',
+  subject: 'Notice Seeking Clarification in FORM GST REG-03',
+  bodyText: 'Applicant Name: SHARMA ENTERPRISES. ARN: AA0912260044556 TRN: 092600123456TRN dated 05/12/2026. Submit clarification before 12/12/2026.',
+  internalDate: 1796428800000,
+});
+assert.equal(queryMail.emailType, 'GST_REG_EVENT');
+assert.equal(queryMail.registrationData?.eventType, 'QUERY_RAISED');
+assert.equal(queryMail.registrationData?.dueDate, '2026-12-12');
+
+const approvedMail = parseGstEmailMessage({
+  id: 'm_app_4',
+  subject: 'Approval of Application for Registration (FORM GST REG-06)',
+  bodyText: 'Trade Name: SHARMA ENTERPRISES. Your application ARN: AA0912260044556 (TRN: 092600123456TRN) has been approved on 14/12/2026. GSTIN allotted: 09SHARM1234F1Z5.',
+  internalDate: 1797206400000,
+});
+assert.equal(approvedMail.emailType, 'GST_REG_EVENT');
+assert.equal(approvedMail.registrationData?.eventType, 'REG_APPROVED');
+assert.equal(approvedMail.registrationData?.gstin, '09SHARM1234F1Z5');
+
+// Test progressive upsert & duplicate TRN skip
+let regList = [];
+const up1 = resolveGstRegistrationSyncUpsert(regList, trnMail.registrationData, { mailId: 'm_trn_1' });
+assert.equal(up1.action, 'insert');
+assert.equal(up1.payload.status, 'TRN Generated');
+regList.push({ ...up1.payload, id: 'reg_1' });
+
+const up1Dup = resolveGstRegistrationSyncUpsert(regList, trnMail.registrationData, { mailId: 'm_trn_dup' });
+assert.equal(up1Dup.action, 'noop', 'Duplicate TRN mail must not create a second GST Registration row');
+
+const up2 = resolveGstRegistrationSyncUpsert(regList, arnMail.registrationData, { mailId: 'm_arn_2' });
+assert.equal(up2.action, 'update');
+assert.equal(up2.payload.id, 'reg_1');
+assert.equal(up2.payload.status, 'ARN Generated');
+assert.equal(up2.payload.arn, 'AA0912260044556');
+regList = [up2.payload];
+
+const up3 = resolveGstRegistrationSyncUpsert(regList, queryMail.registrationData, { mailId: 'm_qry_3' });
+assert.equal(up3.action, 'update');
+assert.equal(up3.payload.status, 'Query Raised');
+assert.equal(up3.payload.dueDate, '2026-12-12');
+regList = [up3.payload];
+
+const up4 = resolveGstRegistrationSyncUpsert(regList, approvedMail.registrationData, { mailId: 'm_app_4' });
+assert.equal(up4.action, 'update');
+assert.equal(up4.payload.status, 'Completed');
+assert.equal(up4.payload.gstin, '09SHARM1234F1Z5');
+
+// Cancellation Notice REG-17 must keep NOTICE_ISSUED and set CANCELLATION_NOTICE metadata
+const cancNoticeMail = parseGstEmailMessage({
+  id: 'm_cn_17',
+  subject: 'Show Cause Notice for Cancellation of Registration FORM GST REG-17',
+  bodyText: 'GSTIN: 09AABCS1234F1Z5 Trade Name: SHREE TRADERS Ref No: ZD0912260077777 dated 10/12/2026 due date 17/12/2026 due to non-filing of GSTR-3B returns.',
+});
+assert.equal(cancNoticeMail.emailType, 'NOTICE_ISSUED');
+assert.equal(cancNoticeMail.registrationData?.eventType, 'CANCELLATION_NOTICE');
+
+// REG-20 Cancellation Proceedings Dropped must NOT cancel client or add GSTR-10
+const cancDropMail = parseGstEmailMessage({
+  id: 'm_cd_20',
+  subject: 'Order for dropping the proceedings for cancellation of registration FORM GST REG-20',
+  bodyText: 'GSTIN: 09AABCS1234F1Z5 Ref No: ZD0912260077777 dated 15/12/2026.',
+});
+assert.equal(cancDropMail.registrationData?.eventType, 'CANCELLATION_DROPPED');
+assert.equal(
+  buildGstr10CancellationWorkTask([], { regData: cancDropMail.registrationData, mailMeta: { mailId: 'm_cd_20' } }).action,
+  'noop'
+);
+
+// Taxpayer Cancellation (REG-16) / Cancellation Order (REG-19) -> Work Log + 3-month Reminder (deduped)
+const cancAppliedMail = parseGstEmailMessage({
+  id: 'm_ca_16',
+  subject: 'Application for Cancellation of Registration FORM GST REG-16',
+  bodyText: 'Dear SHREE TRADERS, GSTIN: 09AABCS1234F1Z5. Application ARN: AA0912260088888 submitted on 10/12/2026. Effective date of cancellation: 01/12/2026.',
+});
+assert.equal(cancAppliedMail.emailType, 'GST_REG_EVENT');
+assert.equal(cancAppliedMail.registrationData?.eventType, 'CANCELLATION_APPLIED');
+assert.equal(cancAppliedMail.registrationData?.gstr10DueDate, '2027-03-01');
+assert.equal(addMonthsToIsoDate('2026-11-30', 3), '2027-02-28');
+
+const work1 = buildGstr10CancellationWorkTask([], {
+  client: { id: 'c1', tradeName: 'SHREE TRADERS', mobile: '9999988888', gstProfile: { gstin: '09AABCS1234F1Z5' } },
+  regData: cancAppliedMail.registrationData,
+  mailMeta: { mailId: 'm_ca_16' },
+});
+assert.equal(work1.action, 'insert');
+assert.ok(work1.payload.description.includes('GSTR-10 Final Return'));
+assert.equal(work1.payload.dueDate, '2027-03-01');
+assert.equal(work1.payload.priority, 'High');
+
+const work1Dup = buildGstr10CancellationWorkTask([{ ...work1.payload, id: 'w1' }], {
+  client: { id: 'c1', tradeName: 'SHREE TRADERS', gstProfile: { gstin: '09AABCS1234F1Z5' } },
+  regData: cancAppliedMail.registrationData,
+  mailMeta: { mailId: 'm_ca_16_fwd' },
+});
+assert.equal(work1Dup.action, 'noop', 'Duplicate GSTR-10 Work Log entry must never be created for same GSTIN');
+
+// End-to-end 24x7 Cloud Webhook test for TRN -> ARN -> REG-19 Cancelled -> Client status + Work Log
+const makeCollectionMock = (backing) => ({
+  async findOne(filter) {
+    return backing.find((d) => (!filter.name || d.name === filter.name) && (!filter.createdBy?.$in || filter.createdBy.$in.includes(d.createdBy))) || null;
+  },
+  find(filter) {
+    const res = backing.filter((d) => (!filter.name || d.name === filter.name) && (!filter.createdBy?.$in || filter.createdBy.$in.includes(d.createdBy)));
+    return { toArray: async () => res };
+  },
+  async insertOne(doc) {
+    const newDoc = { ...doc, _id: `id_${backing.length + 1}` };
+    backing.push(newDoc);
+    return { insertedId: newDoc._id };
+  },
+  async findOneAndUpdate(filter, upd, opts) {
+    const doc = backing.find((d) => {
+      if (filter.$or) {
+        return filter.$or.some((clause) =>
+          (clause._id?.$in && clause._id.$in.includes(d._id)) ||
+          (clause['data.id'] && d.data?.id === clause['data.id'])
+        );
+      }
+      if (filter._id?.$in) return filter._id.$in.includes(d._id);
+      if (filter._id) return d._id === filter._id;
+      return d.name === filter.name && d.createdBy === filter.createdBy;
+    });
+    if (!doc && opts?.upsert) {
+      const ins = { _id: `id_${backing.length + 1}`, ...(upd.$setOnInsert || {}) };
+      if (upd.$set) for (const [k, v] of Object.entries(upd.$set)) setDeepMock(ins, k, v);
+      backing.push(ins);
+      return ins;
+    }
+    if (doc && upd.$set) {
+      for (const [k, v] of Object.entries(upd.$set)) setDeepMock(doc, k, v);
+    }
+    return doc || null;
+  },
+});
+
+const regWebhookItems = [
+  {
+    _id: 'cli_canc_1',
+    name: 'client',
+    createdBy: 'u_reg',
+    data: { id: 'cli_canc_1', tradeName: 'CANCEL TRADERS', mobile: '9111122222', gstProfile: { gstin: '09CANCL1234F1Z5', gstStatus: 'Active' } },
+  },
+];
+const regStore = [];
+const workStore = [];
+const regWhRes = await processWebhookMessagesForTenant({
+  itemsColl: makeCollectionMock(regWebhookItems),
+  regColl: makeCollectionMock(regStore),
+  workColl: makeCollectionMock(workStore),
+  userMatches: ['u_reg'],
+  creatorId: 'u_reg',
+  creatorName: 'tester',
+  messages: [
+    {
+      id: 'w_trn_1',
+      subject: 'Temporary Reference Number (TRN) for New Registration',
+      bodyText: 'Dear ALPHA TRADERS, Temporary Reference Number (TRN): 092699998888TRN generated on 01/12/2026.',
+      internalDate: 1796083200000,
+    },
+    {
+      id: 'w_arn_2',
+      subject: 'FORM GST REG-01 ARN Generated',
+      bodyText: 'Trade Name: ALPHA TRADERS TRN: 092699998888TRN ARN: AA0912269988776 dated 02/12/2026.',
+      internalDate: 1796169600000,
+    },
+    {
+      id: 'w_canc_19',
+      subject: 'Order for Cancellation of Registration (FORM GST REG-19)',
+      bodyText: 'GSTIN: 09CANCL1234F1Z5 has been cancelled on 12/12/2026 effective date of cancellation: 10/12/2026.',
+      internalDate: 1797033600000,
+    },
+  ],
+});
+assert.equal(regWhRes.regUpdated, 3, 'Webhook must track TRN insert, ARN update on same record, and Cancellation order');
+assert.equal(regWhRes.gstr10Created, 1, 'Webhook must auto-create GSTR-10 Final Return Practice Work Log task');
+const alphaReg = regStore.find((r) => r.trn === '092699998888TRN');
+assert.ok(alphaReg && alphaReg.arn === 'AA0912269988776' && alphaReg.status === 'ARN Generated', 'TRN + ARN webhook updates must stay consolidated in one record');
+assert.equal(regWebhookItems[0].data.gstProfile.gstStatus, 'Cancelled', 'REG-19 Order must update client GST status to Cancelled');
+assert.equal(regWebhookItems[0].data.gstProfile.cancelDate, '2026-12-10');
+assert.equal(workStore.length, 1);
+assert.equal(workStore[0].dueDate, '2027-03-10');
+
+const inboxTypeFilterSrc = fs.readFileSync(path.join(rootDir, 'pages/LitigationSuite/NoticeMailInbox.tsx'), 'utf8');
+assert.ok(
+  inboxTypeFilterSrc.includes('returnTypeFilter') &&
+  inboxTypeFilterSrc.includes('noticeTypeFilter') &&
+  inboxTypeFilterSrc.includes('Filter by Type') &&
+  inboxTypeFilterSrc.includes('GSTR-3B') &&
+  inboxTypeFilterSrc.includes('GSTR-1') &&
+  inboxTypeFilterSrc.includes('CHALLAN_PAID'),
+  'NoticeMailInbox must expose Type filters for GSTR-3B, GSTR-1, Challan Paid, Reg/Cancel, and Notice types'
+);
+
+// 38. Auto-Sync Notice Reply Filed, Order Passed, Appeal Filed (APL-01), Appeal Admitted (APL-02), and Personal Hearing Mails
+console.log('Running Litigation Auto-Sync (Reply Filed, Order, Appeal Filed, Appeal Admitted & Personal Hearing) tests...');
+
+const replyFiledMail = parseGstEmailMessage({
+  id: 'm_lit_rep_1',
+  subject: 'Reply in Form GST DRC-06 filed against Notice ZD0911260011111',
+  bodyText: 'Dear LAXMI TRADERS, GSTIN: 09LAXMI1234F1Z5. Reply to SCN Ref No: ZD0911260011111 filed on 04/12/2026 with ARN: AA0912260011112.',
+  internalDate: 1796342400000,
+});
+assert.equal(replyFiledMail.emailType, 'REPLY_FILED');
+assert.equal(replyFiledMail.litigationStage, 'REPLY_FILED');
+assert.equal(replyFiledMail.litigationData?.arn, 'AA0912260011112');
+
+const demandOrderMail = parseGstEmailMessage({
+  id: 'm_lit_ord_1',
+  subject: 'Summary of Order in Form GST DRC-07 issued against SCN ZD0911260011111',
+  bodyText: 'GSTIN: 09LAXMI1234F1Z5 Ref No: ZD0912260022222 SCN Ref No: ZD0911260011111 Order Date: 15/12/2026 Tax: Rs. 50,000 Interest: Rs. 5,000 Penalty: Rs. 5,000 Total Demand: Rs. 60,000.',
+  internalDate: 1797292800000,
+});
+assert.equal(demandOrderMail.emailType, 'ORDER_PASSED');
+assert.equal(demandOrderMail.litigationStage, 'ORDER_PASSED');
+assert.equal(demandOrderMail.litigationData?.suggestedStatus, 'Demand');
+assert.equal(demandOrderMail.litigationData?.totalDemandAmount, 60000);
+
+const appealFiledMail = parseGstEmailMessage({
+  id: 'm_apl_01',
+  subject: 'Appeal Filed in Form GST APL-01 against Order ZD0912260022222',
+  bodyText: 'GSTIN: 09LAXMI1234F1Z5. Appeal Application Form GST APL-01 filed on 20/12/2026. ARN: AB0912260033333 against Impugned Order No: ZD0912260022222 FY 2023-24.',
+  internalDate: 1797724800000,
+});
+assert.equal(appealFiledMail.emailType, 'REPLY_FILED');
+assert.equal(appealFiledMail.litigationStage, 'APPEAL_FILED');
+assert.equal(appealFiledMail.litigationData?.formType, 'APL-01');
+assert.equal(appealFiledMail.litigationData?.isAppealContext, true);
+
+const appealAdmittedMail = parseGstEmailMessage({
+  id: 'm_apl_02',
+  subject: 'Final Acknowledgement in Form GST APL-02 - Appeal Admitted',
+  bodyText: 'GSTIN: 09LAXMI1234F1Z5. Appeal has been admitted vide Form GST APL-02. ARN: AB0912260033333 Filing No: APL091226000777 dated 22/12/2026.',
+  internalDate: 1797897600000,
+});
+assert.equal(appealAdmittedMail.emailType, 'REPLY_FILED');
+assert.equal(appealAdmittedMail.litigationStage, 'APPEAL_ADMITTED');
+assert.equal(appealAdmittedMail.litigationData?.formType, 'APL-02');
+assert.equal(appealAdmittedMail.litigationData?.filingNo, 'APL091226000777');
+
+const appealHearingMail = parseGstEmailMessage({
+  id: 'm_apl_ph',
+  subject: 'Intimation of Personal Hearing in Appeal Filing No APL091226000777',
+  bodyText: 'GSTIN: 09LAXMI1234F1Z5. You are requested to appear before Appellate Authority for personal hearing on 28/12/2026. ARN: AB0912260033333.',
+  internalDate: 1798070400000,
+});
+assert.equal(appealHearingMail.emailType, 'NOTICE_ISSUED');
+assert.equal(appealHearingMail.litigationStage, 'HEARING_NOTICE');
+assert.equal(appealHearingMail.litigationData?.hearingDate, '2026-12-28');
+assert.equal(appealHearingMail.litigationData?.isAppealContext, true);
+
+// Test end-to-end Webhook Litigation lifecycle:
+// Notice Pending -> Reply Filed (shifts Pending -> Filed) -> DRC-07 Order (shifts Filed -> Demand)
+// -> APL-01 Appeal Filed (creates linked Appeal in Filed while keeping Demand Notice intact!)
+// -> APL-02 Admitted (updates Filing No on Appeal) -> Personal Hearing (updates hearingDate & keeps Filed!)
+const litItems = [
+  {
+    _id: 'cli_lit_1',
+    name: 'client',
+    createdBy: 'u_lit',
+    data: { id: 'cli_lit_1', tradeName: 'LAXMI TRADERS', gstProfile: { gstin: '09LAXMI1234F1Z5' } },
+  },
+];
+const litCollBacking = [
+  {
+    _id: 'lit_rec_orig',
+    id: 'lit_rec_orig',
+    createdBy: 'u_lit',
+    clientId: 'cli_lit_1',
+    clientName: 'LAXMI TRADERS',
+    category: 'Notice',
+    status: 'Pending',
+    formType: 'DRC-01',
+    referenceNo: 'ZD0911260011111',
+    section: '73',
+    taxPeriod: '2023-24',
+    issuedDate: '2026-11-20',
+    dueDate: '2026-12-20',
+  },
+];
+
+const litWebhookRes = await processWebhookMessagesForTenant({
+  itemsColl: makeCollectionMock(litItems),
+  litColl: makeCollectionMock(litCollBacking),
+  userMatches: ['u_lit'],
+  creatorId: 'u_lit',
+  creatorName: 'tester',
+  messages: [
+    {
+      id: 'm_lit_rep_1',
+      subject: 'Reply in Form GST DRC-06 filed against Notice ZD0911260011111',
+      bodyText: 'Dear LAXMI TRADERS, GSTIN: 09LAXMI1234F1Z5. Reply to SCN Ref No: ZD0911260011111 filed on 04/12/2026 with ARN: AA0912260011112.',
+      internalDate: 1796342400000,
+    },
+    {
+      id: 'm_lit_ord_1',
+      subject: 'Summary of Order in Form GST DRC-07 issued against SCN ZD0911260011111',
+      bodyText: 'GSTIN: 09LAXMI1234F1Z5 Ref No: ZD0912260022222 SCN Ref No: ZD0911260011111 Order Date: 15/12/2026 Total Demand: Rs. 60,000.',
+      internalDate: 1797292800000,
+    },
+    {
+      id: 'm_apl_01',
+      subject: 'Appeal Filed in Form GST APL-01 against Order ZD0912260022222',
+      bodyText: 'GSTIN: 09LAXMI1234F1Z5. Form GST APL-01 filed on 20/12/2026. ARN: AB0912260033333 against Impugned Order No: ZD0912260022222 FY 2023-24.',
+      internalDate: 1797724800000,
+    },
+    {
+      id: 'm_apl_02',
+      subject: 'Final Acknowledgement in Form GST APL-02 - Appeal Admitted',
+      bodyText: 'GSTIN: 09LAXMI1234F1Z5. Appeal admitted vide Form GST APL-02. ARN: AB0912260033333 Filing No: APL091226000777 dated 22/12/2026.',
+      internalDate: 1797897600000,
+    },
+    {
+      id: 'm_apl_ph',
+      subject: 'Intimation of Personal Hearing in Appeal Filing No APL091226000777',
+      bodyText: 'GSTIN: 09LAXMI1234F1Z5. Personal hearing on 28/12/2026 before Appellate Authority. ARN: AB0912260033333.',
+      internalDate: 1798070400000,
+    },
+  ],
+});
+
+assert.equal(litWebhookRes.litUpdated, 5, 'Webhook must automatically process Reply Filed, Order Passed, Appeal Filed, Appeal Admitted & Hearing mails');
+assert.equal(litWebhookRes.queuedLitigationMails, 0, 'Matched litigation update mails must auto-sync instead of queuing for manual clicks');
+assert.equal(litCollBacking.length, 2, 'Notice must remain intact as Demand Order while creating 1 linked Appeal record (zero duplicate appeals)');
+
+const origNoticeUpdated = litCollBacking.find((r) => r._id === 'lit_rec_orig');
+assert.equal(origNoticeUpdated.status, 'Demand', 'Notice must stay at Demand status even after Appeal is filed');
+assert.equal(origNoticeUpdated.replyReferenceNo, 'AA0912260011112', 'Notice must retain reply ARN from DRC-06 mail');
+assert.equal(origNoticeUpdated.oioRefNo, 'ZD0912260022222', 'Notice must record Order Ref No while keeping SCN Ref No');
+assert.equal(origNoticeUpdated.totalDemandAmount, 60000);
+
+const createdAppeal = litCollBacking.find((r) => r.category === 'Appeal');
+assert.ok(createdAppeal, 'APL-01/APL-02/Hearing sequence must create & update 1 Appeal record');
+assert.equal(createdAppeal.status, 'Filed', 'Appeal Hearing must preserve Filed status and not regress to Pending');
+assert.equal(createdAppeal.arn, 'AB0912260033333');
+assert.equal(createdAppeal.filingNo, 'APL091226000777', 'APL-02 Admitted mail must feed Filing No into Appeal');
+assert.equal(createdAppeal.hearingDate, '2026-12-28', 'Appeal Personal Hearing mail must feed hearingDate into Appeal');
+assert.equal(createdAppeal.oioRefNo, 'ZD0912260022222', 'Appeal must link back to Demand Order ZD0912260022222');
+assert.equal(createdAppeal.previousNoticeRef, 'ZD0911260011111', 'Appeal must link back to original SCN ZD0911260011111');
+assert.ok(Array.isArray(createdAppeal.portalDocuments) && createdAppeal.portalDocuments.some((d) => d.tab === 'Hearing' && d.date === '2026-12-28'));
+
+const remItemsCtrlSrc = fs.readFileSync(path.join(rootDir, 'backend/src/controllers/items.controller.js'), 'utf8');
+assert.ok(
+  remItemsCtrlSrc.includes("status: { $in: ['Pending', 'Filed'] }") &&
+  remItemsCtrlSrc.includes('Boolean(r.hearingDate)'),
+  'Reminders litigation controller must include Filed Notices & Appeals that have Personal Hearing dates'
+);
 
 console.log('ALL_CLIENTIFY_TESTS_PASSED');

@@ -94,10 +94,53 @@ export type GstEmailType =
   | 'NOTICE_ISSUED'
   | 'REPLY_FILED'
   | 'ORDER_PASSED'
+  | 'GST_REG_EVENT'
+  | 'GST_LIT_EVENT'
   | 'OTHER';
+
+export type GstLitigationMailStage =
+  | 'NEW_NOTICE'
+  | 'REPLY_FILED'
+  | 'APPEAL_FILED'
+  | 'APPEAL_ADMITTED'
+  | 'HEARING_NOTICE'
+  | 'ORDER_PASSED'
+  | '';
+
+export type GstRegistrationMailEventType =
+  | 'TRN_GENERATED'
+  | 'ARN_GENERATED'
+  | 'QUERY_RAISED'
+  | 'QUERY_REPLIED'
+  | 'REG_APPROVED'
+  | 'REG_REJECTED'
+  | 'CANCELLATION_NOTICE'
+  | 'CANCELLATION_APPLIED'
+  | 'CANCELLED_ORDER'
+  | 'CANCELLATION_DROPPED';
+
+export interface ParsedGstRegistrationEvent {
+  eventType: GstRegistrationMailEventType;
+  appType: 'New Registration' | 'Amendment' | 'Cancellation';
+  formType: string;
+  trn: string;
+  arn: string;
+  gstin: string;
+  referenceNo: string;
+  tradeName: string;
+  mobile: string;
+  pan: string;
+  eventDate: string;
+  cancellationDate: string;
+  dueDate: string;
+  gstr10DueDate: string;
+  initiatedBy: string;
+  summary: string;
+}
 
 export interface ParsedGstEmail {
   emailType: GstEmailType;
+  litigationStage?: GstLitigationMailStage;
   gstin: string;
   tradeName: string;
   arn: string;
@@ -109,7 +152,11 @@ export interface ParsedGstEmail {
   quarterEndMonth: string;
   eventDate: string;
   challanAmount?: number;
-  litigationData?: ParsedLitigationData;
+  litigationData?: ParsedLitigationData & {
+    litigationStage?: GstLitigationMailStage;
+    isAppealContext?: boolean;
+  };
+  registrationData?: ParsedGstRegistrationEvent;
 }
 
 export function extractGstEmailPeriod(text: string): {
@@ -199,4 +246,53 @@ export function normalizeEmailSubjectForDedupe(subject?: string): string;
 export function buildGstMailSemanticKey(mail?: Record<string, any>, parsedInput?: ParsedGstEmail | null): string;
 export function buildReturnLogSemanticKey(log?: Record<string, any>): string;
 export function dedupeReturnChallanLogList<T extends Record<string, any>>(logs?: T[]): T[];
+export function addMonthsToIsoDate(isoDate?: string, months?: number): string;
+export function resolveGstRegistrationSyncUpsert(
+  existingList: any[],
+  regData: Partial<ParsedGstRegistrationEvent>,
+  mailMeta?: Record<string, any>
+): {
+  action: 'insert' | 'update' | 'noop';
+  existingRecord?: any;
+  statusChanged: boolean;
+  payload: any;
+};
+export function buildGstr10CancellationWorkTask(
+  existingWorkList: any[],
+  params: { client?: any; regData?: Partial<ParsedGstRegistrationEvent>; mailMeta?: Record<string, any> }
+): {
+  action: 'insert' | 'update' | 'noop';
+  existingRecord?: any;
+  dueDate: string;
+  payload: any;
+};
+export function resolveLitigationEmailSyncPlan(params: {
+  parsed?: Partial<ParsedGstEmail> | any;
+  litData?: any;
+  mail?: any;
+  client?: any;
+  existingRecords?: any[];
+}): {
+  stage: GstLitigationMailStage;
+  desiredCategory: 'Notice' | 'Appeal' | 'Tribunal';
+  targetCategory: 'Notice' | 'Appeal' | 'Tribunal' | 'HighCourt';
+  targetStatus: 'Pending' | 'Filed' | 'Demand' | 'Drop';
+  action: string;
+  badgeText: string;
+  targetDescription: string;
+  portalStatus: string;
+  matchedRecord?: any;
+  sourceNoticeForAppeal?: any;
+};
+export function mergeLitigationPortalDocEntry(existingDocs?: any[], newDoc?: any): any[];
+export function buildLitigationEmailMergedRecord(params: {
+  plan: any;
+  parsed: any;
+  litData?: any;
+  mail: any;
+  client: any;
+  activeDocData?: string;
+  activeDocName?: string;
+  cloudPatch?: Record<string, any>;
+}): any;
 

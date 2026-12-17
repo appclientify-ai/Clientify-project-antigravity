@@ -1214,11 +1214,21 @@ export function parseLitigationDocumentText(rawInput, categoryHint = 'Notice') {
   const labeledRef = readLabeled([
     /^(?:Notice\s*Ref(?:erence)?\s*No\.?|SCN\s*(?:Ref(?:erence)?\s*)?No\.?|Order\s*(?:Ref(?:erence)?\s*)?No\.?|Reference\s*(?:No\.?|Number|ID)|Ref\.?\s*No\.?|Case\s*ID)\s*[:|\-]?\s*(.*)$/i,
   ]);
+  const inlineOrderOrPrimaryRef = flat.match(
+    /\b(?:Order\s*(?:Ref(?:erence)?\s*)?No\.?|(?<!SCN\s)(?<!Notice\s)Ref\.?\s*No\.?|Reference\s*(?:No\.?|Number|ID)|Case\s*ID)\s*[:|\-]?\s*([A-Z0-9/-]{6,32})\b/i
+  )?.[1];
   const zdRefMatch = flat.match(/\b(ZD\d{2}[0-9A-Z]{8,16})\b/i);
   const oioOrderMatch = readLabeled([
     /^(?:OIO\s*(?:No\.?|Ref)|Order[-\s]+in[-\s]+Original\s*No\.?|Impugned\s*Order\s*No\.?)\s*[:|\-]?\s*(.*)$/i,
   ]);
-  const referenceNo = (labeledRef ? cleanLine(labeledRef.split('|')[0]) : '') || (zdRefMatch?.[1]?.toUpperCase() || '') || oioOrderMatch || '';
+  const referenceNo =
+    (labeledRef ? cleanLine(labeledRef.split('|')[0]) : '') ||
+    (inlineOrderOrPrimaryRef && !/^(?:NA|NIL|NONE|NO|DATE|DATED)$/i.test(inlineOrderOrPrimaryRef)
+      ? inlineOrderOrPrimaryRef.toUpperCase()
+      : '') ||
+    (zdRefMatch?.[1]?.toUpperCase() || '') ||
+    oioOrderMatch ||
+    '';
 
   // ARN / Reply Ref / Application Reference Number (AA... or MA... or labeled ARN)
   const labeledArn = readLabeled([
@@ -1310,13 +1320,13 @@ export function parseLitigationDocumentText(rawInput, categoryHint = 'Notice') {
   // Pick the latest/last hearing date when multiple hearing dates appear in text/table
   const hearingIsoCandidates = [];
   const lineHearingDate = extractLabeledDate(
-    [/^(?:(?:Last|Next|Personal)?\s*Hearing\s*Date|Date\s+of\s+(?:Personal\s+)?Hearing|Hearing\s*(?:Scheduled|Fixed)\s*(?:On|For|Date)|Adjourned\s*(?:To|Date))\s*[:|\-]?\s*(.*)$/i]
+    [/^(?:(?:Last|Next|Personal)?\s*Hearing\s*Date|Date\s+of\s+(?:Personal\s+)?Hearing|Date\s+Fixed\s+for\s+(?:Personal\s+)?Hearing|Hearing\s*(?:Scheduled|Fixed)\s*(?:On|For|Date)|Adjourned\s*(?:To|Date)|PH\s*Date)\s*[:|\-]?\s*(.*)$/i]
   );
   if (lineHearingDate) hearingIsoCandidates.push(lineHearingDate);
   const hearingInlineRe =
-    /(?:(?:Last|Next|Personal)?\s*Hearing\s*Date|Date\s+of\s+(?:Personal\s+)?Hearing|Hearing\s*(?:is\s+|has\s+been\s+)?(?:Scheduled|Fixed|Posted)\s*(?:On|For|To|Date)|Adjourned\s*(?:To|Date))\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s-]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+\d{4})/gi;
+    /(?:(?:Last|Next|Personal)?\s*Hearing\s*Date|Date\s+of\s+(?:Personal\s+)?Hearing|Date\s+Fixed\s+for\s+(?:Personal\s+)?Hearing|Hearing\s*(?:is\s+|will\s+be\s+|has\s+been\s+)?(?:Scheduled|Fixed|Held|Posted)\s*(?:On|For|To|Date)|Adjourned\s*(?:To|Date)|PH\s*Date)\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s-]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+\d{4})/gi;
   const hearingClauseRe =
-    /(?:personal\s+)?hearing\b[^\r\n]{0,85}?\b(?:is\s+|has\s+been\s+)?(?:scheduled|fixed|adjourned|posted)\s+(?:on|for|to)\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s-]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+\d{4})/gi;
+    /(?:personal\s+)?hearing\b[^\r\n]{0,85}?(?:\b(?:scheduled|fixed|adjourned|posted|held|conducted)\b[^\r\n]{0,25})?\b(?:on|for|to|date)\s*[:|\-]?\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[\s-]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,-]+\d{4})/gi;
   for (const m of [...joined.matchAll(hearingInlineRe), ...joined.matchAll(hearingClauseRe)]) {
     const iso = normalizeGstDateToISO(m[1]);
     if (iso) hearingIsoCandidates.push(iso);
@@ -1386,6 +1396,13 @@ export function parseLitigationDocumentText(rawInput, categoryHint = 'Notice') {
     token => token && !/^(?:NA|NIL|NONE|DATED|DATE)$/i.test(token)
   );
 
+  const filingNoInline = flat.match(
+    /(?:Filing\s*No\.?|Appeal\s*(?:Case\s*)?No\.?|APL-?02\s*Ref(?:\s*No\.?)?|Final\s+Acknowledg(?:e)?ment\s*No\.?)\s*[:|\-]?\s*([A-Z0-9/-]{6,32})\b/i
+  )?.[1] || '';
+  const oioInline = flat.match(
+    /(?:Impugned\s+Order\s*(?:No\.?|Ref)?|Order[-\s]+in[-\s]+Original\s*(?:No\.?|Ref)?|Against\s+Order\s*(?:No\.?|Ref)?|OIO\s*(?:No\.?|Ref))\s*[:|\-]?\s*([A-Z0-9/-]{6,32})\b/i
+  )?.[1] || '';
+
   let suggestedStatus = 'Pending';
   if (/ASMT-12|DRC-05/i.test(formType) || /\b(order\s+of\s+acceptance|accepted\s+reply|reply\s+accepted|acceptance\s+of\s+reply|proceedings?\s+dropped|demand\s+dropped|order\s+dropped|drop\s+order|appeal\s+allowed|relief\s+granted|no\s+further\s+action)\b/i.test(joined)) {
     suggestedStatus = 'Drop';
@@ -1405,8 +1422,8 @@ export function parseLitigationDocumentText(rawInput, categoryHint = 'Notice') {
     din,
     demandId: cleanLine(demandId.split('|')[0]).toUpperCase(),
     referencedNoticeRefs,
-    filingNo: cleanLine(filingNo.split('|')[0]),
-    oioRefNo: oioOrderMatch,
+    filingNo: cleanLine(filingNo.split('|')[0]) || cleanLine(filingNoInline).toUpperCase(),
+    oioRefNo: oioOrderMatch || cleanLine(oioInline).toUpperCase(),
     oioDate,
     section,
     taxPeriod,
@@ -1676,9 +1693,251 @@ export function extractGstEmailPeriod(text) {
   };
 }
 
+function addDaysToIsoDate(isoDate, days) {
+  const base = /^\d{4}-\d{2}-\d{2}$/.test(String(isoDate || '').trim())
+    ? new Date(`${String(isoDate).trim()}T00:00:00Z`)
+    : new Date();
+  if (isNaN(base.getTime())) return '';
+  base.setUTCDate(base.getUTCDate() + Number(days || 0));
+  return base.toISOString().slice(0, 10);
+}
+
+export function addMonthsToIsoDate(isoDate, months = 3) {
+  const s = String(isoDate || '').trim();
+  const base = /^\d{4}-\d{2}-\d{2}$/.test(s)
+    ? new Date(`${s}T00:00:00Z`)
+    : new Date();
+  if (isNaN(base.getTime())) return '';
+  const targetMonth = base.getUTCMonth() + Number(months || 0);
+  const origDay = base.getUTCDate();
+  base.setUTCDate(1);
+  base.setUTCMonth(targetMonth);
+  const lastDay = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + 1, 0)).getUTCDate();
+  base.setUTCDate(Math.min(origDay, lastDay));
+  return base.toISOString().slice(0, 10);
+}
+
+function extractGstRegistrationOrCancellationData({
+  combinedText,
+  flat,
+  subject,
+  gstin,
+  tradeName,
+  arn,
+  eventDate,
+}) {
+  const trnLabeledMatch = flat.match(
+    /(?:Temporary\s*Reference\s*Number\s*\(?TRN\)?|T\.?\s*R\.?\s*N\.?)\s*(?:generated|is|no\.?|number)?\s*[\s:|\-#]*([0-9]{10,16}(?:TRN)?|[0-9]{2}[0-9A-Z]{8,16}TRN)\b/i
+  );
+  const trnTokenMatch = flat.match(/\b([0-9]{10,15}TRN)\b/i);
+  const rawTrn = (trnLabeledMatch?.[1] || trnTokenMatch?.[1] || '').toUpperCase();
+  const trn = rawTrn && !/^RETURN/i.test(rawTrn) ? rawTrn : '';
+
+  const regFormMatch = flat.match(
+    /\b(?:FORM\s*(?:GST\s*)?)?(REG-?(?:01|02|03|04|05|06|14|16|17|19|20|31))\b/i
+  );
+  const formType = regFormMatch
+    ? regFormMatch[1].toUpperCase().replace(/^REG-?(\d{2})$/, 'REG-$1')
+    : '';
+
+  const panMatch = flat.match(/\b(?:PAN\s*[\s:|\-]+)?([A-Z]{5}[0-9]{4}[A-Z])\b/i);
+  const pan = panMatch ? panMatch[1].toUpperCase() : '';
+  const mobMatch = flat.match(/(?:Mobile(?:\s*No\.?)?|Contact(?:\s*No\.?)?|Phone)\s*[\s:|\-]+(?:\+?91[\s-]?)?([6-9]\d{9})\b/i);
+  const mobile = mobMatch ? mobMatch[1] : '';
+  const zdRefMatch = flat.match(/\b(ZD\d{2}[0-9A-Z]{8,16})\b/i);
+  const referenceNo = zdRefMatch ? zdRefMatch[1].toUpperCase() : '';
+
+  const applicantMatch = combinedText.match(
+    /^(?:\|\s*)?(?:Name\s+of\s+(?:the\s+)?Applicant|Applicant(?:'s)?\s+Name|Business\s+Name|Entity\s+Name)\s*[\s:|\-]+\s*(.+)$/im
+  );
+  const dearApplicantMatch = flat.match(
+    /\bDear\s+(?:Sir\/Madam\s*,?\s*)?(?:M\/s\.?\s+)?([A-Z][A-Z0-9\s&.,()-]{2,70}?)(?:\s*,|\s+Your\b|\s+TRN\b|\s+ARN\b|\s+GSTIN\b)/i
+  );
+  const cleanedApplicant = applicantMatch?.[1]
+    ? cleanLine(applicantMatch[1].replace(/^[\s:|\-]+/, ''))
+    : dearApplicantMatch?.[1] && !/^(taxpayer|applicant|sir|madam|user)$/i.test(cleanLine(dearApplicantMatch[1]))
+      ? cleanLine(dearApplicantMatch[1])
+      : '';
+  const resolvedTradeName = tradeName || cleanedApplicant || '';
+
+  const dueDateMatch = flat.match(
+    /(?:reply\s+(?:on\s+or\s+)?before|due\s*date(?:\s+for\s+reply)?|last\s+date(?:\s+for\s+(?:submission|reply))?|furnish\s+(?:the\s+)?reply\s+(?:within|by|before)|submit\s+clarification\s+by)\s*[\s:|\-]*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2})/i
+  )?.[1];
+  const parsedDueDate = dueDateMatch ? normalizeGstDateToISO(dueDateMatch) : '';
+
+  const cancelEffMatch = flat.match(
+    /(?:effective\s+date\s+of\s+cancellation|cancelled\s+(?:with\s+effect\s+from|w\.?\s*e\.?\s*f\.?)|date\s+of\s+cancellation)\s*[\s:|\-]+(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2})/i
+  )?.[1];
+  const cancellationDate = (cancelEffMatch ? normalizeGstDateToISO(cancelEffMatch) : '') || eventDate || '';
+
+  const hasRegContext = Boolean(
+    formType ||
+    trn ||
+    /\b(?:Temporary\s+Reference\s+Number|New\s+Registration|Application\s+for\s+(?:New\s+)?Registration|Registration\s+(?:Application|Approved|Rejected|Certificate|Cancelled)|Cancellation\s+of\s+Registration|Suo[-\s]?Moto\s+Cancellation|Seeking\s+(?:Additional\s+Information|Clarification)|Query\s+Raised|Part[-\s]?A\s+of\s+Registration)\b/i.test(
+      flat
+    )
+  );
+  if (!hasRegContext) return undefined;
+
+  const isCancDropped = Boolean(
+    formType === 'REG-20' ||
+    /\bdropping\s+(?:the\s+)?proceedings\s+for\s+cancellation\b/i.test(flat)
+  );
+  const isCancNotice = Boolean(
+    formType === 'REG-17' ||
+    formType === 'REG-31' ||
+    /\b(?:Show\s+Cause\s+Notice\s+for\s+Cancellation|Notice\s+for\s+Cancellation\s+of\s+Registration|Intimation\s+for\s+Suspension|registration\s+has\s+been\s+suspended)\b/i.test(
+      flat
+    ) ||
+    (/\bcancellation\s+of\s+registration\b/i.test(flat) &&
+      /\b(?:show\s+cause|\bscn\b|reply\s+within|suspended)\b/i.test(flat) &&
+      formType !== 'REG-19')
+  );
+  const isCancOrder = Boolean(
+    !isCancNotice &&
+    !isCancDropped &&
+    formType !== 'REG-16' &&
+    (formType === 'REG-19' ||
+      /\b(?:Order\s+for\s+Cancellation\s+of\s+Registration|registration\s+(?:bearing\s+GSTIN\s+[0-9A-Z]+\s+)?has\s+been\s+cancelled|order\s+of\s+cancellation\s+issued|suo[-\s]?moto\s+cancellation\s+order)\b/i.test(
+        flat
+      ))
+  );
+  const isCancApplied = Boolean(
+    !isCancNotice &&
+    !isCancOrder &&
+    !isCancDropped &&
+    (formType === 'REG-16' ||
+      /\b(?:Application\s+for\s+Cancellation\s+of\s+Registration|applied\s+for\s+cancellation\s+of\s+(?:gst\s+)?registration|submission\s+of\s+cancellation\s+application)\b/i.test(
+        flat
+      ))
+  );
+  const isQueryRaised = Boolean(
+    !isCancNotice &&
+    !isCancOrder &&
+    (formType === 'REG-03' ||
+      /\b(?:Notice\s+(?:for\s+)?Seeking\s+(?:Additional\s+Information|Clarification)|Query\s+Raised|Clarification\s+Required|Deficiency\s+Memo)\b/i.test(
+        flat
+      ))
+  );
+  const isQueryReplied = Boolean(
+    !isCancNotice &&
+    (formType === 'REG-04' ||
+      /\b(?:clarification|additional\s+information)\s+(?:has\s+been\s+)?(?:submitted|filed|replied)\b/i.test(flat))
+  );
+  const isRegRejected = Boolean(
+    formType === 'REG-05' ||
+    /\b(?:Order\s+of\s+Rejection\s+of\s+Application(?:\s+for\s+Registration)?|application\s+for\s+(?:new\s+)?registration[^\n.]{0,60}\brejected\b)\b/i.test(
+      flat
+    )
+  );
+  const isRegApproved = Boolean(
+    !isCancOrder &&
+    !isCancApplied &&
+    !isCancNotice &&
+    !isCancDropped &&
+    !isRegRejected &&
+    (formType === 'REG-06' ||
+      /\b(?:Approval\s+of\s+Application\s+for\s+Registration|Application\s+for\s+(?:New\s+)?Registration[^\n.]{0,80}\bapproved\b|Registration\s+Approved|Certificate\s+of\s+Registration|GSTIN\s+(?:has\s+been\s+)?(?:generated|allotted))\b/i.test(
+        flat
+      ))
+  );
+  const isAmendmentReg = Boolean(
+    formType === 'REG-14' ||
+    /\b(?:Amendment\s+of\s+Registration|Core\s+Amendment|Non[-\s]?Core\s+Amendment)\b/i.test(flat)
+  );
+  const isArnGenReg = Boolean(
+    !isQueryRaised &&
+    !isQueryReplied &&
+    !isRegApproved &&
+    !isRegRejected &&
+    !isCancApplied &&
+    !isCancOrder &&
+    !isCancNotice &&
+    !isCancDropped &&
+    arn &&
+    (formType === 'REG-01' ||
+      formType === 'REG-02' ||
+      formType === 'REG-14' ||
+      /\b(?:Application\s+for\s+(?:New\s+)?Registration|New\s+Registration|Amendment\s+of\s+Registration|Registration\s+Application|Part[-\s]?B)\b/i.test(
+        flat
+      ))
+  );
+  const isTrnGen = Boolean(
+    !isArnGenReg &&
+    !isQueryRaised &&
+    !isQueryReplied &&
+    !isRegApproved &&
+    !isRegRejected &&
+    !isCancApplied &&
+    !isCancOrder &&
+    !isCancNotice &&
+    trn
+  );
+
+  let eventType = '';
+  if (isCancDropped) eventType = 'CANCELLATION_DROPPED';
+  else if (isCancOrder) eventType = 'CANCELLED_ORDER';
+  else if (isCancNotice) eventType = 'CANCELLATION_NOTICE';
+  else if (isCancApplied) eventType = 'CANCELLATION_APPLIED';
+  else if (isRegApproved) eventType = 'REG_APPROVED';
+  else if (isRegRejected) eventType = 'REG_REJECTED';
+  else if (isQueryReplied) eventType = 'QUERY_REPLIED';
+  else if (isQueryRaised) eventType = 'QUERY_RAISED';
+  else if (isArnGenReg) eventType = 'ARN_GENERATED';
+  else if (isTrnGen) eventType = 'TRN_GENERATED';
+
+  if (!eventType) return undefined;
+
+  const appType =
+    eventType.startsWith('CANCEL')
+      ? 'Cancellation'
+      : isAmendmentReg
+        ? 'Amendment'
+        : 'New Registration';
+
+  const dueDate =
+    parsedDueDate ||
+    (eventType === 'QUERY_RAISED' && eventDate ? addDaysToIsoDate(eventDate, 7) : '');
+
+  const gstr10DueDate =
+    eventType === 'CANCELLED_ORDER' || eventType === 'CANCELLATION_APPLIED'
+      ? addMonthsToIsoDate(cancellationDate || eventDate, 3)
+      : '';
+
+  const initiatedBy =
+    eventType === 'CANCELLATION_APPLIED' ||
+    /\b(?:by\s+taxpayer|taxpayer\s+(?:application|initiated)|on\s+your\s+application|submitted\s+by\s+you|reg-?16)\b/i.test(
+      flat
+    )
+      ? 'Taxpayer'
+      : eventType === 'CANCELLATION_NOTICE' ||
+          /\b(?:suo[-\s]?moto|proper\s+officer|department)\b/i.test(flat)
+        ? 'Department'
+        : 'Portal';
+
+  return {
+    eventType,
+    appType,
+    formType,
+    trn,
+    arn,
+    gstin,
+    referenceNo,
+    tradeName: resolvedTradeName,
+    mobile,
+    pan,
+    eventDate,
+    cancellationDate,
+    dueDate,
+    gstr10DueDate,
+    initiatedBy,
+    summary: cleanLine(subject || flat.slice(0, 140)),
+  };
+}
+
 /**
- * Classifies & extracts structured GST Return, Challan, Notice, Reply, or Order
- * data from a GST Portal email message.
+ * Classifies & extracts structured GST Return, Challan, Notice, Reply, Order,
+ * Registration Lifecycle (TRN/ARN/Query/Approval), or Cancellation data from a GST Portal email.
  */
 export function parseGstEmailMessage(input) {
   const subject = cleanLine(input?.subject || '');
@@ -1779,55 +2038,124 @@ export function parseGstEmailMessage(input) {
   );
   const challanAmount = challanAmtMatch ? parseIndianCurrencyNumber(challanAmtMatch[1]) : undefined;
 
+  const registrationData = extractGstRegistrationOrCancellationData({
+    combinedText,
+    flat,
+    subject,
+    gstin,
+    tradeName,
+    arn,
+    eventDate,
+  });
+
   // Email Intent Classification
-  const hasReturnForm = Boolean(returnType);
+  const hasExplicitRegLifecycleForm = Boolean(
+    registrationData &&
+    ['TRN_GENERATED', 'ARN_GENERATED', 'QUERY_RAISED', 'QUERY_REPLIED', 'REG_APPROVED', 'REG_REJECTED', 'CANCELLATION_APPLIED', 'CANCELLED_ORDER', 'CANCELLATION_DROPPED'].includes(
+      registrationData.eventType
+    )
+  );
+  const hasReturnForm = Boolean(returnType) && !registrationData;
   const isNonFilingNotice = /\b(?:not\s+(?:been\s+)?filed|non[-\s]?filing|failed\s+to\s+file|default(?:er)?\s+in\s+filing)\b/i.test(flat);
   const isReturnFiledText = Boolean(
     !isNonFilingNotice &&
+    !registrationData &&
     /\b(?:successfully\s+(?:filed|submitted)|(?:has\s+been|have)\s+(?:successfully\s+)?(?:filed|submitted)|filed\b[^.\n]{0,40}\bsuccessfully|return(?:\/?\s*statement)?\s+filed|filing\s+confirmation|arn\s+generated\s+on\s+submission|acknowledg(?:e)?ment\s*(?:\(\s*arn\s*\))?\s+on\s+filing)\b/i.test(
       flat
     )
   );
   const isOrderMail = Boolean(
     /\b(?:FORM\s*(?:GST\s*)?(?:DRC-07|ASMT-12|DRC-05|APL-04))\b/i.test(flat) ||
-    /\b(?:Order[-\s]+in[-\s]+(?:Original|Appeal)|Summary\s+of\s+(?:the\s+)?Order|Adjudication\s+Order|Appellate\s+Order|Order\s+has\s+been\s+(?:passed|issued)|Proceedings\s+Dropped|Demand\s+Order)\b/i.test(flat)
+    (!hasExplicitRegLifecycleForm &&
+      /\b(?:Order[-\s]+in[-\s]+(?:Original|Appeal)|Summary\s+of\s+(?:the\s+)?Order|Adjudication\s+Order|Appellate\s+Order|Order\s+has\s+been\s+(?:passed|issued)|Proceedings\s+Dropped|Demand\s+Order|Order\s+of\s+Determination|Demand\s+Created)\b/i.test(
+        flat
+      ))
   );
-  const isReplyOrAppealFiledMail = Boolean(
-    /\b(?:FORM\s*(?:GST\s*)?(?:DRC-06|ASMT-11|APL-01|APL-02|APL-05))\b/i.test(flat) ||
-    /\b(?:reply\s+(?:to\s+(?:notice|scn)|has\s+been\s+(?:filed|submitted))|appeal\s+(?:has\s+been\s+)?(?:filed|submitted))\b/i.test(flat)
+  const isAppealAdmittedMail = Boolean(
+    /\b(?:FORM\s*(?:GST\s*)?APL-?02|Final\s+Acknowledg(?:e)?ment(?:\s+of\s+Appeal)?|Provisional\s+Acknowledg(?:e)?ment(?:\s+of\s+Appeal)?|Appeal\s+(?:has\s+been\s+)?admitted|Admission\s+of\s+Appeal|Acknowledg(?:e)?ment\s+in\s+Form\s+(?:GST\s+)?APL-?02)\b/i.test(
+      flat
+    )
+  );
+  const isAppealFiledMail = Boolean(
+    !isOrderMail &&
+    !isAppealAdmittedMail &&
+    (/\b(?:FORM\s*(?:GST\s*)?APL-?0[15])\b/i.test(flat) ||
+      /\b(?:appeal\s+(?:application\s+)?(?:has\s+been\s+)?(?:successfully\s+)?(?:filed|submitted)|filing\s+of\s+appeal|acknowledg(?:e)?ment\s+(?:of|for)\s+appeal\s+(?:filing)?)\b/i.test(
+        flat
+      ))
+  );
+  const isNoticeReplyFiledMail = Boolean(
+    !isOrderMail &&
+    !isAppealAdmittedMail &&
+    !isAppealFiledMail &&
+    (/\b(?:FORM\s*(?:GST\s*)?(?:DRC-06|ASMT-11))\b/i.test(flat) ||
+      /\b(?:reply\s+(?:to\s+(?:notice|scn|show\s+cause|intimation)|has\s+been\s+(?:successfully\s+)?(?:filed|submitted))|acknowledg(?:e)?ment\s+of\s+reply|submission\s+of\s+reply(?:\s+(?:successfully|recorded))?|additional\s+submission\s+(?:has\s+been\s+)?(?:filed|submitted))\b/i.test(
+        flat
+      ))
+  );
+  const isReplyOrAppealFiledMail = Boolean(isAppealAdmittedMail || isAppealFiledMail || isNoticeReplyFiledMail);
+  const isHearingNoticeMail = Boolean(
+    !isOrderMail &&
+    !isReplyOrAppealFiledMail &&
+    /\b(?:Intimation\s+(?:of|for)\s+(?:Personal\s+)?Hearing|Personal\s+Hearing(?:\s+(?:Notice|Intimation|Schedule(?:d)?|Reminder|Fixed))?|Notice\s+(?:of|for)\s+(?:Personal\s+)?Hearing|Hearing\s+(?:Notice|Reminder|Fixed|Scheduled)|Reminder\s+(?:for|of|Notice)\s+(?:Personal\s+)?Hearing|Adjournment\s+(?:of\s+)?Hearing|Opportunity\s+of\s+(?:Personal\s+)?Hearing)\b/i.test(
+      flat
+    )
   );
   const isNoticeMail = Boolean(
+    registrationData?.eventType === 'CANCELLATION_NOTICE' ||
+    isHearingNoticeMail ||
     /\b(?:FORM\s*(?:GST\s*)?(?:DRC-01A|DRC-01|ASMT-10|REG-17|REG-31|ADT-01|MOV-07|GSTR-?3A))\b/i.test(flat) ||
-    /\b(?:Show\s+Cause\s+Notice|\bSCN\b|Intimation\s+of\s+(?:tax|personal\s+hearing)|Intimation\s+for\s+(?:personal\s+)?hearing|Notice\s+(?:u\/s|under\s+section|has\s+been\s+issued|issued|to\s+return\s+defaulter|for\s+personal\s+hearing|of\s+personal\s+hearing)|Additional\s+Notice|Personal\s+Hearing(?:\s+Notice|\s+Intimation|\s+Scheduled)?|Hearing\s+(?:Notice|Reminder|Fixed|Scheduled)|Reminder\s+(?:for|of|Notice)\s+(?:Personal\s+Hearing|Reply|SCN|Show\s+Cause|Appeal|DRC|ASMT|APL)|Adjournment\s+(?:of\s+)?Hearing)\b/i.test(flat)
+    /\b(?:Show\s+Cause\s+Notice|\bSCN\b|Intimation\s+of\s+(?:tax|personal\s+hearing)|Intimation\s+for\s+(?:personal\s+)?hearing|Notice\s+(?:u\/s|under\s+section|has\s+been\s+issued|issued|to\s+return\s+defaulter|for\s+personal\s+hearing|of\s+personal\s+hearing)|Additional\s+Notice|Reminder\s+(?:for|of|Notice)\s+(?:Reply|SCN|Show\s+Cause|Appeal|DRC|ASMT|APL))\b/i.test(
+      flat
+    )
   );
   const isChallanMail = Boolean(
-    /\b(?:PMT-06|DRC-03|CPIN)\b/i.test(flat) ||
-    /\b(?:challan\s+(?:paid|payment|generated|credited)|payment\s+(?:successfully\s+)?(?:received|credited|made|confirmed))\b/i.test(flat)
+    !hasExplicitRegLifecycleForm &&
+    !isNoticeReplyFiledMail &&
+    !isOrderMail &&
+    (/\b(?:PMT-06|DRC-03|CPIN)\b/i.test(flat) ||
+      /\b(?:challan\s+(?:paid|payment|generated|credited)|payment\s+(?:successfully\s+)?(?:received|credited|made|confirmed))\b/i.test(flat))
   );
 
   let emailType = 'OTHER';
   if (isOrderMail) emailType = 'ORDER_PASSED';
   else if (isReplyOrAppealFiledMail) emailType = 'REPLY_FILED';
   else if (isNoticeMail) emailType = 'NOTICE_ISSUED';
+  else if (hasExplicitRegLifecycleForm) emailType = 'GST_REG_EVENT';
   else if (hasReturnForm && isReturnFiledText) emailType = 'RETURN_FILED';
   else if (isChallanMail && !isReturnFiledText) emailType = 'CHALLAN_PAID';
   else if (hasReturnForm && arn) emailType = 'RETURN_FILED';
 
+  let litigationStage = '';
+  if (emailType === 'ORDER_PASSED') litigationStage = 'ORDER_PASSED';
+  else if (isAppealAdmittedMail) litigationStage = 'APPEAL_ADMITTED';
+  else if (isAppealFiledMail) litigationStage = 'APPEAL_FILED';
+  else if (isNoticeReplyFiledMail) litigationStage = 'REPLY_FILED';
+  else if (isHearingNoticeMail) litigationStage = 'HEARING_NOTICE';
+  else if (emailType === 'NOTICE_ISSUED') litigationStage = 'NEW_NOTICE';
+
   let litigationData = undefined;
   if (emailType === 'NOTICE_ISSUED' || emailType === 'REPLY_FILED' || emailType === 'ORDER_PASSED') {
-    const categoryHint = /\bAPL-0|Appeal\b/i.test(flat) ? 'Appeal' : 'Notice';
+    const categoryHint = /\b(?:APL-?0|Appeal|Appellate\s+Authority|OIA|Order[-\s]+in[-\s]+Appeal)\b/i.test(flat)
+      ? 'Appeal'
+      : 'Notice';
     litigationData = parseLitigationDocumentText(combinedText, categoryHint);
     if (!litigationData.gstin && gstin) litigationData.gstin = gstin;
     if (!litigationData.arn && arn) litigationData.arn = arn;
     if (!litigationData.taxPeriod && period.fy) litigationData.taxPeriod = period.fy;
     if (!litigationData.tradeName && tradeName) litigationData.tradeName = tradeName;
+    if (!litigationData.formType && isAppealAdmittedMail) litigationData.formType = 'APL-02';
+    if (!litigationData.formType && isAppealFiledMail) litigationData.formType = 'APL-01';
     if (emailType === 'ORDER_PASSED') litigationData.docKind = 'Order';
+    litigationData.litigationStage = litigationStage;
+    litigationData.isAppealContext = categoryHint === 'Appeal';
   }
 
   return {
     emailType,
+    litigationStage,
     gstin,
-    tradeName,
+    tradeName: tradeName || registrationData?.tradeName || '',
     arn,
     cpin,
     returnType,
@@ -1838,6 +2166,7 @@ export function parseGstEmailMessage(input) {
     eventDate,
     challanAmount,
     litigationData,
+    registrationData,
   };
 }
 
@@ -2276,6 +2605,15 @@ export function buildGstMailSemanticKey(mail = {}, parsedInput = null) {
     .join('_')
     .toUpperCase();
 
+  if (emailType === 'GST_REG_EVENT') {
+    const reg = parsed?.registrationData || {};
+    const regId = String(reg.trn || reg.arn || reg.gstin || gstin || idTok || dateTok).trim().toUpperCase();
+    return `GST_REG|${reg.eventType || ''}|${regId}|${dateTok || normSubj.slice(0, 60)}`;
+  }
+  if (emailType === 'GST_LIT_EVENT') {
+    const stageTok = String(parsed?.litigationStage || parsed?.litigationData?.litigationStage || '').toUpperCase();
+    return `GST_LIT|${gstin || 'NO_GSTIN'}|${stageTok}|${idTok || dateTok}|${normSubj.slice(0, 70)}`;
+  }
   if (emailType === 'RETURN_FILED' && gstin) {
     const rt = String(parsed?.returnType || '').trim().toUpperCase();
     const arnTok = String(parsed?.arn || '').trim().toUpperCase();
@@ -2296,7 +2634,7 @@ export function buildGstMailSemanticKey(mail = {}, parsedInput = null) {
 
 /**
  * Builds a deterministic deduplication key for Auto-Synced Return & Challan log rows
- * so one GSTIN's same Return Filing / Challan Paid mail never appears twice.
+ * so one GSTIN's same Return Filing / Challan Paid / Reg Event mail never appears twice.
  */
 export function buildReturnLogSemanticKey(log = {}) {
   const gstin = String(log?.gstin || log?.clientId || '').trim().toUpperCase();
@@ -2309,8 +2647,16 @@ export function buildReturnLogSemanticKey(log = {}) {
     .toUpperCase();
   const cpin = String(log?.cpin || '').trim().toUpperCase();
   const arn = String(log?.arn || '').trim().toUpperCase();
+  const trn = String(log?.trn || '').trim().toUpperCase();
   const dateTok = String(log?.eventDate || '').slice(0, 10);
 
+  if (emailType === 'GST_REG_EVENT') {
+    return `${gstin || trn || arn || 'NO_GSTIN'}|GST_REG_EVENT|${String(log?.regEventType || rt)}|${trn || arn || dateTok}`;
+  }
+  if (emailType === 'GST_LIT_EVENT') {
+    const refTok = String(log?.referenceNo || arn || '').trim().toUpperCase();
+    return `${gstin || 'NO_GSTIN'}|GST_LIT_EVENT|${String(log?.litStage || rt)}|${refTok || dateTok}`;
+  }
   if (gstin && emailType === 'RETURN_FILED') {
     return `${gstin}|RETURN_FILED|${rt}|${periodSig || arn || dateTok}`;
   }
@@ -2318,7 +2664,7 @@ export function buildReturnLogSemanticKey(log = {}) {
     return `${gstin}|CHALLAN_PAID|${cpin || arn || `${log?.amount ?? ''}|${dateTok}`}`;
   }
   const subj = normalizeEmailSubjectForDedupe(log?.subject || '');
-  return `${gstin || 'NO_GSTIN'}|${emailType}|${arn || cpin || dateTok}|${subj.slice(0, 80)}`;
+  return `${gstin || 'NO_GSTIN'}|${emailType}|${arn || cpin || trn || dateTok}|${subj.slice(0, 80)}`;
 }
 
 /**
@@ -2387,6 +2733,773 @@ export function dedupeReturnChallanLogList(logs = []) {
   }
   return Array.from(byKey.values());
 }
+
+const REG_STATUS_RANK = {
+  Pending: 0,
+  'Data Requested': 0,
+  'In Progress': 1,
+  'TRN Generated': 1,
+  'ARN Generated': 2,
+  'Query Raised': 3,
+  'Reply Filed': 4,
+  Completed: 5,
+  Rejected: 5,
+};
+
+function normRegEntityName(name = '') {
+  return String(name || '')
+    .toLowerCase()
+    .replace(/\b(m\/s|shri|smt|mr|mrs|ms)\b\.?/g, ' ')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * Resolves a clean upsert (insert / update / noop) for `gst_registrations` records from any
+ * TRN, ARN (REG-01/14/16), Query (REG-03), Reply (REG-04), Approval (REG-06), Rejection (REG-05),
+ * or Cancellation Order (REG-19) email without ever creating duplicate rows for the same TRN/ARN/GSTIN.
+ */
+export function resolveGstRegistrationSyncUpsert(existingList = [], regData = {}, mailMeta = {}) {
+  if (!regData || !regData.eventType || regData.eventType === 'CANCELLATION_NOTICE') {
+    return { action: 'noop', statusChanged: false, payload: null };
+  }
+
+  const list = Array.isArray(existingList) ? existingList.filter(Boolean) : [];
+  const trn = String(regData.trn || '').trim().toUpperCase();
+  const arn = String(regData.arn || '').trim().toUpperCase();
+  const gstin = String(regData.gstin || '').trim().toUpperCase();
+  const appType = regData.appType || 'New Registration';
+  const normTrade = normRegEntityName(regData.tradeName || mailMeta.clientName || '');
+
+  let existing = null;
+  if (trn) {
+    existing =
+      list.find((r) => String(r.trn || '').trim().toUpperCase() === trn) ||
+      list.find((r) => String(r.arn || '').trim().toUpperCase() === trn);
+  }
+  if (!existing && arn) {
+    existing = list.find((r) => String(r.arn || '').trim().toUpperCase() === arn);
+  }
+  if (!existing && gstin) {
+    existing =
+      list.find(
+        (r) =>
+          String(r.gstin || '').trim().toUpperCase() === gstin &&
+          String(r.appType || '') === appType
+      ) ||
+      (regData.eventType === 'REG_APPROVED'
+        ? list.find(
+            (r) =>
+              r.appType === 'New Registration' &&
+              normTrade &&
+              normRegEntityName(r.clientName) === normTrade &&
+              r.status !== 'Rejected'
+          )
+        : null);
+  }
+  if (!existing && normTrade) {
+    existing = list.find(
+      (r) =>
+        String(r.appType || 'New Registration') === appType &&
+        r.status !== 'Completed' &&
+        r.status !== 'Rejected' &&
+        normRegEntityName(r.clientName) === normTrade
+    );
+  }
+
+  let nextStatus = 'In Progress';
+  let statusTag = 'Updated';
+  if (regData.eventType === 'TRN_GENERATED') {
+    nextStatus = 'TRN Generated';
+    statusTag = `TRN Generated (${trn || 'New'})`;
+  } else if (regData.eventType === 'ARN_GENERATED' || regData.eventType === 'CANCELLATION_APPLIED') {
+    nextStatus = 'ARN Generated';
+    statusTag = `ARN Generated (${arn || 'Submitted'})`;
+  } else if (regData.eventType === 'QUERY_RAISED') {
+    nextStatus = 'Query Raised';
+    statusTag = `REG-03 Query Raised${regData.dueDate ? ` (Due ${regData.dueDate})` : ''}`;
+  } else if (regData.eventType === 'QUERY_REPLIED') {
+    nextStatus = 'Reply Filed';
+    statusTag = 'REG-04 Clarification Filed';
+  } else if (regData.eventType === 'REG_APPROVED') {
+    nextStatus = 'Completed';
+    statusTag = `REG-06 Approved (${gstin || 'GSTIN Allotted'})`;
+  } else if (regData.eventType === 'CANCELLED_ORDER') {
+    nextStatus = 'Completed';
+    statusTag = `REG-19 Cancelled (${gstin || ''})`;
+  } else if (regData.eventType === 'CANCELLATION_DROPPED') {
+    nextStatus = 'Completed';
+    statusTag = 'REG-20 Cancellation Dropped';
+  } else if (regData.eventType === 'REG_REJECTED') {
+    nextStatus = 'Rejected';
+    statusTag = `REG-05 Rejected`;
+  }
+
+  const eventIso =
+    regData.eventDate ||
+    (mailMeta.internalDate ? new Date(Number(mailMeta.internalDate)).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10));
+  const mailId = String(mailMeta.mailId || mailMeta.id || '').trim();
+  const noteLine = `[${eventIso}] ${statusTag}${regData.formType ? ` • ${regData.formType}` : ''}${arn ? ` • ARN: ${arn}` : ''}${trn ? ` • TRN: ${trn}` : ''}${gstin ? ` • GSTIN: ${gstin}` : ''}`;
+
+  if (existing) {
+    const existingStatus = existing.status || 'Pending';
+    const curRank = REG_STATUS_RANK[existingStatus] ?? 0;
+    const nextRank = REG_STATUS_RANK[nextStatus] ?? 0;
+    // Allow transitions forward or cycling between Query Raised <-> Reply Filed <-> ARN Generated before Completed
+    const allowStatusUpdate =
+      nextRank > curRank ||
+      (existingStatus === 'Query Raised' && nextStatus === 'Reply Filed') ||
+      (existingStatus === 'Reply Filed' && nextStatus === 'Query Raised') ||
+      (existingStatus === 'ARN Generated' && nextStatus === 'Query Raised') ||
+      (existingStatus === 'Query Raised' && nextStatus === 'ARN Generated');
+
+    const finalStatus = allowStatusUpdate ? nextStatus : existingStatus;
+    const mergedTrn = existing.trn || trn;
+    const mergedArn = (existing.arn && !existing.arn.endsWith('TRN') ? existing.arn : '') || arn || existing.arn || trn;
+    const mergedGstin = existing.gstin || gstin;
+    const rawCurName = String(existing.clientName || '').trim();
+    const candidateName = String(regData.tradeName || mailMeta.clientName || '').trim();
+    const mergedName =
+      candidateName && (!rawCurName || /^TRN\s+/i.test(rawCurName)) ? candidateName : rawCurName || candidateName;
+    const mergedMobile = existing.mobile || regData.mobile || mailMeta.mobile || '';
+    const mergedDueDate =
+      nextStatus === 'Query Raised'
+        ? regData.dueDate || existing.dueDate
+        : nextStatus === 'Completed' || nextStatus === 'Rejected' || nextStatus === 'Reply Filed'
+          ? ''
+          : existing.dueDate;
+    const mergedCompletionDate =
+      nextStatus === 'Completed' || nextStatus === 'Rejected'
+        ? existing.completionDate || eventIso
+        : existing.completionDate;
+
+    const prevRemarks = String(existing.remarks || '').trim();
+    const alreadyLogged =
+      (mailId && existing.sourceMailId === mailId) ||
+      prevRemarks.includes(noteLine) ||
+      (regData.eventType === 'TRN_GENERATED' && Boolean(mergedTrn));
+
+    const nothingNew =
+      finalStatus === existingStatus &&
+      mergedTrn === (existing.trn || '') &&
+      mergedArn === (existing.arn || '') &&
+      mergedGstin === (existing.gstin || '') &&
+      mergedName === rawCurName &&
+      mergedMobile === (existing.mobile || '') &&
+      alreadyLogged;
+
+    if (nothingNew) {
+      return { action: 'noop', existingRecord: existing, statusChanged: false, payload: null };
+    }
+
+    const updatedRemarks = alreadyLogged
+      ? prevRemarks
+      : [prevRemarks, noteLine].filter(Boolean).join('\n');
+
+    return {
+      action: 'update',
+      existingRecord: existing,
+      statusChanged: finalStatus !== existingStatus,
+      payload: {
+        ...existing,
+        id: existing.id || existing._id,
+        clientId: existing.clientId || mailMeta.clientId || undefined,
+        clientName: mergedName || `TRN ${mergedTrn || mergedArn || 'Applicant'}`,
+        mobile: mergedMobile,
+        appType: existing.appType || appType,
+        status: finalStatus,
+        appDate: existing.appDate || eventIso,
+        trn: mergedTrn || undefined,
+        arn: mergedArn || '',
+        gstin: mergedGstin || undefined,
+        dueDate: mergedDueDate || undefined,
+        queryDetails: nextStatus === 'Query Raised' ? regData.summary : existing.queryDetails,
+        completionDate: mergedCompletionDate || undefined,
+        remarks: updatedRemarks,
+        sourceMailId: mailId || existing.sourceMailId,
+      },
+    };
+  }
+
+  const displayName =
+    String(regData.tradeName || mailMeta.clientName || '').trim() ||
+    (trn ? `TRN ${trn}` : gstin ? `GSTIN ${gstin}` : `ARN ${arn || 'New Application'}`);
+
+  return {
+    action: 'insert',
+    existingRecord: null,
+    statusChanged: true,
+    payload: {
+      clientId: mailMeta.clientId || undefined,
+      clientName: displayName,
+      mobile: regData.mobile || mailMeta.mobile || '',
+      appType,
+      status: nextStatus,
+      appDate: eventIso,
+      trn: trn || undefined,
+      arn: arn || trn || '',
+      gstin: gstin || undefined,
+      dueDate: regData.dueDate || undefined,
+      queryDetails: nextStatus === 'Query Raised' ? regData.summary : undefined,
+      completionDate: nextStatus === 'Completed' || nextStatus === 'Rejected' ? eventIso : undefined,
+      remarks: noteLine,
+      sourceMailId: mailId || undefined,
+    },
+  };
+}
+
+/**
+ * Builds or updates a deduplicated Practice Work Log + Reminder task for GSTR-10 (Final Return)
+ * whenever a taxpayer applies for cancellation (REG-16) or receives a cancellation order (REG-19).
+ */
+export function buildGstr10CancellationWorkTask(existingWorkList = [], { client = null, regData = {}, mailMeta = {} } = {}) {
+  if (!regData || !['CANCELLATION_APPLIED', 'CANCELLED_ORDER'].includes(regData.eventType)) {
+    return { action: 'noop', payload: null, dueDate: '' };
+  }
+
+  const list = Array.isArray(existingWorkList) ? existingWorkList.filter(Boolean) : [];
+  const gstin = String(regData.gstin || client?.gstProfile?.gstin || '').trim().toUpperCase();
+  const clientName = String(
+    client?.tradeName || client?.legalName || regData.tradeName || mailMeta.clientName || gstin || 'Cancelled Taxpayer'
+  ).trim();
+  const mobile = String(client?.mobile || regData.mobile || '').trim();
+  const mailId = String(mailMeta.mailId || mailMeta.id || '').trim();
+  const normClient = normRegEntityName(clientName);
+
+  const isGstr10Task = (w) => /gstr-?10|final\s+return|10\s*a\s+return/i.test(String(w?.description || w?.workType || ''));
+  const existing = list.find((w) => {
+    if (mailId && w.sourceMailId === mailId && isGstr10Task(w)) return true;
+    if (!isGstr10Task(w)) return false;
+    if (gstin && String(w.gstin || '').trim().toUpperCase() === gstin) return true;
+    if (gstin && String(w.remarks || '').toUpperCase().includes(gstin)) return true;
+    if (normClient && normRegEntityName(w.clientName) === normClient) return true;
+    return false;
+  });
+
+  const cancelDate =
+    regData.cancellationDate ||
+    regData.eventDate ||
+    (mailMeta.internalDate ? new Date(Number(mailMeta.internalDate)).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10));
+  const dueDate = regData.gstr10DueDate || addMonthsToIsoDate(cancelDate, 3);
+  const refPart = regData.arn || regData.referenceNo || regData.formType || 'Cancellation';
+  const remarkLine = `GSTIN: ${gstin || 'N/A'} | Initiated By: ${regData.initiatedBy || 'Taxpayer'} (${regData.formType || 'REG'}) | Ref/ARN: ${refPart} | Cancel Date: ${cancelDate} | GSTR-10 Final Return Due (+3 Months u/s 45): ${dueDate}`;
+
+  if (existing) {
+    const canRefineDue =
+      regData.eventType === 'CANCELLED_ORDER' &&
+      existing.status !== 'Completed' &&
+      dueDate &&
+      existing.dueDate !== dueDate;
+    if (!canRefineDue) {
+      return { action: 'noop', existingRecord: existing, payload: null, dueDate: existing.dueDate || dueDate };
+    }
+    return {
+      action: 'update',
+      existingRecord: existing,
+      dueDate,
+      payload: {
+        ...existing,
+        id: existing.id || existing._id,
+        dueDate,
+        targetDate: dueDate,
+        priority: 'High',
+        gstin: existing.gstin || gstin || undefined,
+        remarks: existing.remarks?.includes(remarkLine)
+          ? existing.remarks
+          : [existing.remarks, remarkLine].filter(Boolean).join('\n'),
+      },
+    };
+  }
+
+  return {
+    action: 'insert',
+    existingRecord: null,
+    dueDate,
+    payload: {
+      clientName,
+      mobile,
+      workType: 'GSTR-10 Final Return',
+      description: `File GSTR-10 Final Return (Post-Cancellation 10/10A)${gstin ? ` - ${gstin}` : ''}`,
+      status: 'Pending',
+      priority: 'High',
+      assignedTo: 'GST Dept',
+      startDate: cancelDate,
+      dueDate,
+      targetDate: dueDate,
+      gstin: gstin || undefined,
+      sourceMailId: mailId || undefined,
+      remarks: remarkLine,
+    },
+  };
+}
+
+/**
+ * Finds the best existing LitigationRecord (Notice / Appeal / Tribunal) matching a GST mail
+ * and computes its exact transition plan without ever overwriting a Demand Notice on Appeal filing.
+ */
+export function resolveLitigationEmailSyncPlan({ parsed = {}, litData = null, mail = {}, client = null, existingRecords = [] } = {}) {
+  const lit = litData || parsed?.litigationData || {};
+  const list = Array.isArray(existingRecords) ? existingRecords.filter(Boolean) : [];
+  const stage =
+    parsed?.litigationStage ||
+    lit.litigationStage ||
+    (parsed?.emailType === 'ORDER_PASSED'
+      ? 'ORDER_PASSED'
+      : parsed?.emailType === 'REPLY_FILED'
+        ? 'REPLY_FILED'
+        : 'NEW_NOTICE');
+
+  const contextStr = `${lit.formType || ''} ${lit.referenceNo || ''} ${mail?.subject || ''} ${lit.section || ''}`;
+  const isTribunal = /\bAPL-?05\b|Appellate\s+Tribunal|\bGSTAT\b|\b112\b/i.test(contextStr);
+  const isAppealContext =
+    !isTribunal &&
+    Boolean(
+      lit.isAppealContext ||
+        ['APPEAL_FILED', 'APPEAL_ADMITTED'].includes(stage) ||
+        /\b(?:APL-?0[124]|Appeal|Appellate\s+Authority|OIA|First\s+Appeal|Order[-\s]+in[-\s]+Appeal)\b/i.test(contextStr)
+    );
+  const desiredCategory = isTribunal ? 'Tribunal' : isAppealContext ? 'Appeal' : 'Notice';
+
+  const ref = String(lit.referenceNo || '').trim().toUpperCase();
+  const arn = String(lit.arn || parsed?.arn || '').trim().toUpperCase();
+  const filingNo = String(lit.filingNo || '').trim().toUpperCase();
+  const oio = String(lit.oioRefNo || '').trim().toUpperCase();
+  const demandId = String(lit.demandId || '').trim().toUpperCase();
+  const referencedSet = new Set(
+    [
+      ref,
+      oio,
+      ...(Array.isArray(lit.referencedNoticeRefs) ? lit.referencedNoticeRefs : []),
+    ]
+      .map((x) => String(x || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+
+  const scoreCandidate = (rec, poolPreferredCat) => {
+    let score = 0;
+    const recCat = rec.category || 'Notice';
+    const recRef = String(rec.referenceNo || '').trim().toUpperCase();
+    const recArn = String(rec.arn || '').trim().toUpperCase();
+    const recFiling = String(rec.filingNo || '').trim().toUpperCase();
+    const recReply = String(rec.replyReferenceNo || '').trim().toUpperCase();
+    const recOio = String(rec.oioRefNo || '').trim().toUpperCase();
+    const recPrev = String(rec.previousNoticeRef || '').trim().toUpperCase();
+    const recDemand = String(rec.demandId || '').trim().toUpperCase();
+
+    if (filingNo && (recFiling === filingNo || recRef === filingNo)) score += 130;
+    if (ref && (recRef === ref || recOio === ref || recPrev === ref)) score += 120;
+    if (oio && (recRef === oio || recOio === oio)) score += 110;
+    if (demandId && recDemand === demandId) score += 110;
+    if (arn && (recArn === arn || recReply === arn || recRef === arn)) score += 105;
+    if (recRef && referencedSet.has(recRef)) score += 85;
+    if (recOio && referencedSet.has(recOio)) score += 80;
+
+    if (client && rec.clientId === client.id) {
+      score += 35;
+      if (recCat === poolPreferredCat) score += 20;
+      if (lit.section && rec.section && String(lit.section).toLowerCase() === String(rec.section).toLowerCase()) {
+        score += 18;
+      }
+      if (lit.taxPeriod && rec.taxPeriod && lit.taxPeriod === rec.taxPeriod) {
+        score += 18;
+      }
+      if (stage === 'HEARING_NOTICE' || stage === 'APPEAL_ADMITTED' || stage === 'ORDER_PASSED') {
+        if (rec.status === 'Filed') score += 18;
+        else if (rec.status === 'Pending') score += 10;
+      } else if (rec.status === 'Pending' || rec.status === 'Filed') {
+        score += 14;
+      }
+    } else if (score < 100) {
+      score = 0;
+    }
+
+    return score;
+  };
+
+  let matched = null;
+  let sourceNoticeForAppeal = null;
+
+  if (desiredCategory === 'Appeal') {
+    let bestAppeal = null;
+    for (const rec of list.filter((r) => (r.category || 'Notice') === 'Appeal')) {
+      const s = scoreCandidate(rec, 'Appeal');
+      if (s >= 60 && (!bestAppeal || s > bestAppeal.score)) {
+        bestAppeal = { rec, score: s };
+      }
+    }
+    matched = bestAppeal?.rec || null;
+
+    if (!matched) {
+      let bestNotice = null;
+      for (const rec of list.filter((r) => (r.category || 'Notice') === 'Notice')) {
+        const s = scoreCandidate(rec, 'Notice');
+        if (s >= 65 && (!bestNotice || s > bestNotice.score)) {
+          bestNotice = { rec, score: s };
+        }
+      }
+      sourceNoticeForAppeal = bestNotice?.rec || null;
+    }
+  } else {
+    let bestNotice = null;
+    for (const rec of list) {
+      const recCat = rec.category || 'Notice';
+      if (desiredCategory === 'Notice' && recCat === 'Appeal') continue;
+      const s = scoreCandidate(rec, desiredCategory);
+      if (s >= 55 && (!bestNotice || s > bestNotice.score)) {
+        bestNotice = { rec, score: s };
+      }
+    }
+    matched = bestNotice?.rec || null;
+  }
+
+  const targetCategory = matched?.category || desiredCategory;
+  const hearingIso = lit.hearingDate || (stage === 'HEARING_NOTICE' ? parsed?.eventDate || '' : '');
+
+  if (stage === 'ORDER_PASSED' || parsed?.emailType === 'ORDER_PASSED') {
+    const isDrop = lit.suggestedStatus === 'Drop';
+    const targetStatus = isDrop ? 'Drop' : 'Demand';
+    const portalStatus = isDrop
+      ? targetCategory === 'Appeal'
+        ? 'Appeal Allowed (Drop)'
+        : lit.formType === 'ASMT-12'
+          ? 'ASMT-12 Proceedings Dropped'
+          : 'Proceedings Dropped'
+      : targetCategory === 'Appeal'
+        ? 'Order-in-Appeal (Demand)'
+        : 'Order Creating Demand';
+    return {
+      stage: 'ORDER_PASSED',
+      desiredCategory,
+      targetCategory,
+      targetStatus,
+      action: matched ? (isDrop ? 'SHIFT_TO_DROP_ORDER' : 'SHIFT_TO_DEMAND_ORDER') : 'CREATE_ORDER',
+      badgeText: isDrop ? 'Shift → Dropped / Relief' : 'Shift → Demand Order',
+      targetDescription: matched
+        ? `Match found (${matched.category} #${matched.referenceNo || matched.arn || 'Case'} • ${matched.status}). Move to ${isDrop ? 'Closed / Dropped' : 'Confirmed Demand'} & delete old Notice PDF.`
+        : `No open ${targetCategory} found. Add directly to ${targetCategory} → ${isDrop ? 'Closed / Relieved' : 'Confirmed Demand'}.`,
+      portalStatus,
+      matchedRecord: matched,
+      sourceNoticeForAppeal,
+    };
+  }
+
+  if (stage === 'APPEAL_ADMITTED') {
+    const keepStatus = matched?.status === 'Demand' || matched?.status === 'Drop' ? matched.status : 'Filed';
+    return {
+      stage: 'APPEAL_ADMITTED',
+      desiredCategory: 'Appeal',
+      targetCategory: matched?.category || 'Appeal',
+      targetStatus: keepStatus,
+      action: matched ? 'UPDATE_APPEAL_ADMITTED' : 'CREATE_APPEAL',
+      badgeText: matched ? 'Appeal Admitted (APL-02)' : 'Add Admitted Appeal (APL-02)',
+      targetDescription: matched
+        ? `Matched Appeal (${matched.filingNo || matched.arn || matched.referenceNo}). Update APL-02 Admission & Filing No.`
+        : `Create Appeal in GST Appeals → Filed with APL-02 Admission & Filing No.`,
+      portalStatus: 'Appeal Admitted (APL-02)',
+      matchedRecord: matched,
+      sourceNoticeForAppeal,
+    };
+  }
+
+  if (stage === 'APPEAL_FILED' || (parsed?.emailType === 'REPLY_FILED' && desiredCategory === 'Appeal')) {
+    const keepStatus = matched?.status === 'Demand' || matched?.status === 'Drop' ? matched.status : 'Filed';
+    return {
+      stage: 'APPEAL_FILED',
+      desiredCategory: 'Appeal',
+      targetCategory: matched?.category || 'Appeal',
+      targetStatus: keepStatus,
+      action: matched ? 'SHIFT_TO_FILED' : 'CREATE_APPEAL',
+      badgeText: matched ? 'Update Appeal Filed' : 'Add Appeal (Filed)',
+      targetDescription: matched
+        ? `Matched Appeal (#${matched.referenceNo || matched.arn}). Mark Filed with ARN & Filing Date.`
+        : sourceNoticeForAppeal
+          ? `Linked to Demand Order #${sourceNoticeForAppeal.referenceNo}. Add Appeal in GST Appeals → Filed.`
+          : `Add new Appeal directly in GST Appeals → Filed.`,
+      portalStatus: 'Appeal Filed (APL-01)',
+      matchedRecord: matched,
+      sourceNoticeForAppeal,
+    };
+  }
+
+  if (stage === 'REPLY_FILED' || parsed?.emailType === 'REPLY_FILED') {
+    const keepStatus = matched?.status === 'Demand' || matched?.status === 'Drop' ? matched.status : 'Filed';
+    return {
+      stage: 'REPLY_FILED',
+      desiredCategory,
+      targetCategory,
+      targetStatus: keepStatus,
+      action: matched ? 'SHIFT_TO_FILED' : 'CREATE_NOTICE',
+      badgeText: matched ? 'Shift → Reply Filed' : 'Add Reply Filed Notice',
+      targetDescription: matched
+        ? `Match found (${matched.category} #${matched.referenceNo || 'Pending'}). Update Reply Filed with ARN & Date.`
+        : `No pending notice matched. Add directly in GST Notices → Filed.`,
+      portalStatus: 'Reply Filed',
+      matchedRecord: matched,
+      sourceNoticeForAppeal,
+    };
+  }
+
+  if (stage === 'HEARING_NOTICE') {
+    const keepStatus = matched?.status || (desiredCategory === 'Appeal' ? 'Filed' : 'Pending');
+    const portalStatus = `${desiredCategory === 'Appeal' ? 'Appeal PH Fixed' : 'Personal Hearing'}${hearingIso ? ` (${hearingIso})` : ''}`;
+    return {
+      stage: 'HEARING_NOTICE',
+      desiredCategory,
+      targetCategory,
+      targetStatus: keepStatus,
+      action: matched ? 'UPDATE_HEARING_DATE' : desiredCategory === 'Appeal' ? 'CREATE_APPEAL' : 'CREATE_NOTICE',
+      badgeText: hearingIso ? `Hearing Date: ${hearingIso}` : 'Personal Hearing Notice',
+      targetDescription: matched
+        ? `Update ${matched.category} #${matched.referenceNo || matched.arn} with Personal Hearing Date${hearingIso ? ` (${hearingIso})` : ''}.`
+        : `Add ${desiredCategory} with scheduled Personal Hearing Date${hearingIso ? ` (${hearingIso})` : ''}.`,
+      portalStatus,
+      matchedRecord: matched,
+      sourceNoticeForAppeal,
+    };
+  }
+
+  if (matched) {
+    return {
+      stage: 'NEW_NOTICE',
+      desiredCategory,
+      targetCategory: matched.category || desiredCategory,
+      targetStatus: matched.status || 'Pending',
+      action: 'ALREADY_EXISTS',
+      badgeText: `Already Tracked (${matched.status})`,
+      targetDescription: `Same reference/period already exists under ${matched.category} (${matched.status}). Update with latest mail/PDF if needed.`,
+      portalStatus: matched.portalStatus || (lit.formType ? `${lit.formType} Issued` : 'Notice Issued'),
+      matchedRecord: matched,
+      sourceNoticeForAppeal,
+    };
+  }
+
+  return {
+    stage: 'NEW_NOTICE',
+    desiredCategory,
+    targetCategory: desiredCategory,
+    targetStatus: 'Pending',
+    action: desiredCategory === 'Appeal' ? 'CREATE_APPEAL' : 'CREATE_NOTICE',
+    badgeText: desiredCategory === 'Appeal' ? 'New Pending Appeal' : 'New Pending Notice',
+    targetDescription: `Add new ${lit.formType || 'Notice'} under ${desiredCategory === 'Appeal' ? 'GST Appeals → Pending' : 'GST Notices → Pending Reply'}.`,
+    portalStatus: lit.formType ? `${lit.formType} Issued` : 'Notice Issued',
+    matchedRecord: null,
+    sourceNoticeForAppeal,
+  };
+}
+
+/**
+ * Merges a new portalDocument entry cleanly without creating duplicate attachments/entries.
+ */
+export function mergeLitigationPortalDocEntry(existingDocs = [], newDoc = null) {
+  const arr = Array.isArray(existingDocs) ? [...existingDocs] : [];
+  if (!newDoc || (!newDoc.title && !newDoc.fileName && !newDoc.refNo)) return arr;
+  const sig = (d) =>
+    `${d?.tab || ''}|${String(d?.refNo || '').toUpperCase()}|${String(d?.date || '')}|${String(d?.fileName || '').toLowerCase()}|${String(d?.title || '').toLowerCase()}`;
+  const targetSig = sig(newDoc);
+  const idx = arr.findIndex((d) => sig(d) === targetSig);
+  if (idx >= 0) {
+    arr[idx] = {
+      ...arr[idx],
+      ...newDoc,
+      dataUrl: newDoc.dataUrl || arr[idx].dataUrl,
+      driveId: newDoc.driveId || arr[idx].driveId,
+      driveUrl: newDoc.driveUrl || arr[idx].driveUrl,
+    };
+  } else {
+    arr.push(newDoc);
+  }
+  return arr;
+}
+
+/**
+ * Builds the merged LitigationRecord payload from a Gmail message + sync plan + optional PDF/Drive archive metadata.
+ */
+export function buildLitigationEmailMergedRecord({
+  plan,
+  parsed,
+  litData = null,
+  mail,
+  client,
+  activeDocData = '',
+  activeDocName = '',
+  cloudPatch = {},
+}) {
+  const lit = litData || parsed?.litigationData || {};
+  const matchedRec = plan?.matchedRecord || null;
+  const baseRecord = matchedRec ? { ...matchedRec } : {};
+  const srcNotice = plan?.sourceNoticeForAppeal || null;
+  const targetCategory = plan?.targetCategory || 'Notice';
+  const targetStatus = plan?.targetStatus || 'Pending';
+  const stage = plan?.stage || parsed?.litigationStage || '';
+  const defaultDate = parsed?.eventDate || new Date().toISOString().split('T')[0];
+
+  const isOrderStage = stage === 'ORDER_PASSED' || targetStatus === 'Demand' || targetStatus === 'Drop' || lit.docKind === 'Order';
+  const docType = isOrderStage ? 'Order' : 'Notice';
+
+  const existingOrderIso = normalizeGstDateToISO(baseRecord.orderDate || '');
+  const incomingOrderIso = isOrderStage ? (lit.orderDate || defaultDate) : lit.orderDate || '';
+  const finalOrderDate = existingOrderIso && incomingOrderIso ? (incomingOrderIso > existingOrderIso ? incomingOrderIso : existingOrderIso) : incomingOrderIso || existingOrderIso || undefined;
+
+  const existingHearingIso = normalizeGstDateToISO(baseRecord.hearingDate || '');
+  const incomingHearingIso = lit.hearingDate || (stage === 'HEARING_NOTICE' ? defaultDate : '');
+  const finalHearingDate =
+    existingHearingIso && incomingHearingIso
+      ? (incomingHearingIso > existingHearingIso ? incomingHearingIso : existingHearingIso)
+      : incomingHearingIso || existingHearingIso || undefined;
+
+  const calcDueDate = (() => {
+    if (lit.dueDate) return lit.dueDate;
+    const base = lit.issuedDate || defaultDate;
+    const d = new Date(base);
+    if (isNaN(d.getTime())) return base;
+    d.setDate(d.getDate() + (targetCategory === 'Appeal' ? 90 : 30));
+    return d.toISOString().split('T')[0];
+  })();
+
+  const hadPriorNoticeDoc = Boolean(
+    baseRecord.activeDocType === 'Notice' &&
+      (baseRecord.activeDocData || baseRecord.activeDocDriveId || baseRecord.activeDocName)
+  );
+
+  // When an Order arrives with its own ref (e.g. ZD_ORDER), keep Notice Ref intact and populate oioRefNo cleanly
+  const distinctOrderZdRef =
+    isOrderStage && baseRecord.referenceNo && Array.isArray(lit.referencedNoticeRefs)
+      ? lit.referencedNoticeRefs.find(
+          (tok) => /^ZD\d{2}[0-9A-Z]{6,}$/i.test(tok) && tok.toUpperCase() !== String(baseRecord.referenceNo).toUpperCase()
+        )
+      : '';
+  const resolvedOioRef =
+    lit.oioRefNo ||
+    (isOrderStage && baseRecord.referenceNo && lit.referenceNo && lit.referenceNo !== baseRecord.referenceNo
+      ? lit.referenceNo
+      : distinctOrderZdRef || baseRecord.oioRefNo) ||
+    srcNotice?.oioRefNo ||
+    srcNotice?.referenceNo ||
+    undefined;
+
+  const docTab =
+    docType === 'Order'
+      ? 'Order'
+      : stage === 'HEARING_NOTICE'
+        ? 'Hearing'
+        : stage === 'APPEAL_ADMITTED' || stage === 'APPEAL_FILED' || targetCategory === 'Appeal'
+          ? 'Appeal'
+          : stage === 'REPLY_FILED'
+            ? 'Reply'
+            : 'Notice';
+
+  const portalDoc = {
+    tab: docTab,
+    title: cleanLine(mail?.subject || `${docTab} Update`),
+    refNo: lit.filingNo || lit.referenceNo || lit.arn || parsed?.arn || '',
+    date: finalHearingDate || (isOrderStage ? finalOrderDate : '') || lit.filedDate || defaultDate,
+    fileName: activeDocName || '',
+    ...(activeDocData ? { dataUrl: activeDocData } : {}),
+    ...(cloudPatch.activeDocDriveId ? { driveId: cloudPatch.activeDocDriveId } : {}),
+    ...(cloudPatch.activeDocDriveUrl ? { driveUrl: cloudPatch.activeDocDriveUrl } : {}),
+    textSummary: cleanLine(mail?.snippet || ''),
+  };
+
+  const mergedPortalDocs = mergeLitigationPortalDocEntry(baseRecord.portalDocuments, portalDoc);
+  const remarkTag = `[Gmail Auto-Sync • ${stage || docTab}] ${mail?.subject || ''}`.trim();
+  const nextRemarks = baseRecord.remarks
+    ? baseRecord.remarks.includes(remarkTag)
+      ? baseRecord.remarks
+      : `${baseRecord.remarks}\n${remarkTag}`
+    : remarkTag;
+
+  const isFiledStage = targetStatus === 'Filed' || stage === 'REPLY_FILED' || stage === 'APPEAL_FILED' || stage === 'APPEAL_ADMITTED';
+  const merged = {
+    ...baseRecord,
+    clientId: client.id,
+    clientName: client.tradeName || client.legalName,
+    category: targetCategory,
+    status: targetStatus,
+    formType: lit.formType || baseRecord.formType,
+    referenceNo:
+      baseRecord.referenceNo ||
+      lit.referenceNo ||
+      lit.filingNo ||
+      lit.arn ||
+      parsed?.arn ||
+      srcNotice?.referenceNo ||
+      lit.oioRefNo ||
+      `MAIL-${String(mail?.id || Date.now()).slice(-8)}`,
+    arn: lit.arn || parsed?.arn || baseRecord.arn,
+    din: lit.din || baseRecord.din,
+    filingNo: lit.filingNo || baseRecord.filingNo,
+    demandId: lit.demandId || baseRecord.demandId || srcNotice?.demandId,
+    oioRefNo: resolvedOioRef,
+    oioDate: lit.oioDate || baseRecord.oioDate || srcNotice?.orderDate,
+    previousNoticeRef: baseRecord.previousNoticeRef || srcNotice?.referenceNo,
+    previousNoticeSection: baseRecord.previousNoticeSection || srcNotice?.section,
+    section: lit.section || baseRecord.section || (targetCategory === 'Appeal' ? '107' : '73'),
+    taxPeriod: lit.taxPeriod || parsed?.fy || baseRecord.taxPeriod || srcNotice?.taxPeriod,
+    issuingAuthority: lit.issuingAuthority || baseRecord.issuingAuthority,
+    issuedDate: baseRecord.issuedDate || lit.issuedDate || defaultDate,
+    dueDate: baseRecord.dueDate || calcDueDate,
+    filedDate: isFiledStage
+      ? baseRecord.filedDate || lit.filedDate || defaultDate
+      : lit.filedDate || baseRecord.filedDate,
+    replyReferenceNo: isFiledStage
+      ? lit.arn || parsed?.arn || lit.filingNo || baseRecord.replyReferenceNo
+      : baseRecord.replyReferenceNo,
+    hearingDate: finalHearingDate,
+    orderDate: finalOrderDate,
+    taxAmount: lit.taxAmount !== undefined ? lit.taxAmount : (baseRecord.taxAmount ?? srcNotice?.taxAmount),
+    interestAmount: lit.interestAmount !== undefined ? lit.interestAmount : (baseRecord.interestAmount ?? srcNotice?.interestAmount),
+    penaltyAmount: lit.penaltyAmount !== undefined ? lit.penaltyAmount : (baseRecord.penaltyAmount ?? srcNotice?.penaltyAmount),
+    totalDemandAmount:
+      lit.totalDemandAmount !== undefined ? lit.totalDemandAmount : (baseRecord.totalDemandAmount ?? srcNotice?.totalDemandAmount),
+    preDepositAmount: lit.preDepositAmount !== undefined ? lit.preDepositAmount : baseRecord.preDepositAmount,
+    portalStatus: plan?.portalStatus || baseRecord.portalStatus,
+    portalLastEventDate: finalHearingDate || finalOrderDate || lit.filedDate || defaultDate,
+    portalDocuments: mergedPortalDocs,
+    remarks: nextRemarks,
+  };
+
+  // Attach stage-specific PDF slots so LitigationDocumentModal shows Notice, Reply, and Order tabs directly
+  if (activeDocData) {
+    if (docType === 'Order') {
+      merged.orderDocData = activeDocData;
+      merged.orderDocName = activeDocName || `Order_${merged.referenceNo}.pdf`;
+    } else if (stage === 'REPLY_FILED' || stage === 'APPEAL_FILED' || stage === 'APPEAL_ADMITTED') {
+      merged.replyDocData = activeDocData;
+      merged.replyDocName = activeDocName || `Reply_${merged.referenceNo}.pdf`;
+    } else if (!merged.noticeDocData) {
+      merged.noticeDocData = activeDocData;
+      merged.noticeDocName = activeDocName || `Notice_${merged.referenceNo}.pdf`;
+    }
+  }
+
+  if (activeDocData || cloudPatch.activeDocDriveUrl) {
+    merged.activeDocType = docType;
+    if (activeDocData) merged.activeDocData = activeDocData;
+    merged.activeDocName = activeDocName || `${docType}_${merged.referenceNo || Date.now()}.pdf`;
+    merged.activeDocDriveId = cloudPatch.activeDocDriveId || '';
+    merged.activeDocDriveUrl = cloudPatch.activeDocDriveUrl || '';
+    merged.activeDocGmailId = cloudPatch.activeDocGmailId || mail?.id || '';
+    merged.activeDocGmailUrl = cloudPatch.activeDocGmailUrl || mail?.gmailUrl || '';
+    merged.activeDocGmailAccount = cloudPatch.activeDocGmailAccount || '';
+    merged.activeDocSavedAt = cloudPatch.activeDocSavedAt || new Date().toISOString();
+    merged.noticeDocClearedForOrder = docType === 'Order' && hadPriorNoticeDoc;
+  } else if (docType === 'Order' && hadPriorNoticeDoc) {
+    merged.activeDocType = 'Order';
+    merged.activeDocData = '';
+    merged.activeDocName = '';
+    merged.activeDocDriveId = '';
+    merged.activeDocDriveUrl = '';
+    merged.activeDocGmailId = mail?.id || '';
+    merged.activeDocGmailUrl = mail?.gmailUrl || '';
+    merged.noticeDocClearedForOrder = true;
+  } else if (!merged.activeDocGmailUrl && mail?.gmailUrl) {
+    merged.activeDocGmailId = mail?.id || '';
+    merged.activeDocGmailUrl = mail.gmailUrl;
+  }
+
+  return merged;
+}
+
+
 
 
 

@@ -124,8 +124,11 @@ export function useModuleData<T = any>(moduleKey: string, clientId?: string) {
           return mappedLit.sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) as unknown as T;
         }
         if (filter === 'Misc Work') {
-          const work = await api.getRemindersMiscWork();
-          const mappedWork = work.map((w: any) => ({
+          const [work, gstRegs] = await Promise.all([
+            api.getRemindersMiscWork().catch(() => []),
+            api.getGSTRegistrations().catch(() => []),
+          ]);
+          const mappedWork = (work || []).map((w: any) => ({
             id: w.id,
             title: w.workType || w.description || 'Misc Work',
             client: w.clientName || 'Client',
@@ -135,7 +138,19 @@ export function useModuleData<T = any>(moduleKey: string, clientId?: string) {
             status: w.status,
             origin: 'work'
           }));
-          return mappedWork.sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) as unknown as T;
+          const mappedRegQueries = (gstRegs || [])
+            .filter((r: any) => r?.status === 'Query Raised' && (r.dueDate || r.appDate))
+            .map((r: any) => ({
+              id: r.id,
+              title: `GST Reg Query (REG-03) - ${r.arn || r.trn || r.clientName}`,
+              client: r.clientName || 'Applicant',
+              date: r.dueDate || r.appDate,
+              category: 'GST REG QUERY',
+              priority: 'High',
+              status: 'Query Raised',
+              origin: 'gst_reg',
+            }));
+          return [...mappedWork, ...mappedRegQueries].sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) as unknown as T;
         }
         if (filter === 'Food License' || filter === 'Food License Renewal') {
           const licenses = await api.getFoodLicenses();
@@ -160,10 +175,11 @@ export function useModuleData<T = any>(moduleKey: string, clientId?: string) {
           const statutory = getAllStatutoryDeadlines(false);
           return statutory as unknown as T;
         }
-        const [litigation, work, licenses] = await Promise.all([
+        const [litigation, work, licenses, gstRegs] = await Promise.all([
           api.getRemindersLitigation().catch(() => []),
           api.getRemindersMiscWork().catch(() => []),
-          api.getFoodLicenses().catch(() => [])
+          api.getFoodLicenses().catch(() => []),
+          api.getGSTRegistrations().catch(() => []),
         ]);
         const statutory = getAllStatutoryDeadlines(false);
         const mappedLit = litigation.map((r: any) => ({
@@ -187,6 +203,18 @@ export function useModuleData<T = any>(moduleKey: string, clientId?: string) {
           status: w.status,
           origin: 'work'
         }));
+        const mappedRegQueries = (gstRegs || [])
+          .filter((r: any) => r?.status === 'Query Raised' && (r.dueDate || r.appDate))
+          .map((r: any) => ({
+            id: r.id,
+            title: `GST Reg Query (REG-03) - ${r.arn || r.trn || r.clientName}`,
+            client: r.clientName || 'Applicant',
+            date: r.dueDate || r.appDate,
+            category: 'GST REG QUERY',
+            priority: 'High',
+            status: 'Query Raised',
+            origin: 'gst_reg',
+          }));
         const validLicenses = (licenses || []).filter((l: any) => l.expiryDate || l.dueDate);
         const mappedFood = validLicenses.map((l: any) => {
           const renewalDue = l.dueDate || (l.expiryDate ? calculateRenewalDueDate(l.expiryDate) : '');
@@ -202,7 +230,7 @@ export function useModuleData<T = any>(moduleKey: string, clientId?: string) {
             expiryDate: l.expiryDate
           };
         });
-        const combined = [...statutory, ...mappedLit, ...mappedWork, ...mappedFood];
+        const combined = [...statutory, ...mappedLit, ...mappedWork, ...mappedRegQueries, ...mappedFood];
         return combined.sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) as unknown as T;
       }
       const items = await api.getItemsByCategory(moduleKey, true);

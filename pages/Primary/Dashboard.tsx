@@ -226,11 +226,16 @@ const Dashboard: React.FC = () => {
         });
         if (cancelled) return;
 
-        if (res.returnsUpdated > 0 || res.challansLogged > 0) {
+        if (res.returnsUpdated > 0 || res.challansLogged > 0 || res.regUpdated > 0 || res.gstr10Created > 0 || res.litUpdated > 0) {
           queryClient.invalidateQueries();
-          toast.success(
-            `Gmail Watcher: Auto-updated ${res.returnsUpdated} Return(s) & ${res.challansLogged} Challan(s)!`
-          );
+          const extras = [
+            res.returnsUpdated > 0 ? `${res.returnsUpdated} Return(s)` : '',
+            res.challansLogged > 0 ? `${res.challansLogged} Challan(s)` : '',
+            res.litUpdated > 0 ? `${res.litUpdated} Notice/Appeal Update(s)` : '',
+            res.regUpdated > 0 ? `${res.regUpdated} Reg Update(s)` : '',
+            res.gstr10Created > 0 ? `${res.gstr10Created} GSTR-10 Task(s)` : '',
+          ].filter(Boolean).join(', ');
+          toast.success(`Gmail Watcher: Auto-updated ${extras}!`);
         }
 
         const pendingMails = res.queueItems.filter(q => !q.isProcessed);

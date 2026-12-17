@@ -75,6 +75,7 @@ export const DEFAULT_GOOGLE_VAULT_SETTINGS: GoogleVaultSettings = {
   monitorSenderFilter: 'gst.gov.in, cbic-gst.gov.in',
   monitorLookbackDays: 45,
   autoSyncReturnMails: true,
+  autoSyncNewNotices: false,
   autoDownloadMailPdfs: true,
   autoBackgroundMailWatch: true,
   autoHideFiledChallans: true,
@@ -1567,7 +1568,7 @@ export async function fetchGstGmailMessages(options?: {
     '-"One Time Password" -"OTP for" -"EVC signature" -"bank account validation" -from:incometax.gov.in -from:efilingmail.incometax.gov.in -from:cpc.incometax.gov.in -from:tdscpc.gov.in -from:traces.gov.in -"ITR-V" -"Income Tax Return" -"143(1)"';
 
   const gstKeywords =
-    '(subject:(GSTR OR DRC OR ASMT OR APL OR SCN OR ARN OR "Notice" OR "Order" OR "Challan" OR "Return" OR "GSTIN" OR "PMT" OR "Intimation" OR "Acknowledgment" OR "Acknowledgement"))';
+    '(subject:(GSTR OR DRC OR ASMT OR APL OR SCN OR ARN OR TRN OR "Temporary Reference Number" OR REG OR "Registration" OR "Clarification" OR "Cancellation" OR "Notice" OR "Order" OR "Challan" OR "Return" OR "GSTIN" OR "PMT" OR "Intimation" OR "Acknowledgment" OR "Acknowledgement"))';
 
   const q = options?.includeAllMail
     ? `newer_than:${lookback}d ${gstKeywords} ${gstNoiseExclusions}`

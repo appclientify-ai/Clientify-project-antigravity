@@ -22,7 +22,7 @@ interface UnifiedDeadline {
   category: string;
   priority: 'High' | 'Medium' | 'Low';
   status: string;
-  origin: 'litigation' | 'work' | 'food_license' | 'statutory';
+  origin: 'litigation' | 'work' | 'food_license' | 'statutory' | 'gst_reg';
   expiryDate?: string;
   rawRecord?: LitigationRecord;
 }
@@ -107,7 +107,7 @@ export const Reminders: React.FC = () => {
       safe,
       statutory: totalDeadlines.filter(d => d.origin === 'statutory').length,
       litigation: totalDeadlines.filter(d => d.origin === 'litigation').length,
-      misc: totalDeadlines.filter(d => d.origin === 'work').length,
+      misc: totalDeadlines.filter(d => d.origin === 'work' || d.origin === 'gst_reg').length,
       foodLicense: totalDeadlines.filter(d => d.origin === 'food_license').length
     };
   }, [totalDeadlines]);
@@ -205,6 +205,9 @@ export const Reminders: React.FC = () => {
           filedDate: new Date().toISOString().split('T')[0] 
         });
         toast.success(`Notice response for "${item.client}" marked as filed`);
+      } else if (item.origin === 'gst_reg') {
+        await api.saveGSTRegistration({ id: item.id, status: 'Reply Filed' });
+        toast.success(`GST Registration query for "${item.client}" marked as Reply Filed`);
       } else if (item.origin === 'food_license') {
         await api.saveFoodLicense({ id: item.id, status: 'Completed' });
         toast.success(`Food License for "${item.client}" marked as completed`);
@@ -247,7 +250,13 @@ export const Reminders: React.FC = () => {
       if (item.origin === 'work') {
         await api.saveMiscWork({ id: item.id, startDate: newDateStr });
       } else if (item.origin === 'litigation') {
-        await api.saveLitigationRecord({ id: item.id, dueDate: newDateStr });
+        if (item.rawRecord?.status === 'Filed' && item.rawRecord?.hearingDate) {
+          await api.saveLitigationRecord({ id: item.id, hearingDate: newDateStr });
+        } else {
+          await api.saveLitigationRecord({ id: item.id, dueDate: newDateStr });
+        }
+      } else if (item.origin === 'gst_reg') {
+        await api.saveGSTRegistration({ id: item.id, dueDate: newDateStr });
       } else if (item.origin === 'food_license') {
         await api.saveFoodLicense({ id: item.id, dueDate: newDateStr });
       }

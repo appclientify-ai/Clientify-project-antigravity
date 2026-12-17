@@ -95,7 +95,10 @@ const GSTRegistration: React.FC = () => {
       pending: registrations.filter(r => r.status === 'Pending').length,
       dataRequested: registrations.filter(r => r.status === 'Data Requested').length,
       inProgress: registrations.filter(r => r.status === 'In Progress').length,
+      trnGenerated: registrations.filter(r => r.status === 'TRN Generated').length,
       arnGenerated: registrations.filter(r => r.status === 'ARN Generated').length,
+      queryRaised: registrations.filter(r => r.status === 'Query Raised').length,
+      replyFiled: registrations.filter(r => r.status === 'Reply Filed').length,
       completed: registrations.filter(r => r.status === 'Completed').length,
       rejected: registrations.filter(r => r.status === 'Rejected').length
     };
@@ -104,10 +107,13 @@ const GSTRegistration: React.FC = () => {
   const filterOptions = [
     { value: 'All', label: 'All Applications', shortLabel: 'Total', count: stats.total, dot: 'bg-indigo-500' },
     { value: 'Pending', label: 'Pending', shortLabel: 'Pending', count: stats.pending, dot: 'bg-slate-400' },
+    { value: 'TRN Generated', label: 'TRN Generated', shortLabel: 'TRN Gen', count: stats.trnGenerated, dot: 'bg-cyan-500' },
     { value: 'Data Requested', label: 'Data Requested', shortLabel: 'Data Req', count: stats.dataRequested, dot: 'bg-blue-500' },
     { value: 'In Progress', label: 'In Progress', shortLabel: 'In Progress', count: stats.inProgress, dot: 'bg-amber-500' },
     { value: 'ARN Generated', label: 'ARN Generated', shortLabel: 'ARN Gen', count: stats.arnGenerated, dot: 'bg-indigo-500' },
-    { value: 'Completed', label: 'Completed', shortLabel: 'Completed', count: stats.completed, dot: 'bg-emerald-500' },
+    { value: 'Query Raised', label: 'Query Raised (REG-03)', shortLabel: 'Query Raised', count: stats.queryRaised, dot: 'bg-orange-500' },
+    { value: 'Reply Filed', label: 'Reply Filed (REG-04)', shortLabel: 'Reply Filed', count: stats.replyFiled, dot: 'bg-violet-500' },
+    { value: 'Completed', label: 'Completed / Approved', shortLabel: 'Completed', count: stats.completed, dot: 'bg-emerald-500' },
     { value: 'Rejected', label: 'Rejected', shortLabel: 'Rejected', count: stats.rejected, dot: 'bg-rose-500' }
   ];
 
@@ -125,7 +131,9 @@ const GSTRegistration: React.FC = () => {
     return list.filter(r => 
       (r.clientName || '').toLowerCase().includes(s) || 
       (r.mobile && String(r.mobile).includes(s)) || 
-      (r.arn && String(r.arn).toLowerCase().includes(s))
+      (r.arn && String(r.arn).toLowerCase().includes(s)) ||
+      (r.trn && String(r.trn).toLowerCase().includes(s)) ||
+      (r.gstin && String(r.gstin).toLowerCase().includes(s))
     ).sort((a, b) => (new Date(b.appDate || 0).getTime() || 0) - (new Date(a.appDate || 0).getTime() || 0));
   }, [registrations, search, statusFilter]);
 
@@ -141,6 +149,12 @@ const GSTRegistration: React.FC = () => {
         return 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/80 hover:bg-emerald-100/80';
       case 'Rejected': 
         return 'bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800/80 hover:bg-rose-100/80';
+      case 'Query Raised':
+        return 'bg-orange-50 text-orange-700 border-orange-200/80 dark:bg-orange-950/40 dark:text-orange-300 dark:border-orange-800/80 hover:bg-orange-100/80';
+      case 'Reply Filed':
+        return 'bg-violet-50 text-violet-700 border-violet-200/80 dark:bg-violet-950/40 dark:text-violet-300 dark:border-violet-800/80 hover:bg-violet-100/80';
+      case 'TRN Generated':
+        return 'bg-cyan-50 text-cyan-700 border-cyan-200/80 dark:bg-cyan-950/40 dark:text-cyan-300 dark:border-cyan-800/80 hover:bg-cyan-100/80';
       case 'In Progress': 
         return 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/80 hover:bg-amber-100/80';
       case 'ARN Generated': 
@@ -156,6 +170,9 @@ const GSTRegistration: React.FC = () => {
     switch (st) {
       case 'Completed': return 'bg-emerald-500';
       case 'Rejected': return 'bg-rose-500';
+      case 'Query Raised': return 'bg-orange-500';
+      case 'Reply Filed': return 'bg-violet-500';
+      case 'TRN Generated': return 'bg-cyan-500';
       case 'In Progress': return 'bg-amber-500';
       case 'ARN Generated': return 'bg-indigo-500';
       case 'Data Requested': return 'bg-blue-500';
@@ -337,7 +354,7 @@ const GSTRegistration: React.FC = () => {
                             <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 border-b border-slate-100 dark:border-slate-800 mb-0.5">
                               Update Status
                             </div>
-                            {(['Pending', 'Data Requested', 'In Progress', 'ARN Generated', 'Completed', 'Rejected'] as GSTRegistrationStatus[]).map(st => (
+                            {(['Pending', 'TRN Generated', 'Data Requested', 'In Progress', 'ARN Generated', 'Query Raised', 'Reply Filed', 'Completed', 'Rejected'] as GSTRegistrationStatus[]).map(st => (
                               <button 
                                 key={st} 
                                 type="button"
@@ -414,7 +431,7 @@ const GSTRegistration: React.FC = () => {
                   <th className="px-3 py-2 text-center min-w-[160px] whitespace-nowrap">
                     <div className="flex justify-center flex-col items-center">
                       <TableFilter label="Status" isActive={statusFilter !== 'All'} onClear={() => setStatusFilter('All')}>
-                        {['All', 'Pending', 'Data Requested', 'In Progress', 'ARN Generated', 'Completed', 'Rejected'].map(st => (
+                        {['All', 'Pending', 'TRN Generated', 'Data Requested', 'In Progress', 'ARN Generated', 'Query Raised', 'Reply Filed', 'Completed', 'Rejected'].map(st => (
                           <button 
                             key={st} 
                             type="button"
@@ -459,9 +476,24 @@ const GSTRegistration: React.FC = () => {
                         <p className="font-bold text-slate-900 dark:text-white uppercase leading-snug truncate max-w-[240px]" title={rec.clientName}>
                           {rec.clientName}
                         </p>
-                        <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase mt-0.5 font-medium">
-                          {rec.arn ? 'Tracking Active' : 'Application Stage'}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400 uppercase mt-0.5 font-medium">
+                          <span>{rec.arn ? 'Tracking Active' : 'Application Stage'}</span>
+                          {rec.trn && (
+                            <span className="font-mono font-bold text-cyan-700 dark:text-cyan-400 bg-cyan-50 dark:bg-cyan-950/50 px-1.5 rounded">
+                              TRN: {rec.trn}
+                            </span>
+                          )}
+                          {rec.gstin && (
+                            <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/50 px-1.5 rounded">
+                              GSTIN: {rec.gstin}
+                            </span>
+                          )}
+                          {rec.dueDate && rec.status === 'Query Raised' && (
+                            <span className="font-mono font-bold text-orange-700 dark:text-orange-400 bg-orange-50 dark:bg-orange-950/50 px-1.5 rounded">
+                              Due: {formatDate(rec.dueDate)}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-3 py-2 font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap font-mono">
                         {rec.mobile || '---'}
@@ -495,7 +527,7 @@ const GSTRegistration: React.FC = () => {
                             <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 border-b border-slate-100 dark:border-slate-800 mb-0.5">
                               Update Status
                             </div>
-                            {(['Pending', 'Data Requested', 'In Progress', 'ARN Generated', 'Completed', 'Rejected'] as GSTRegistrationStatus[]).map(st => (
+                            {(['Pending', 'TRN Generated', 'Data Requested', 'In Progress', 'ARN Generated', 'Query Raised', 'Reply Filed', 'Completed', 'Rejected'] as GSTRegistrationStatus[]).map(st => (
                               <button 
                                 key={st} 
                                 type="button"
