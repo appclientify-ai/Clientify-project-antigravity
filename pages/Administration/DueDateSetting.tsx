@@ -403,7 +403,12 @@ export const DueDateSetting: React.FC<DueDateSettingProps> = ({ onViewChange }) 
           api.getAppData(STORAGE_KEY),
           api.getAppData(EXTENSIONS_STORAGE_KEY)
         ]);
-        if (savedDates) setDates(savedDates);
+        if (savedDates) {
+          setDates(savedDates);
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(savedDates));
+          } catch {}
+        }
         if (savedExtensions) setExtensions(savedExtensions);
       } catch (e) {
         console.error('Failed to load compliance dates/extensions:', e);
@@ -458,6 +463,9 @@ export const DueDateSetting: React.FC<DueDateSettingProps> = ({ onViewChange }) 
     });
 
     setDates(finalDates);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(finalDates));
+    } catch {}
     try {
       await Promise.all([
         api.patchAppData(STORAGE_KEY, Object.fromEntries(Object.entries(finalDates).map(([k, v]) => [`data.${k}`, v]))),

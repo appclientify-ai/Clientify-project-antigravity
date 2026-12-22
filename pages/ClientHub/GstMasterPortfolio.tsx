@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatDate, getSectorGroupLabel, getClientColorTheme, exportToCSV } from '../../exportUtils';
 import { Client } from '../../types.ts';
 import { api } from '../../services/api.ts';
+import { openGstSearchTaxpayerPage } from '../../services/extensionPasswordSync';
 import GSTClientFormModal from '../Clientform/GSTClientFormModal.tsx';
 import GSTPortalLoginModal from '../../components/GSTPortalLoginModal';
 import { GSTCertificateModal } from '../../components/GSTCertificateModal';
@@ -26,9 +27,9 @@ interface GstMasterPortfolioProps {
   onDataChange?: () => void;
 }
 
-const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({ 
+const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
   clients: propClients,
-  externalSearch = '', 
+  externalSearch = '',
   quickFilter = 'All',
   viewMode = 'table',
   authorityFilter = 'All',
@@ -163,11 +164,11 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
     let list = (clients || []).filter(c => {
       if (!c) return false;
       const safeString = (val: any) => typeof val === 'string' ? val.toLowerCase() : String(val || '').toLowerCase();
-      
-      return safeString(c.legalName).includes(s) || 
-             safeString(c.tradeName).includes(s) ||
-             safeString(c.gstProfile?.gstin).includes(s) ||
-             safeString(c.mobile).includes(s);
+
+      return safeString(c.legalName).includes(s) ||
+        safeString(c.tradeName).includes(s) ||
+        safeString(c.gstProfile?.gstin).includes(s) ||
+        safeString(c.mobile).includes(s);
     });
 
     // Handle Quick Filter Pill
@@ -228,9 +229,9 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
       groups[sector].push(c);
     });
     const sortedKeys = Object.keys(groups).sort((a, b) => {
-       if (a.startsWith('Uncategorized')) return 1;
-       if (b.startsWith('Uncategorized')) return -1;
-       return (a || '').localeCompare(b || '', undefined, { numeric: true, sensitivity: 'base' });
+      if (a.startsWith('Uncategorized')) return 1;
+      if (b.startsWith('Uncategorized')) return -1;
+      return (a || '').localeCompare(b || '', undefined, { numeric: true, sensitivity: 'base' });
     });
 
     return sortedKeys.map(k => {
@@ -294,7 +295,7 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
 
   const handleBulkCopyCreds = () => {
     if (selectedClientsList.length === 0) return;
-    const credsText = selectedClientsList.map(c => 
+    const credsText = selectedClientsList.map(c =>
       `Entity: ${c.tradeName || c.legalName}\nGSTIN: ${c.gstProfile?.gstin || 'N/A'}\nUser ID: ${c.gstProfile?.username || 'N/A'}\nPassword: ${c.gstProfile?.password || 'N/A'}`
     ).join('\n---------------------\n');
 
@@ -307,8 +308,8 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
   const handleBulkExportCSV = () => {
     if (selectedClientsList.length === 0) return;
     const headers = [
-      "Trade Name", "Legal Name", "Mobile", "Email", "Address", "GSTIN", "PAN", 
-      "Portal User ID", "Portal Password", "Constitution", "Registration Date", 
+      "Trade Name", "Legal Name", "Mobile", "Email", "Address", "GSTIN", "PAN",
+      "Portal User ID", "Portal Password", "Constitution", "Registration Date",
       "Category", "Filing Frequency", "Status"
     ];
 
@@ -352,7 +353,7 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
     setShareText(text);
     setIsShareModalOpen(true);
   };
-  
+
   const proceedShare = () => {
     const final = shareText + (selectedNote ? '\n\n*Note:*\n' + selectedNote : '');
     window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(final)}`, '_blank');
@@ -383,20 +384,20 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                 title: `GST Certificate - ${client.tradeName || client.legalName}`,
                 text: `Form GST REG-06 Certificate for ${client.tradeName || client.legalName} (GSTIN: ${client.gstProfile?.gstin || ''})`,
                 files: [file]
-              }).catch(() => {});
+              }).catch(() => { });
             }
           })
-          .catch(() => {});
+          .catch(() => { });
       }
 
       // Open WhatsApp chat ready to attach the downloaded PDF
       const cleanPhone = (client.mobile || '').replace(/\D/g, '');
       const phoneParam = cleanPhone.length >= 10 ? (cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone) : '';
       const whatsappMsg = `*FORM GST REG-06 REGISTRATION CERTIFICATE*\nEntity: ${client.tradeName || client.legalName}\nGSTIN: ${client.gstProfile?.gstin || 'N/A'}\n\n[Official GST Certificate PDF has been downloaded to device - please attach to this chat]`;
-      const whatsappUrl = phoneParam 
+      const whatsappUrl = phoneParam
         ? `https://api.whatsapp.com/send?phone=${phoneParam}&text=${encodeURIComponent(whatsappMsg)}`
         : `https://api.whatsapp.com/send?text=${encodeURIComponent(whatsappMsg)}`;
-      
+
       window.open(whatsappUrl, '_blank');
       toast.success(`GST Certificate PDF downloaded & WhatsApp opened for ${client.tradeName || client.legalName}`);
     } else {
@@ -443,18 +444,17 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
               const isSelected = selectedClientIds.has(client.id);
 
               return (
-                <div 
+                <div
                   key={client.id}
-                  className={`bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl border rounded-2xl p-4 flex flex-col justify-between transition-all relative hover:shadow-md animate-in fade-in duration-200 ${
-                    isSelected 
-                      ? 'border-indigo-600 bg-indigo-50/20 dark:bg-indigo-950/20 ring-2 ring-indigo-500/20' 
+                  className={`bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl border rounded-2xl p-4 flex flex-col justify-between transition-all relative hover:shadow-md animate-in fade-in duration-200 ${isSelected
+                      ? 'border-indigo-600 bg-indigo-50/20 dark:bg-indigo-950/20 ring-2 ring-indigo-500/20'
                       : 'border-slate-200/80 dark:border-slate-800/80 hover:border-indigo-300 dark:hover:border-indigo-700'
-                  }`}
+                    }`}
                 >
                   <div className="flex items-start justify-between gap-2 mb-2">
                     <div className="flex items-center gap-2">
-                      <input 
-                        type="checkbox" 
+                      <input
+                        type="checkbox"
                         checked={isSelected}
                         onChange={() => toggleSelectRow(client.id)}
                         className="h-4 w-4 rounded border-slate-300 dark:border-slate-700 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
@@ -464,12 +464,11 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                       </span>
                     </div>
                     <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[10px] font-medium tracking-tight border ${theme.clientStatusBadgeClass}`}>
-                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                        client.status === 'Litigation' ? 'bg-purple-500' :
-                        client.status === 'Suspended' ? 'bg-amber-500' :
-                        client.status === 'Inactive' ? 'bg-slate-400' :
-                        'bg-emerald-500'
-                      }`} />
+                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${client.status === 'Litigation' ? 'bg-purple-500' :
+                          client.status === 'Suspended' ? 'bg-amber-500' :
+                            client.status === 'Inactive' ? 'bg-slate-400' :
+                              'bg-emerald-500'
+                        }`} />
                       <span>{client.status}</span>
                     </span>
                   </div>
@@ -493,7 +492,7 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                           {client.gstProfile?.gstin || '---'}
                         </span>
                         {client.gstProfile?.gstin && (
-                          <button 
+                          <button
                             type="button"
                             onClick={() => {
                               if (navigator.clipboard) {
@@ -535,7 +534,7 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                     >
                       <span>🔐 GST Portal</span>
                     </button>
-                    <button 
+                    <button
                       type="button"
                       onClick={() => handleViewProfile(client)}
                       className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-50 dark:hover:bg-slate-750 transition-all flex items-center justify-center gap-1 text-xs font-medium shadow-2xs cursor-pointer active:scale-95"
@@ -547,14 +546,13 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                       </svg>
                       <span>View</span>
                     </button>
-                    <button 
+                    <button
                       type="button"
                       onClick={(e) => openActionsMenu(e, client)}
-                      className={`h-8 w-8 rounded-lg border transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 ${
-                        activeActionsId === client.id 
-                          ? 'bg-slate-900 text-white dark:bg-indigo-600 border-slate-900 dark:border-indigo-600' 
+                      className={`h-8 w-8 rounded-lg border transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 ${activeActionsId === client.id
+                          ? 'bg-slate-900 text-white dark:bg-indigo-600 border-slate-900 dark:border-indigo-600'
                           : 'bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-750 border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                      }`}
+                        }`}
                       title="More Options"
                     >
                       <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -573,8 +571,8 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
             <thead className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md border-b border-slate-200/90 dark:border-slate-700/90 shadow-2xs">
               <tr className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 select-none">
                 <th className="px-3 py-3 w-12 text-center whitespace-nowrap">#</th>
-                
-                <th 
+
+                <th
                   onClick={() => handleSort('tradeName')}
                   className="px-3 py-3 cursor-pointer hover:bg-slate-100/80 dark:hover:bg-slate-700/80 transition-colors min-w-[170px]"
                 >
@@ -584,7 +582,7 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                   </div>
                 </th>
 
-                <th 
+                <th
                   onClick={() => handleSort('legalName')}
                   className="px-3 py-3 cursor-pointer hover:bg-slate-100/80 dark:hover:bg-slate-700/80 transition-colors min-w-[160px]"
                 >
@@ -594,7 +592,7 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                   </div>
                 </th>
 
-                <th 
+                <th
                   onClick={() => handleSort('gstin')}
                   className="px-3 py-3 cursor-pointer hover:bg-slate-100/80 dark:hover:bg-slate-700/80 transition-colors whitespace-nowrap min-w-[160px]"
                 >
@@ -610,18 +608,17 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                   <div className="flex items-center gap-1.5">
                     <span>GST Status</span>
                     <div className="relative inline-block">
-                      <button 
+                      <button
                         ref={statusFilterBtnRef}
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           setActiveFilterMenu(prev => prev === 'status' ? null : 'status');
-                        }} 
-                        className={`h-5 w-5 rounded-md border flex items-center justify-center transition-all cursor-pointer relative ${
-                          statusFilter !== 'All' 
-                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs' 
+                        }}
+                        className={`h-5 w-5 rounded-md border flex items-center justify-center transition-all cursor-pointer relative ${statusFilter !== 'All'
+                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
                             : 'bg-white dark:bg-slate-700 border-slate-200 dark:border-slate-600 text-slate-500 hover:text-indigo-600 hover:border-indigo-400'
-                        }`}
+                          }`}
                         title={`Filter by GST Status (Current: ${statusFilter})`}
                       >
                         <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -633,7 +630,7 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                       </button>
 
                       {activeFilterMenu === 'status' && (
-                        <div 
+                        <div
                           ref={filterMenuRef}
                           onClick={e => e.stopPropagation()}
                           className="absolute right-0 top-full mt-1.5 w-44 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl z-[100] p-1.5 animate-in zoom-in-95 origin-top-right text-left backdrop-blur-xl normal-case font-normal"
@@ -642,13 +639,12 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                             Filter GST Status
                           </div>
                           {['All', 'Active', 'Suspended', 'Closed'].map(f => (
-                            <button 
-                              key={f} 
+                            <button
+                              key={f}
                               type="button"
-                              onClick={() => { setStatusFilter(f); setActiveFilterMenu(null); }} 
-                              className={`w-full text-left px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors flex items-center justify-between cursor-pointer ${
-                                statusFilter === f ? 'bg-indigo-600 text-white font-semibold' : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
-                              }`}
+                              onClick={() => { setStatusFilter(f); setActiveFilterMenu(null); }}
+                              className={`w-full text-left px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors flex items-center justify-between cursor-pointer ${statusFilter === f ? 'bg-indigo-600 text-white font-semibold' : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+                                }`}
                             >
                               <span>{f === 'All' ? 'All Status' : f === 'Closed' ? 'Cancelled' : f}</span>
                               {statusFilter === f && <span>✓</span>}
@@ -664,18 +660,17 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                   <div className="flex items-center gap-1.5">
                     <span>Relationship</span>
                     <div className="relative inline-block">
-                      <button 
+                      <button
                         ref={relFilterBtnRef}
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           setActiveFilterMenu(prev => prev === 'rel' ? null : 'rel');
-                        }} 
-                        className={`h-5 w-5 rounded-md border flex items-center justify-center transition-all cursor-pointer relative ${
-                          relFilter !== 'All' 
-                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs' 
+                        }}
+                        className={`h-5 w-5 rounded-md border flex items-center justify-center transition-all cursor-pointer relative ${relFilter !== 'All'
+                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
                             : 'bg-white dark:bg-slate-700 border-slate-200 dark:border-slate-600 text-slate-500 hover:text-indigo-600 hover:border-indigo-400'
-                        }`}
+                          }`}
                         title={`Filter by Relationship (Current: ${relFilter})`}
                       >
                         <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -687,7 +682,7 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                       </button>
 
                       {activeFilterMenu === 'rel' && (
-                        <div 
+                        <div
                           ref={filterMenuRef}
                           onClick={e => e.stopPropagation()}
                           className="absolute right-0 top-full mt-1.5 w-48 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl z-[100] p-1.5 animate-in zoom-in-95 origin-top-right text-left backdrop-blur-xl normal-case font-normal"
@@ -696,13 +691,12 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                             Filter Relationship
                           </div>
                           {['All', 'Active', 'Litigation', 'Suspended', 'Inactive'].map(f => (
-                            <button 
-                              key={f} 
+                            <button
+                              key={f}
                               type="button"
-                              onClick={() => { setRelFilter(f); setActiveFilterMenu(null); }} 
-                              className={`w-full text-left px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors flex items-center justify-between cursor-pointer ${
-                                relFilter === f ? 'bg-indigo-600 text-white font-semibold' : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
-                              }`}
+                              onClick={() => { setRelFilter(f); setActiveFilterMenu(null); }}
+                              className={`w-full text-left px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors flex items-center justify-between cursor-pointer ${relFilter === f ? 'bg-indigo-600 text-white font-semibold' : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+                                }`}
                             >
                               <span>{f === 'All' ? 'All Relationship' : f}</span>
                               {relFilter === f && <span>✓</span>}
@@ -747,11 +741,10 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                       const isSelected = selectedClientIds.has(client.id);
 
                       return (
-                        <tr 
-                          key={client.id} 
-                          className={`transition-colors duration-150 group border-b border-slate-100 dark:border-slate-800/60 last:border-0 hover:bg-slate-50/70 dark:hover:bg-slate-800/50 ${
-                            isSelected ? 'bg-indigo-50/40 dark:bg-indigo-950/30' : theme.rowClass
-                          }`}
+                        <tr
+                          key={client.id}
+                          className={`transition-colors duration-150 group border-b border-slate-100 dark:border-slate-800/60 last:border-0 hover:bg-slate-50/70 dark:hover:bg-slate-800/50 ${isSelected ? 'bg-indigo-50/40 dark:bg-indigo-950/30' : theme.rowClass
+                            }`}
                         >
                           {/* S.No. */}
                           <td className="px-3 py-2.5 font-mono tabular-nums text-xs font-medium text-slate-400 dark:text-slate-500 w-12 text-center whitespace-nowrap">
@@ -779,16 +772,9 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                               <span className="tracking-wider uppercase text-xs font-semibold font-mono tabular-nums text-indigo-600 dark:text-indigo-400">
                                 {client.gstProfile?.gstin}
                               </span>
-                              <button 
+                              <button
                                 type="button"
-                                onClick={() => { 
-                                  if (navigator.clipboard) {
-                                    navigator.clipboard.writeText(client.gstProfile?.gstin || '').then(() => { 
-                                      toast.success('GSTIN Copied!'); 
-                                      window.open('https://services.gst.gov.in/services/searchtp', '_blank'); 
-                                    });
-                                  }
-                                }}
+                                onClick={() => openGstSearchTaxpayerPage(client.gstProfile?.gstin)}
                                 className="h-5 w-5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-600 hover:text-white dark:hover:bg-indigo-500 transition-all flex items-center justify-center opacity-0 group-hover/gstin:opacity-100 shadow-xs border border-indigo-100 dark:border-indigo-900 cursor-pointer"
                                 title="Copy & Verify on GST Portal"
                               >
@@ -805,11 +791,10 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                           {/* GST Status */}
                           <td className="px-3 py-2.5 whitespace-nowrap min-w-[125px]">
                             <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-medium tracking-tight border ${theme.gstStatusBadgeClass}`}>
-                              <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                                (client.gstProfile?.gstStatus === 'Closed' || client.gstProfile?.gstStatus === 'Cancelled') ? 'bg-rose-500' :
-                                client.gstProfile?.gstStatus === 'Suspended' ? 'bg-amber-500' :
-                                'bg-emerald-500'
-                              }`} />
+                              <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${(client.gstProfile?.gstStatus === 'Closed' || client.gstProfile?.gstStatus === 'Cancelled') ? 'bg-rose-500' :
+                                  client.gstProfile?.gstStatus === 'Suspended' ? 'bg-amber-500' :
+                                    'bg-emerald-500'
+                                }`} />
                               <span>{(client.gstProfile?.gstStatus === 'Closed' || client.gstProfile?.gstStatus === 'Cancelled') ? 'Cancelled' : (client.gstProfile?.gstStatus || 'Active')}</span>
                             </span>
                           </td>
@@ -817,12 +802,11 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                           {/* Relationship */}
                           <td className="px-3 py-2.5 whitespace-nowrap min-w-[130px]">
                             <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-medium tracking-tight border ${theme.clientStatusBadgeClass}`}>
-                              <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                                client.status === 'Litigation' ? 'bg-purple-500' :
-                                client.status === 'Suspended' ? 'bg-amber-500' :
-                                client.status === 'Inactive' ? 'bg-slate-400' :
-                                'bg-emerald-500'
-                              }`} />
+                              <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${client.status === 'Litigation' ? 'bg-purple-500' :
+                                  client.status === 'Suspended' ? 'bg-amber-500' :
+                                    client.status === 'Inactive' ? 'bg-slate-400' :
+                                      'bg-emerald-500'
+                                }`} />
                               <span>{client.status}</span>
                             </span>
                           </td>
@@ -844,7 +828,7 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                                 <span>🔐</span>
                                 <span>Login</span>
                               </button>
-                              <button 
+                              <button
                                 type="button"
                                 onClick={() => handleViewProfile(client)}
                                 className="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-50 dark:hover:bg-slate-750 transition-all flex items-center gap-1 shadow-2xs cursor-pointer text-xs font-medium active:scale-95"
@@ -856,15 +840,14 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
                                 </svg>
                                 <span>View</span>
                               </button>
-                              
-                              <button 
+
+                              <button
                                 type="button"
                                 onClick={(e) => openActionsMenu(e, client)}
-                                className={`h-7 w-7 rounded-lg border transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 ${
-                                  activeActionsId === client.id 
-                                    ? 'bg-slate-900 text-white dark:bg-indigo-600 border-slate-900 dark:border-indigo-600' 
+                                className={`h-7 w-7 rounded-lg border transition-all flex items-center justify-center shadow-2xs cursor-pointer active:scale-95 ${activeActionsId === client.id
+                                    ? 'bg-slate-900 text-white dark:bg-indigo-600 border-slate-900 dark:border-indigo-600'
                                     : 'bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-750 border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                                }`}
+                                  }`}
                                 title="More Actions"
                               >
                                 <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -893,7 +876,7 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
             <span className="text-[calc(var(--app-font-size)-1.5px)] font-bold uppercase tracking-wider text-slate-300">Selected</span>
           </div>
 
-          <button 
+          <button
             type="button"
             onClick={handleBulkCopyCreds}
             className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-indigo-600 text-white text-[var(--app-font-size)] font-bold uppercase tracking-wider transition-colors flex items-center gap-1.5 cursor-pointer"
@@ -902,7 +885,7 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
             <span>📋 Copy Credentials</span>
           </button>
 
-          <button 
+          <button
             type="button"
             onClick={handleBulkExportCSV}
             className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-emerald-600 text-white text-[var(--app-font-size)] font-bold uppercase tracking-wider transition-colors flex items-center gap-1.5 cursor-pointer"
@@ -912,7 +895,7 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
           </button>
 
           <div className="relative">
-            <button 
+            <button
               type="button"
               onClick={() => setIsBulkStatusMenuOpen(!isBulkStatusMenuOpen)}
               className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-600 text-white text-[var(--app-font-size)] font-bold uppercase tracking-wider transition-colors flex items-center gap-1.5 cursor-pointer"
@@ -936,7 +919,7 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
             )}
           </div>
 
-          <button 
+          <button
             type="button"
             onClick={() => setSelectedClientIds(new Set())}
             className="p-1 hover:bg-slate-800 rounded-lg text-slate-400 hover:text-white transition-colors cursor-pointer"
@@ -951,16 +934,16 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
       {activeActionsId && selectedClient && typeof document !== 'undefined' && createPortal(
         <div className="fixed inset-0 z-[999998] flex items-center justify-end p-3 sm:p-6 pointer-events-none">
           {/* Dismiss Backdrop */}
-          <div 
+          <div
             className="fixed inset-0 bg-slate-950/20 backdrop-blur-[2px] pointer-events-auto animate-in fade-in duration-150"
             onClick={(e) => {
               e.stopPropagation();
               setActiveActionsId(null);
-            }} 
+            }}
           />
 
           {/* Action Options Panel in Right Side Center */}
-          <div 
+          <div
             ref={actionsRef}
             onClick={(e) => e.stopPropagation()}
             className="relative pointer-events-auto w-80 max-w-[calc(100vw-24px)] max-h-[calc(100vh-32px)] flex flex-col bg-white/98 dark:bg-slate-900/98 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl z-[999999] text-left backdrop-blur-2xl animate-in fade-in slide-in-from-right-4 duration-200 ring-1 ring-black/5 dark:ring-white/10 overflow-hidden"
@@ -994,12 +977,12 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
             {/* Scrollable Action Buttons */}
             <div className="overflow-y-auto p-2 space-y-1 no-scrollbar flex-1">
               {/* View Complete Profile Dossier */}
-              <button 
+              <button
                 type="button"
-                onClick={() => { 
-                  handleViewProfile(selectedClient!); 
-                  setActiveActionsId(null); 
-                }} 
+                onClick={() => {
+                  handleViewProfile(selectedClient!);
+                  setActiveActionsId(null);
+                }}
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-8 w-8 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 group-hover:bg-white dark:group-hover:bg-slate-800 shadow-xs text-base font-bold shrink-0">
@@ -1012,12 +995,12 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
               </button>
 
               {/* Edit / Modify Client Form */}
-              <button 
+              <button
                 type="button"
-                onClick={() => { 
-                  setIsEditModalOpen(true); 
-                  setActiveActionsId(null); 
-                }} 
+                onClick={() => {
+                  setIsEditModalOpen(true);
+                  setActiveActionsId(null);
+                }}
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/30 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-8 w-8 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 text-base shrink-0">
@@ -1032,12 +1015,12 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
               <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
 
               {/* View / Download Certificate Modal - ONLY REG-06 option */}
-              <button 
+              <button
                 type="button"
                 onClick={() => {
                   setIsCertModalOpen(true);
                   setActiveActionsId(null);
-                }} 
+                }}
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/30 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 text-sm shrink-0">
@@ -1058,9 +1041,9 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
               </div>
 
               {/* 1. GST Portal */}
-              <button 
+              <button
                 type="button"
-                onClick={() => { setLoginToolClient(selectedClient!); setLoginPortalType('gst'); setIsLoginBoxOpen(true); setActiveActionsId(null); }} 
+                onClick={() => { setLoginToolClient(selectedClient!); setLoginPortalType('gst'); setIsLoginBoxOpen(true); setActiveActionsId(null); }}
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 text-xs shrink-0">🔐</div>
@@ -1071,9 +1054,9 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
               </button>
 
               {/* 2. E-Way Bill */}
-              <button 
+              <button
                 type="button"
-                onClick={() => { setLoginToolClient(selectedClient!); setLoginPortalType('eway'); setIsLoginBoxOpen(true); setActiveActionsId(null); }} 
+                onClick={() => { setLoginToolClient(selectedClient!); setLoginPortalType('eway'); setIsLoginBoxOpen(true); setActiveActionsId(null); }}
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 text-xs shrink-0">🚚</div>
@@ -1084,9 +1067,9 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
               </button>
 
               {/* 3. GSTAT Portal */}
-              <button 
+              <button
                 type="button"
-                onClick={() => { setLoginToolClient(selectedClient!); setLoginPortalType('gstat'); setIsLoginBoxOpen(true); setActiveActionsId(null); }} 
+                onClick={() => { setLoginToolClient(selectedClient!); setLoginPortalType('gstat'); setIsLoginBoxOpen(true); setActiveActionsId(null); }}
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-amber-50 dark:bg-amber-950/60 flex items-center justify-center text-amber-600 dark:text-amber-400 text-xs shrink-0">⚖️</div>
@@ -1099,25 +1082,25 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
               <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
 
               {/* Share Credentials & Profile */}
-              <button 
+              <button
                 type="button"
                 onClick={() => {
                   setIsCredentialShareModalOpen(true);
                   setActiveActionsId(null);
-                }} 
+                }}
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 text-xs shrink-0">🔑</div>
                 <span className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">Share Login Credentials</span>
               </button>
 
-              <button 
+              <button
                 type="button"
-                onClick={() => { 
+                onClick={() => {
                   const fullText = `*Client Details*\nTrade Name: ${selectedClient!.tradeName || 'N/A'}\nLegal Name: ${selectedClient!.legalName || 'N/A'}\nMobile: ${selectedClient!.mobile || 'N/A'}\nEmail: ${selectedClient!.email || 'N/A'}\n\n*GST Details*\nGSTIN: ${selectedClient!.gstProfile?.gstin || 'N/A'}\nStatus: ${selectedClient!.gstProfile?.gstStatus || 'N/A'}\nReg Type: ${selectedClient!.gstProfile?.regType || 'N/A'}\nFiling: ${selectedClient!.gstProfile?.filingFreq || 'N/A'}\nReg Date: ${formatDate(selectedClient!.gstProfile?.regDate)}\nJurisdiction: ${selectedClient!.gstProfile?.jurisdictionType || 'N/A'}\nSector/Range: ${selectedClient!.gstProfile?.sector || selectedClient!.gstProfile?.range || 'N/A'}\n\n*Credentials*\nGST User ID: ${selectedClient!.gstProfile?.username || 'N/A'}\nGST Password: ${selectedClient!.gstProfile?.password || 'N/A'}\n\n*IT Details*\nPAN: ${selectedClient!.itProfile?.pan || 'N/A'}\nIT User ID: ${selectedClient!.itProfile?.username || 'N/A'}\nIT Password: ${selectedClient!.itProfile?.password || 'N/A'}`;
                   handleShareClick(fullText);
-                  setActiveActionsId(null); 
-                }} 
+                  setActiveActionsId(null);
+                }}
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300 text-xs shrink-0">📋</div>
@@ -1127,12 +1110,12 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
               <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
 
               {/* Archive / Status Toggle */}
-              <button 
+              <button
                 type="button"
-                onClick={() => { 
-                  handleArchiveToggle(selectedClient!); 
-                  setActiveActionsId(null); 
-                }} 
+                onClick={() => {
+                  handleArchiveToggle(selectedClient!);
+                  setActiveActionsId(null);
+                }}
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-amber-50 dark:bg-amber-950/60 flex items-center justify-center text-amber-600 dark:text-amber-400 text-xs shrink-0">🗄️</div>
@@ -1142,14 +1125,14 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
               </button>
 
               {/* Delete Client */}
-              <button 
+              <button
                 type="button"
-                onClick={() => { 
+                onClick={() => {
                   if (confirm(`Permanently delete "${selectedClient!.tradeName || selectedClient!.legalName}" from vault?`)) {
-                    api.deleteClient(selectedClient!.id).then(handleDataChange); 
+                    api.deleteClient(selectedClient!.id).then(handleDataChange);
                   }
-                  setActiveActionsId(null); 
-                }} 
+                  setActiveActionsId(null);
+                }}
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl transition-colors text-left group cursor-pointer"
               >
                 <div className="h-7 w-7 rounded-lg bg-rose-50 dark:bg-rose-950/60 flex items-center justify-center text-rose-500 dark:text-rose-400 text-xs shrink-0">🗑️</div>
@@ -1174,17 +1157,17 @@ const GstMasterPortfolioContent: React.FC<GstMasterPortfolioProps> = ({
               onChange={(e) => setSelectedNote(e.target.value)}
             />
             <div className="flex gap-2 overflow-x-auto no-scrollbar mb-5">
-               {(() => {
-                 try {
-                   const saved = localStorage.getItem('clientify_custom_templates');
-                   const templates = saved ? JSON.parse(saved) : [];
-                   return (templates || []).map((t: any, i: number) => (
-                     <button key={i} onClick={() => setSelectedNote(t.text)} className="shrink-0 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors">{t.label}</button>
-                   ));
-                 } catch (e) {
-                   return null;
-                 }
-               })()}
+              {(() => {
+                try {
+                  const saved = localStorage.getItem('clientify_custom_templates');
+                  const templates = saved ? JSON.parse(saved) : [];
+                  return (templates || []).map((t: any, i: number) => (
+                    <button key={i} onClick={() => setSelectedNote(t.text)} className="shrink-0 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors">{t.label}</button>
+                  ));
+                } catch (e) {
+                  return null;
+                }
+              })()}
             </div>
             <div className="flex gap-3">
               <button onClick={() => setIsShareModalOpen(false)} className="flex-1 py-2.5 text-slate-600 dark:text-slate-400 font-semibold text-xs border border-slate-200 dark:border-slate-700 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer">Cancel</button>

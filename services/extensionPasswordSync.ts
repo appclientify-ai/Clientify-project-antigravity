@@ -197,7 +197,9 @@ export function registerExtensionPortalListeners(): () => void {
     }
 
     if (
-      (msg.type === 'CLIENTIFY_EXTENSION_RESULT' || msg.type === 'CLIENTIFY_EXTENSION_NOTICE_RESULT') &&
+      (msg.type === 'CLIENTIFY_EXTENSION_RESULT' ||
+        msg.type === 'CLIENTIFY_EXTENSION_NOTICE_RESULT' ||
+        msg.type === 'CLIENTIFY_EXTENSION_TURNOVER_RESULT') &&
       msg.extracted?.updatedPassword
     ) {
       saveUpdatedPortalPasswordToClient({
@@ -233,4 +235,82 @@ export function registerExtensionPortalListeners(): () => void {
 
   window.addEventListener('message', onMessage);
   return () => window.removeEventListener('message', onMessage);
+}
+
+export const GST_SEARCH_TAXPAYER_URL = 'https://services.gst.gov.in/services/searchtp';
+
+/**
+ * Opens GST Portal Search Taxpayer page and auto-types GSTIN/ARN via Clientify Extension
+ * when available, cleanly falling back to clipboard copy + window.open.
+ */
+export function openGstSearchTaxpayerPage(
+  token?: string,
+  options?: { mode?: 'gstin' | 'arn'; fallbackUrl?: string }
+) {
+  const cleanVal = String(token || '').trim().toUpperCase();
+  const mode = options?.mode === 'arn' ? 'arn' : 'gstin';
+  const targetUrl = options?.fallbackUrl || GST_SEARCH_TAXPAYER_URL;
+
+  if (cleanVal && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(cleanVal).catch(() => {});
+  }
+
+  const extDetected =
+    typeof document !== 'undefined' && Boolean(document.documentElement?.dataset?.clientifyExtVersion);
+
+  if (extDetected && cleanVal && targetUrl === GST_SEARCH_TAXPAYER_URL && typeof window !== 'undefined') {
+    const reqId = `gst_srch_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    let settled = false;
+    const onAck = (ev: MessageEvent) => {
+      if (ev.source !== window || !ev.data || typeof ev.data !== 'object') return;
+      if (ev.data.type === 'CLIENTIFY_EXTENSION_GST_SEARCH_ACK' && (!ev.data.requestId || ev.data.requestId === reqId)) {
+        settled = true;
+        window.removeEventListener('message', onAck);
+        toast.success(
+          mode === 'arn'
+            ? `ARN (${cleanVal}) copied! Opening GST Portal...`
+            : `Opening GST Search & typing GSTIN (${cleanVal})...`
+        );
+      } else if (
+        ev.data.type === 'CLIENTIFY_EXTENSION_GST_SEARCH_ERROR' &&
+        (!ev.data.requestId || ev.data.requestId === reqId)
+      ) {
+        settled = true;
+        window.removeEventListener('message', onAck);
+        toast.success(mode === 'arn' ? 'ARN Copied!' : 'GSTIN Copied!');
+        window.open(targetUrl, '_blank');
+      }
+    };
+    window.addEventListener('message', onAck);
+    window.postMessage(
+      {
+        type: 'CLIENTIFY_EXTENSION_OPEN_GST_SEARCH',
+        requestId: reqId,
+        payload: {
+          gstin: cleanVal,
+          arn: mode === 'arn' ? cleanVal : '',
+          mode,
+        },
+      },
+      '*'
+    );
+    // Fallback if an older extension build hasn't been reloaded yet
+    window.setTimeout(() => {
+      window.removeEventListener('message', onAck);
+      if (!settled) {
+        toast.success(mode === 'arn' ? 'ARN Copied!' : 'GSTIN Copied!');
+        window.open(targetUrl, '_blank');
+      }
+    }, 650);
+    return;
+  }
+
+  if (cleanVal) {
+    toast.success(
+      targetUrl.includes('incometax') ? 'ID Copied!' : mode === 'arn' ? 'ARN Copied!' : 'GSTIN Copied!'
+    );
+  }
+  if (typeof window !== 'undefined') {
+    window.open(targetUrl, '_blank');
+  }
 }

@@ -5,6 +5,7 @@ import { useModuleData } from '../../../hooks/useModuleData.ts';
 import { formatDate } from '../../../exportUtils';
 import { Client, GstReturnLookupResult } from '../../../types';
 import { api } from '../../../services/api.ts';
+import { openGstSearchTaxpayerPage } from '../../../services/extensionPasswordSync';
 import Loader from '../../../components/Loader';
 import GSTViewIcon from '../../../components/GSTViewIcon';
 import GSTClientFormModal from '../../Clientform/GSTClientFormModal.tsx';
@@ -484,7 +485,7 @@ const GSTR4: React.FC = () => {
                       <div className="flex items-center gap-1.5">
                         <span className="text-[10px] font-black text-slate-700 font-mono">{client.gstProfile?.gstin || 'NO GSTIN'}</span>
                         {client.gstProfile?.gstin && (
-                          <button onClick={() => { navigator.clipboard.writeText(client.gstProfile?.gstin || ''); toast.success('GSTIN Copied!'); window.open('https://services.gst.gov.in/services/searchtp', '_blank'); }} className="p-0.5 text-slate-400 hover:text-indigo-600 transition-colors inline-flex" title="Search GSTIN">
+                          <button onClick={() => openGstSearchTaxpayerPage(client.gstProfile?.gstin)} className="p-0.5 text-slate-400 hover:text-indigo-600 transition-colors inline-flex cursor-pointer" title="Search GSTIN">
                             <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
                           </button>
                         )}
@@ -634,7 +635,7 @@ const GSTR4: React.FC = () => {
                             <div className="flex items-center gap-1.5 group/gstin">
                               <span className={`font-semibold tracking-wider font-mono uppercase ${theme.gstinClass}`}>{client.gstProfile?.gstin || '---'}</span>
                               {client.gstProfile?.gstin && (
-                                <button onClick={() => (navigator.clipboard.writeText(client.gstProfile?.gstin || '').then(() => { toast.success('GSTIN Copied!'); window.open('https://services.gst.gov.in/services/searchtp', '_blank'); }))} className="text-slate-400 hover:text-indigo-600 transition-colors shrink-0" title="Search Taxpayer">
+                                <button onClick={() => openGstSearchTaxpayerPage(client.gstProfile?.gstin)} className="text-slate-400 hover:text-indigo-600 transition-colors shrink-0 cursor-pointer" title="Search Taxpayer">
                                   <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
                                 </button>
                               )}

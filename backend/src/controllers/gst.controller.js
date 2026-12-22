@@ -252,6 +252,7 @@ export function mapTaxpayerDetails(raw, requestedGstin) {
     rawCentreJurisdiction,
     jurisdictionType,
     einvoiceStatus: cleanStr(info.einvoiceStatus),
+    aggregateTurnoverSlab: cleanStr(info.aggreTurnOver || info.aggregateTurnover || info.turnOver || ''),
     nba: Array.isArray(info.nba) ? info.nba.map(cleanStr).filter(Boolean) : [],
   };
 }

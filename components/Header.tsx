@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useIsFetching } from '@tanstack/react-query';
 import { 
   Menu, Download, Scale, Settings, LogOut, ChevronDown
@@ -121,15 +122,15 @@ const Header: React.FC<HeaderProps> = ({
   }, [isProfileOpen]);
 
   return (
-    <header className="flex h-16 md:h-18 w-full items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80 bg-white/95 dark:bg-slate-900/95 px-4 md:px-6 backdrop-blur-xl sticky top-0 z-[100] transition-colors">
-      
-      {/* Click outside backdrop for popovers */}
-      {(isProfileOpen || isNotificationOpen) && (
-        <div 
-          className="fixed inset-0 z-[980] bg-slate-950/10 dark:bg-slate-950/30 backdrop-blur-[0.5px]" 
-          onClick={closeAllPopovers} 
-        />
+    <>
+      {(isProfileOpen || isNotificationOpen) && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed inset-0 z-[90] bg-slate-950/15 dark:bg-slate-950/35 backdrop-blur-[0.5px]"
+          onClick={closeAllPopovers}
+        />,
+        document.body
       )}
+      <header className="flex h-16 md:h-18 w-full items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80 bg-white/95 dark:bg-slate-900/95 px-4 md:px-6 backdrop-blur-xl sticky top-0 z-[100] transition-colors">
 
       {/* Left: Menu & View Title */}
       <div className="flex items-center gap-3 md:gap-4 flex-1 min-w-0 pr-2">
@@ -337,6 +338,7 @@ const Header: React.FC<HeaderProps> = ({
 
       </div>
     </header>
+    </>
   );
 };
 

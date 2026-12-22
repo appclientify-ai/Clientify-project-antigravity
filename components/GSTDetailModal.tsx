@@ -1,9 +1,18 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Client, GSTProfile } from '../types';
 import { formatDate } from '../exportUtils';
 import { toast } from 'sonner';
 import { api } from '../services/api';
+import { openGstSearchTaxpayerPage } from '../services/extensionPasswordSync';
+import {
+  evaluateFyTurnoverApplicability,
+  formatInrTurnoverCompact,
+  getClientEligibleTurnoverFys,
+  getDefaultPreviousIndianFy,
+  resolveFyTurnoverEligibility,
+} from '../shared/gstPortalParser';
+import { applyPortalTurnoverExtractionToClient } from '../services/gstr9AutoEnroll';
 import { useQueryClient } from '@tanstack/react-query';
 import GSTPortalLoginModal from './GSTPortalLoginModal';
 import { GSTCertificateModal } from './GSTCertificateModal';
@@ -39,12 +48,31 @@ const GSTDetailModal: React.FC<GSTDetailModalProps> = ({ isOpen, onClose, client
   const [activePortalType, setActivePortalType] = useState<'gst' | 'eway' | 'gstat' | null>(null);
   const [isCertModalOpen, setIsCertModalOpen] = useState(false);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [isFetchingTurnover, setIsFetchingTurnover] = useState(false);
+  const [turnoverStageMsg, setTurnoverStageMsg] = useState('');
+  const activeTurnoverReqIdRef = useRef<string | null>(null);
 
   const queryClient = useQueryClient();
 
   useEffect(() => {
     setLocalClient(client);
   }, [client]);
+
+  const eligibleTurnoverFys = useMemo(
+    () => getClientEligibleTurnoverFys(localClient),
+    [localClient?.id, localClient?.gstProfile?.regDate, localClient?.gstProfile?.cancelDate]
+  );
+
+  const [selectedTurnoverFy, setSelectedTurnoverFy] = useState<string>(() => getDefaultPreviousIndianFy());
+
+  useEffect(() => {
+    if (eligibleTurnoverFys.length === 0) return;
+    setSelectedTurnoverFy(prev => {
+      if (eligibleTurnoverFys.includes(prev)) return prev;
+      const defPrev = getDefaultPreviousIndianFy();
+      return eligibleTurnoverFys.includes(defPrev) ? defPrev : eligibleTurnoverFys[0];
+    });
+  }, [localClient?.id, eligibleTurnoverFys]);
 
   useEffect(() => {
     const onPasswordUpdated = (e: Event) => {
@@ -56,6 +84,83 @@ const GSTDetailModal: React.FC<GSTDetailModalProps> = ({ isOpen, onClose, client
     window.addEventListener('clientify_portal_password_updated', onPasswordUpdated);
     return () => window.removeEventListener('clientify_portal_password_updated', onPasswordUpdated);
   }, [localClient?.id]);
+
+  useEffect(() => {
+    const onExtTurnoverMsg = async (event: MessageEvent) => {
+      if (event.source !== window || !event.data || typeof event.data !== 'object') return;
+      const msg = event.data;
+      const fb = msg.fallbackInput || {};
+      const isOurs =
+        Boolean(activeTurnoverReqIdRef.current && fb.requestId === activeTurnoverReqIdRef.current) ||
+        (fb.requestSource === 'gst_detail_modal' && isFetchingTurnover && (!fb.clientId || fb.clientId === localClient?.id));
+      if (!isOurs) return;
+
+      if (msg.type === 'CLIENTIFY_EXTENSION_TURNOVER_PROGRESS') {
+        if (msg.stageMessage) setTurnoverStageMsg(String(msg.stageMessage));
+        return;
+      }
+
+      if (msg.type === 'CLIENTIFY_EXTENSION_TURNOVER_ERROR') {
+        activeTurnoverReqIdRef.current = null;
+        setIsFetchingTurnover(false);
+        setTurnoverStageMsg('');
+        toast.error(msg.error || 'Failed to fetch turnover from GST Portal.');
+        return;
+      }
+
+      if (msg.type === 'CLIENTIFY_EXTENSION_TURNOVER_RESULT' && msg.extracted) {
+        try {
+          const outcome = await applyPortalTurnoverExtractionToClient(
+            localClient,
+            msg.extracted,
+            fb,
+            localClient ? [localClient] : []
+          );
+          if (outcome.savedClient) {
+            setLocalClient(outcome.savedClient);
+          }
+          const tfy = outcome.targetFy || fb.targetFy || selectedTurnoverFy;
+          const compact = outcome.tvEntry
+            ? formatInrTurnoverCompact(outcome.tvEntry.amount, outcome.tvEntry.slab)
+            : '';
+
+          if (outcome.tvEntry) {
+            const enrollMsg = outcome.autoAddedFys.includes(tfy)
+              ? ' • Auto-added to GSTR-9 (> ₹2 Cr)'
+              : outcome.exceeds2Cr === false
+                ? ' • <= ₹2 Cr (GSTR-9 Exempt)'
+                : outcome.exceeds2Cr === true
+                  ? ' • GSTR-9 Applicable'
+                  : '';
+            const cMsg =
+              outcome.exceeds5Cr === true
+                ? ' & 9C Mandatory'
+                : outcome.exceeds5Cr === false
+                  ? ' & 9C N/A'
+                  : '';
+            toast.success(`FY ${tfy} Turnover: ${compact}${enrollMsg}${cMsg}`);
+          } else {
+            toast.info(`GST Portal checked for FY ${tfy}, exact turnover figure was not visible on portal screen.`);
+          }
+
+          queryClient.invalidateQueries({ queryKey: ['gstr9_filing_page_data'] });
+          queryClient.invalidateQueries({ queryKey: ['clients'] });
+          queryClient.invalidateQueries({ queryKey: ['gst_clients'] });
+          queryClient.invalidateQueries({ queryKey: ['dashboard_summary'] });
+          window.dispatchEvent(new Event('clientify_db_change'));
+          onDataChange?.();
+        } catch (err: any) {
+          toast.error(err?.message || 'Failed to sync FY Turnover.');
+        } finally {
+          activeTurnoverReqIdRef.current = null;
+          setIsFetchingTurnover(false);
+          setTurnoverStageMsg('');
+        }
+      }
+    };
+    window.addEventListener('message', onExtTurnoverMsg);
+    return () => window.removeEventListener('message', onExtTurnoverMsg);
+  }, [localClient, selectedTurnoverFy, isFetchingTurnover, onDataChange, queryClient]);
 
   // Handle ESC key to close modal
   useEffect(() => {
@@ -214,22 +319,55 @@ const GSTDetailModal: React.FC<GSTDetailModalProps> = ({ isOpen, onClose, client
 
   const handleSearchTaxpayer = (gstin?: string) => {
     if (gstin) {
-      if (navigator.clipboard) {
-        navigator.clipboard.writeText(gstin).then(() => {
-          toast.success('GSTIN Copied!');
-          window.open('https://services.gst.gov.in/services/searchtp', '_blank');
-        }).catch(() => {
-          toast.success('GSTIN Copied!');
-          window.open('https://services.gst.gov.in/services/searchtp', '_blank');
-        });
-      } else {
-        window.open('https://services.gst.gov.in/services/searchtp', '_blank');
-      }
+      openGstSearchTaxpayerPage(gstin);
     }
   };
 
   const handleLogin = (type: 'gst' | 'eway' | 'gstat' = 'gst') => {
     setActivePortalType(type);
+  };
+
+  const handleFetchTurnoverForSelectedFy = () => {
+    const gstin = String(gstProf?.gstin || '').trim().toUpperCase();
+    if (!gstin || gstin.length !== 15) {
+      toast.error('Valid 15-digit GSTIN required to fetch turnover.');
+      return;
+    }
+    const targetFy = selectedTurnoverFy || getDefaultPreviousIndianFy();
+    const regDate = gstProf?.regDate || '';
+    const cancelDate = gstProf?.cancelDate || '';
+    if (!resolveFyTurnoverEligibility(regDate, cancelDate, targetFy)) {
+      toast.warning(`Registration dates (${regDate || 'N/A'}) do not cover FY ${targetFy}.`);
+      return;
+    }
+    const extInstalled = Boolean(document.documentElement?.dataset?.clientifyExtVersion);
+    if (!extInstalled) {
+      toast.error('Clientify Chrome/Edge Extension install & active hona chahiye GST Portal se turnover fetch karne ke liye.');
+      return;
+    }
+    const reqId = `gst_prof_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    activeTurnoverReqIdRef.current = reqId;
+    setIsFetchingTurnover(true);
+    setTurnoverStageMsg(`Opening GST Portal for FY ${targetFy} Turnover...`);
+    toast.info(`Opening GST Portal to fetch FY ${targetFy} Turnover for ${currentClient.tradeName || currentClient.legalName}...`);
+    window.postMessage(
+      {
+        type: 'CLIENTIFY_EXTENSION_OPEN_TURNOVER_LOGIN',
+        payload: {
+          requestId: reqId,
+          requestSource: 'gst_detail_modal',
+          clientId: currentClient.id,
+          gstin,
+          username: gstProf?.username || gstin,
+          password: gstProf?.password || '',
+          regDate,
+          cancelDate,
+          targetFy,
+          autoLogoutAfterSync: localStorage.getItem('clientify_gst_auto_logout') !== 'false',
+        },
+      },
+      '*'
+    );
   };
 
   const stakeholderTitle = getStakeholderLabel(gstProf?.constitution);
@@ -256,7 +394,7 @@ const GSTDetailModal: React.FC<GSTDetailModalProps> = ({ isOpen, onClose, client
               </div>
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className="text-lg md:text-2xl font-black tracking-tight text-white">{currentClient.tradeName || currentClient.legalName}</h2>
+                  <h2 className="text-lg md:text-2xl font-black tracking-tight text-white">GST Taxpayer Profile</h2>
                   <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
                     currentClient.status === 'Active' || currentClient.status === 'Active Filing'
                       ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' 
@@ -268,9 +406,7 @@ const GSTDetailModal: React.FC<GSTDetailModalProps> = ({ isOpen, onClose, client
                     {gstProf?.constitution || 'Proprietorship'}
                   </span>
                 </div>
-                {currentClient.legalName && currentClient.tradeName && currentClient.legalName !== currentClient.tradeName && (
-                  <p className="text-xs font-medium text-slate-400 mt-0.5">Legal: {currentClient.legalName}</p>
-                )}
+                <p className="text-xs font-medium text-slate-400 mt-0.5">Complete GST registration, credentials &amp; stakeholder details below</p>
               </div>
             </div>
 
@@ -351,6 +487,33 @@ const GSTDetailModal: React.FC<GSTDetailModalProps> = ({ isOpen, onClose, client
                   <span>🔍 Verify on GST</span>
                 </button>
               )}
+              {gstProf?.gstin && eligibleTurnoverFys.length > 0 && (
+                <div className="flex items-center rounded-xl border border-emerald-500/40 bg-slate-800 overflow-hidden shadow-md shrink-0">
+                  <select
+                    value={selectedTurnoverFy}
+                    onChange={e => setSelectedTurnoverFy(e.target.value)}
+                    disabled={isFetchingTurnover}
+                    className="bg-slate-800 text-emerald-300 font-mono font-bold text-[11px] px-2 py-1.5 outline-none border-r border-slate-700 cursor-pointer"
+                    title="Select Financial Year (FY) period to fetch Turnover"
+                  >
+                    {eligibleTurnoverFys.map(fy => (
+                      <option key={fy} value={fy} className="bg-slate-900 text-white">
+                        FY {fy}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={isFetchingTurnover}
+                    onClick={handleFetchTurnoverForSelectedFy}
+                    className="px-2.5 py-1.5 bg-emerald-600/90 hover:bg-emerald-500 disabled:opacity-60 text-white font-black text-[11px] uppercase tracking-wider flex items-center gap-1 transition-all cursor-pointer"
+                    title={`Fetch FY ${selectedTurnoverFy} Turnover from GST Portal & auto-add > ₹2 Cr to GSTR-9`}
+                  >
+                    <span>{isFetchingTurnover ? '⏳' : '💹'}</span>
+                    <span>{isFetchingTurnover ? 'Fetching...' : 'Fetch T/O'}</span>
+                  </button>
+                </div>
+              )}
               <button
                 onClick={() => handleLogin('gst')}
                 className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-indigo-600 text-white font-black text-[11px] uppercase tracking-wider flex items-center gap-1.5 border border-slate-700 transition-all shrink-0 cursor-pointer"
@@ -391,6 +554,113 @@ const GSTDetailModal: React.FC<GSTDetailModalProps> = ({ isOpen, onClose, client
           {/* TAB 1: OVERVIEW & CREDENTIALS */}
           {activeTab === 'overview' && (
             <div className="space-y-6 animate-in fade-in duration-200">
+              {/* Entity Identity Card directly inside Profile Area */}
+              <div className="bg-indigo-50/60 dark:bg-indigo-950/30 p-4 sm:p-5 rounded-2xl border border-indigo-200/80 dark:border-indigo-800/60 shadow-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-black uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                    Client Profile Identity
+                  </h3>
+                  {gstProf?.aggregateTurnoverSlab && (
+                    <span className="px-2.5 py-0.5 rounded-full bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
+                      Turnover: {gstProf.aggregateTurnoverSlab}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                  <div>
+                    <p className="text-[10px] font-black uppercase text-slate-400">Trade Name</p>
+                    <p className="font-black text-slate-900 dark:text-white text-base mt-0.5 break-words">{currentClient.tradeName || currentClient.legalName || '---'}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] font-black uppercase text-slate-400">Legal Name</p>
+                    <p className="font-bold text-slate-800 dark:text-slate-100 text-sm mt-0.5 break-words">{currentClient.legalName || currentClient.tradeName || '---'}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] font-black uppercase text-slate-400">GSTIN</p>
+                    <p className="font-mono font-bold text-indigo-600 dark:text-indigo-400 text-sm mt-0.5">{gstProf?.gstin || '---'}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] font-black uppercase text-slate-400">FY {selectedTurnoverFy} Turnover</p>
+                    {(() => {
+                      const selTv = gstProf?.fyTurnovers?.[selectedTurnoverFy];
+                      const selApp = selTv ? evaluateFyTurnoverApplicability(selTv) : {};
+                      const selText = selTv
+                        ? formatInrTurnoverCompact(selTv.amount, selTv.slab)
+                        : (gstProf?.aggregateTurnoverSlab || 'Not fetched');
+                      return (
+                        <div className="mt-0.5 space-y-1">
+                          <p className="font-bold text-emerald-700 dark:text-emerald-300 text-xs">{selText}</p>
+                          {selTv && (
+                            <span
+                              className={`inline-block px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${
+                                selApp.exceeds5Cr
+                                  ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                  : selApp.exceeds2Cr
+                                    ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                                    : selApp.exceeds2Cr === false
+                                      ? 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                                      : 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                              }`}
+                            >
+                              {selApp.exceeds5Cr
+                                ? 'GSTR-9 + 9C Mandatory'
+                                : selApp.exceeds2Cr
+                                  ? 'GSTR-9 Auto-Added • 9C N/A'
+                                  : selApp.exceeds2Cr === false
+                                    ? 'GSTR-9 Exempt (<= ₹2 Cr)'
+                                    : '9C N/A'}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </div>
+                {turnoverStageMsg && (
+                  <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 pt-1">
+                    ⏳ {turnoverStageMsg}
+                  </p>
+                )}
+                {gstProf?.fyTurnovers && Object.keys(gstProf.fyTurnovers).length > 0 && (
+                  <div className="pt-2.5 border-t border-indigo-200/60 dark:border-indigo-800/50 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-black uppercase text-slate-500 dark:text-slate-400 mr-1">
+                      Saved FYs:
+                    </span>
+                    {Object.values(gstProf.fyTurnovers)
+                      .filter(t => t && resolveFyTurnoverEligibility(gstProf?.regDate || '', gstProf?.cancelDate || '', t.fy))
+                      .sort((a, b) => b.fy.localeCompare(a.fy))
+                      .map(t => {
+                        const evalApp = evaluateFyTurnoverApplicability(t);
+                        const active = t.fy === selectedTurnoverFy;
+                        return (
+                          <button
+                            key={t.fy}
+                            type="button"
+                            onClick={() => setSelectedTurnoverFy(t.fy)}
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-all cursor-pointer ${
+                              active
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-indigo-200/80 dark:border-slate-700 hover:border-indigo-400'
+                            }`}
+                            title={
+                              evalApp.exceeds5Cr
+                                ? '> ₹5 Cr (9 & 9C Mandatory)'
+                                : evalApp.exceeds2Cr
+                                  ? '> ₹2 Cr (GSTR-9 Auto-Added, 9C N/A)'
+                                  : evalApp.exceeds2Cr === false
+                                    ? '<= ₹2 Cr (GSTR-9 Exempt)'
+                                    : 'Portal Turnover'
+                            }
+                          >
+                            FY {t.fy}: {formatInrTurnoverCompact(t.amount, t.slab)}
+                            {evalApp.exceeds5Cr ? ' • 9+9C' : evalApp.exceeds2Cr ? ' • 9' : evalApp.exceeds2Cr === false ? ' • Exempt' : ''}
+                          </button>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+
               {/* Credentials Highlight Card */}
               <div className="bg-slate-50 dark:bg-slate-800/40 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
                 <h3 className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center justify-between">

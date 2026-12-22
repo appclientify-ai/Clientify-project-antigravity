@@ -5,6 +5,7 @@ import { useModuleData } from '../../../hooks/useModuleData.ts';
 import { formatDate } from '../../../exportUtils';
 import { Client, GstReturnLookupResult } from '../../../types';
 import { api } from '../../../services/api.ts';
+import { openGstSearchTaxpayerPage } from '../../../services/extensionPasswordSync';
 import Loader from '../../../components/Loader';
 import GSTViewIcon from '../../../components/GSTViewIcon';
 import GSTClientFormModal from '../../Clientform/GSTClientFormModal.tsx';
@@ -17,6 +18,12 @@ import { SectorJurisdictionFilter, filterClientsBySectorJurisdiction } from '../
 import { useGSTR9Logic } from './GSTR9_9Clogic';
 import { EditableRemark } from '../../../components/EditableRemark';
 import { YEARS, isClientVisibleInFY } from '../GSTReturn/filinglogic/MonthlyFilingLogic';
+import {
+  evaluateFyTurnoverApplicability,
+  formatInrTurnoverCompact,
+  resolveFyTurnoverEligibility,
+} from '../../../shared/gstPortalParser';
+import { applyPortalTurnoverExtractionToClient } from '../../../services/gstr9AutoEnroll';
 import { toast } from 'sonner';
 import { ExportMenu } from '../../../components/ExportMenu';
 import { exportToCSV, printList, getSectorGroupLabel, getClientColorTheme } from '../../../exportUtils';
@@ -61,6 +68,9 @@ const GSTR9_9C: React.FC = () => {
   const [addSearch, setAddSearch] = useState('');
   const [is9CApplicableState, setIs9CApplicableState] = useState(true);
   const [turnoverState, setTurnoverState] = useState('');
+  const [turnoverSlabState, setTurnoverSlabState] = useState('');
+  const [isFetchingTurnover, setIsFetchingTurnover] = useState(false);
+  const [fetchingTurnoverClientId, setFetchingTurnoverClientId] = useState<string | null>(null);
   const [editingPasswordId, setEditingPasswordId] = useState<string | null>(null);
   const [newPassVal, setNewPassVal] = useState('');
 
@@ -98,7 +108,8 @@ const GSTR9_9C: React.FC = () => {
 
   const {
     getStatus, toggleStatus, setAnnualStatuses, updateRemark, watchlist, addToWatchlist,
-    removeFromWatchlist, is9CApplicable, update9CApplicability
+    removeFromWatchlist, is9CApplicable, update9CApplicability, updateTurnoverConfig,
+    getConfigEntry, autoEnrollAbove2CrForSelectedYear, isDataLoaded
   } = useGSTR9Logic(
     selectedYear,
     pageData?.watchlist,
@@ -106,6 +117,187 @@ const GSTR9_9C: React.FC = () => {
     pageData?.filingData,
     pageData?.dueDates
   );
+
+  const autoEnrolledYearSigRef = useRef<string>('');
+  useEffect(() => {
+    if (!isDataLoaded || allClients.length === 0) return;
+    const sig = `${selectedYear}:${allClients.map(c => `${c.id}:${Object.keys(c.gstProfile?.fyTurnovers || {}).length}`).join(',')}`;
+    if (autoEnrolledYearSigRef.current === sig) return;
+    autoEnrolledYearSigRef.current = sig;
+    const newlyAddedCount = autoEnrollAbove2CrForSelectedYear(allClients);
+    if (newlyAddedCount > 0) {
+      toast.success(
+        `${newlyAddedCount} client${newlyAddedCount > 1 ? 's' : ''} with FY ${selectedYear} Turnover > ₹2 Cr auto-added to GSTR-9.`
+      );
+    }
+  }, [isDataLoaded, allClients, selectedYear, autoEnrollAbove2CrForSelectedYear]);
+
+  const getEffectiveTurnoverDisplay = useCallback(
+    (client: Client): { amount?: number; slab?: string; exceeds2Cr?: boolean; exceeds5Cr?: boolean; text: string } => {
+      const cfg = getConfigEntry(client.id);
+      const fyTv = client.gstProfile?.fyTurnovers?.[selectedYear];
+      const regEligible = resolveFyTurnoverEligibility(
+        client.gstProfile?.regDate || '',
+        client.gstProfile?.cancelDate || '',
+        selectedYear
+      );
+      const amt = cfg?.turnover ?? (regEligible ? fyTv?.amount : undefined);
+      const slab =
+        cfg?.turnoverSlab ||
+        (regEligible ? fyTv?.slab : '') ||
+        (regEligible ? client.gstProfile?.aggregateTurnoverSlab || '' : '');
+      const text = formatInrTurnoverCompact(amt, slab);
+      const evalApp = evaluateFyTurnoverApplicability({
+        amount: amt,
+        slab,
+        exceeds5Cr: regEligible ? fyTv?.exceeds5Cr : undefined,
+        exceeds2Cr: regEligible ? fyTv?.exceeds2Cr : cfg?.gstr9Applicable,
+      });
+      return {
+        amount: amt,
+        slab,
+        exceeds2Cr: evalApp.exceeds2Cr,
+        exceeds5Cr: evalApp.exceeds5Cr,
+        text,
+      };
+    },
+    [getConfigEntry, selectedYear]
+  );
+
+  const startFetchTurnoverForClient = useCallback(
+    (client: Client) => {
+      const gstin = String(client?.gstProfile?.gstin || '').trim().toUpperCase();
+      if (!gstin || gstin.length !== 15) {
+        toast.error('Valid 15-digit GSTIN required to fetch turnover.');
+        return;
+      }
+      const regDate = client.gstProfile?.regDate || '';
+      const cancelDate = client.gstProfile?.cancelDate || '';
+      if (!resolveFyTurnoverEligibility(regDate, cancelDate, selectedYear)) {
+        toast.warning(
+          `Registration date (${regDate || 'N/A'}) is outside FY ${selectedYear} — turnover fetch skipped.`
+        );
+        return;
+      }
+      const extInstalled = Boolean(document.documentElement?.dataset?.clientifyExtVersion);
+      if (!extInstalled) {
+        toast.error('Clientify Chrome/Edge Extension install & active hona chahiye GST Portal se turnover fetch karne ke liye.');
+        return;
+      }
+      const reqId = `gstr9_to_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      setFetchingTurnoverClientId(client.id);
+      setIsFetchingTurnover(true);
+      toast.info(`Opening GST Portal to fetch FY ${selectedYear} Turnover for ${client.tradeName || client.legalName}...`);
+      window.postMessage(
+        {
+          type: 'CLIENTIFY_EXTENSION_OPEN_TURNOVER_LOGIN',
+          payload: {
+            requestId: reqId,
+            requestSource: 'gstr9_page',
+            clientId: client.id,
+            gstin,
+            username: client.gstProfile?.username || gstin,
+            password: client.gstProfile?.password || '',
+            regDate,
+            cancelDate,
+            targetFy: selectedYear,
+            autoLogoutAfterSync: localStorage.getItem('clientify_gst_auto_logout') !== 'false',
+          },
+        },
+        '*'
+      );
+    },
+    [selectedYear]
+  );
+
+  useEffect(() => {
+    const onMessage = async (event: MessageEvent) => {
+      if (event.source !== window || !event.data || typeof event.data !== 'object') return;
+      const msg = event.data;
+      const fb = msg.fallbackInput || {};
+      if (fb.requestSource && fb.requestSource !== 'gstr9_page') return;
+
+      if (msg.type === 'CLIENTIFY_EXTENSION_TURNOVER_PROGRESS') {
+        if (msg.stageMessage) toast.info(msg.stageMessage);
+        return;
+      }
+      if (msg.type === 'CLIENTIFY_EXTENSION_TURNOVER_ERROR') {
+        setIsFetchingTurnover(false);
+        setFetchingTurnoverClientId(null);
+        toast.error(msg.error || 'Failed to fetch turnover from GST Portal.');
+        return;
+      }
+      if (msg.type === 'CLIENTIFY_EXTENSION_TURNOVER_RESULT' && msg.extracted) {
+        try {
+          const outcome = await applyPortalTurnoverExtractionToClient(null, msg.extracted, fb, allClients);
+          const matchedClient = outcome.savedClient;
+          const targetFy = outcome.targetFy || selectedYear;
+          const tvEntry = outcome.tvEntry;
+
+          if (matchedClient && tvEntry) {
+            if (targetFy === selectedYear) {
+              if (outcome.autoAddedFys.includes(targetFy)) {
+                addToWatchlist(
+                  matchedClient.id,
+                  outcome.exceeds5Cr === true,
+                  {
+                    ...(typeof tvEntry.amount === 'number' ? { turnover: tvEntry.amount } : {}),
+                    ...(tvEntry.slab ? { turnoverSlab: tvEntry.slab } : {}),
+                    turnoverSource: tvEntry.source || 'GST Portal',
+                    turnoverUpdatedAt: tvEntry.fetchedAt || new Date().toISOString(),
+                    gstr9Applicable: true,
+                  }
+                );
+              } else {
+                updateTurnoverConfig(
+                  matchedClient.id,
+                  {
+                    ...(typeof tvEntry.amount === 'number' ? { turnover: tvEntry.amount } : {}),
+                    ...(tvEntry.slab ? { turnoverSlab: tvEntry.slab } : {}),
+                    turnoverSource: tvEntry.source || 'GST Portal',
+                    turnoverUpdatedAt: tvEntry.fetchedAt || new Date().toISOString(),
+                    ...(typeof outcome.exceeds2Cr === 'boolean' ? { gstr9Applicable: outcome.exceeds2Cr } : {}),
+                  },
+                  outcome.exceeds5Cr
+                );
+              }
+            }
+            if (selectedClient?.id === matchedClient.id) {
+              if (typeof tvEntry.amount === 'number') setTurnoverState(String(tvEntry.amount));
+              if (tvEntry.slab) setTurnoverSlabState(tvEntry.slab);
+              if (typeof outcome.exceeds5Cr === 'boolean') setIs9CApplicableState(outcome.exceeds5Cr);
+            }
+            const compact = formatInrTurnoverCompact(tvEntry.amount, tvEntry.slab);
+            const gstr9Hint = outcome.autoAddedFys.includes(targetFy)
+              ? ' • Auto-Added to GSTR-9 (> ₹2 Cr)'
+              : outcome.exceeds2Cr === false
+                ? ' • <= ₹2 Cr (GSTR-9 Exempt)'
+                : outcome.exceeds2Cr === true
+                  ? ' • GSTR-9 Applicable'
+                  : '';
+            const gstr9cHint =
+              outcome.exceeds5Cr === false
+                ? ' • GSTR-9C N/A'
+                : outcome.exceeds5Cr === true
+                  ? ' • GSTR-9C Mandatory'
+                  : '';
+            toast.success(`Turnover FY ${targetFy}: ${compact}${gstr9Hint}${gstr9cHint}`);
+          } else {
+            toast.info(`GST Portal checked for FY ${targetFy}, exact turnover figure was not visible on portal screen.`);
+          }
+          queryClient.invalidateQueries({ queryKey: ['gstr9_filing_page_data'] });
+          queryClient.invalidateQueries({ queryKey: ['clients'] });
+        } catch (err: any) {
+          toast.error(err?.message || 'Failed to normalize GST Turnover.');
+        } finally {
+          setIsFetchingTurnover(false);
+          setFetchingTurnoverClientId(null);
+        }
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [allClients, selectedYear, selectedClient?.id, addToWatchlist, updateTurnoverConfig, queryClient]);
 
   const {
     rules: billingRules,
@@ -532,7 +724,7 @@ const GSTR9_9C: React.FC = () => {
                       <div className="flex items-center gap-1">
                         <span className="text-[10px] font-black text-slate-700 font-mono">{client.gstProfile?.gstin || 'NO GSTIN'}</span>
                         {client.gstProfile?.gstin && (
-                          <button onClick={() => { navigator.clipboard.writeText(client.gstProfile?.gstin || ''); toast.success('GSTIN Copied!'); window.open('https://services.gst.gov.in/services/searchtp', '_blank'); }} className="p-1 text-slate-400 hover:text-indigo-600 cursor-pointer" title="Search GSTIN">
+                          <button onClick={() => openGstSearchTaxpayerPage(client.gstProfile?.gstin)} className="p-1 text-slate-400 hover:text-indigo-600 cursor-pointer" title="Search GSTIN">
                             <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
                           </button>
                         )}
@@ -617,13 +809,14 @@ const GSTR9_9C: React.FC = () => {
           </div>
         ) : (
           <div className="overflow-auto no-scrollbar flex-1 w-full relative h-full">
-            <table className="w-full text-left border-collapse table-fixed min-w-full gstr9-returns-table min-w-[1150px]">
+            <table className="w-full text-left border-collapse table-fixed min-w-full gstr9-returns-table min-w-[1230px]">
               <thead className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md border-b border-slate-200/90 dark:border-slate-700/90 shadow-2xs">
                 <tr className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 select-none">
                   <th className="px-3 py-2 w-[50px] text-center whitespace-nowrap">S.No.</th>
-                  <th className="px-3 py-2 w-[24%] min-w-[170px]">Trader Name</th>
-                  <th className="px-3 py-2 w-[15%] min-w-[145px] whitespace-nowrap">GSTIN</th>
-                  <th className="px-3 py-2 w-[11%] min-w-[110px] text-center whitespace-nowrap">
+                  <th className="px-3 py-2 w-[22%] min-w-[170px]">Trader Name</th>
+                  <th className="px-3 py-2 w-[14%] min-w-[140px] whitespace-nowrap">GSTIN</th>
+                  <th className="px-3 py-2 w-[10%] min-w-[100px] text-center whitespace-nowrap">Turnover</th>
+                  <th className="px-3 py-2 w-[10%] min-w-[105px] text-center whitespace-nowrap">
                     <div className="flex justify-center flex-col items-center">
                       <TableFilter label="GSTR-9" isActive={gstr9Filter !== 'All'}>
                         {['All', 'Filed', 'Pending'].map(f => <button key={f} onClick={() => setGstr9Filter(f as any)} className={`w-full text-left px-3 py-2 text-xs font-semibold rounded-lg cursor-pointer ${gstr9Filter === f ? 'bg-indigo-600 text-white' : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'}`}>{f}</button>)}
@@ -647,11 +840,12 @@ const GSTR9_9C: React.FC = () => {
                 {groupedClients.map(({ sector, clients: sectorClients }) => (
                   <React.Fragment key={sector}>
                     <tr>
-                      <td colSpan={9} className="sticky top-[33px] z-20 bg-slate-100/95 dark:bg-slate-800/95 backdrop-blur-md font-bold text-slate-800 dark:text-slate-200 py-1 px-3 uppercase text-[10px] tracking-wider border-y border-slate-200 dark:border-slate-700/80 shadow-2xs">{sector} ({sectorClients.length})</td>
+                      <td colSpan={10} className="sticky top-[33px] z-20 bg-slate-100/95 dark:bg-slate-800/95 backdrop-blur-md font-bold text-slate-800 dark:text-slate-200 py-1 px-3 uppercase text-[10px] tracking-wider border-y border-slate-200 dark:border-slate-700/80 shadow-2xs">{sector} ({sectorClients.length})</td>
                     </tr>
                     {sectorClients.map((client, idx) => {
                       const st = getStatus(client.id);
                       const app9c = is9CApplicable(client.id);
+                      const tvInfo = getEffectiveTurnoverDisplay(client);
                       const isEditingPass = editingPasswordId === client.id;
                       const theme = getClientColorTheme(client);
                       return (
@@ -666,8 +860,43 @@ const GSTR9_9C: React.FC = () => {
                             <div className="flex items-center gap-1.5 group/gstin">
                               <span className={`truncate font-semibold tracking-wider font-mono uppercase ${theme.gstinClass}`}>{client.gstProfile?.gstin || '---'}</span>
                               {client.gstProfile?.gstin && (
-                                <button onClick={() => (navigator.clipboard.writeText(client.gstProfile?.gstin || '').then(() => { toast.success('GSTIN Copied!'); window.open('https://services.gst.gov.in/services/searchtp', '_blank'); }))} className="text-slate-400 hover:text-indigo-600 transition-colors shrink-0 cursor-pointer" title="Search Taxpayer">
+                                <button onClick={() => openGstSearchTaxpayerPage(client.gstProfile?.gstin)} className="text-slate-400 hover:text-indigo-600 transition-colors shrink-0 cursor-pointer" title="Search Taxpayer">
                                   <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-3 py-1.5 text-center whitespace-nowrap">
+                            <div className="flex items-center justify-center gap-1">
+                              {tvInfo.text ? (
+                                <div className="inline-flex flex-col items-center leading-tight">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                      tvInfo.exceeds5Cr === true
+                                        ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
+                                        : tvInfo.exceeds2Cr === true
+                                          ? 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800'
+                                          : 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700'
+                                    }`}
+                                    title={`FY ${selectedYear} Turnover`}
+                                  >
+                                    {tvInfo.text}
+                                  </span>
+                                  {tvInfo.exceeds2Cr === false && (
+                                    <span className="text-[9px] font-semibold text-slate-400 mt-0.5">
+                                      &lt;=2Cr (Opt.)
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={isFetchingTurnover && fetchingTurnoverClientId === client.id}
+                                  onClick={() => startFetchTurnoverForClient(client)}
+                                  className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800 transition-colors cursor-pointer disabled:opacity-50"
+                                  title={`Fetch FY ${selectedYear} Turnover from GST Portal`}
+                                >
+                                  {isFetchingTurnover && fetchingTurnoverClientId === client.id ? 'Fetching...' : 'Fetch T/O'}
                                 </button>
                               )}
                             </div>
@@ -974,12 +1203,32 @@ const GSTR9_9C: React.FC = () => {
 
               <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
 
+              {/* 9C Specific: Fetch FY Turnover */}
+              <button
+                type="button"
+                onClick={() => {
+                  const target = selectedClient;
+                  setActiveActionsId(null);
+                  if (target) startFetchTurnoverForClient(target);
+                }}
+                className="w-full flex items-center gap-3 px-3 py-2 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-xl transition-colors text-left group cursor-pointer"
+              >
+                <div className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 text-xs shrink-0">💹</div>
+                <div className="min-w-0">
+                  <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 block truncate">Fetch FY {selectedYear} Turnover</span>
+                  <span className="text-[10px] text-slate-400 block truncate">Auto-sync Turnover &amp; 9C Status</span>
+                </div>
+              </button>
+
               {/* 9C Specific: Edit Applicability */}
               <button
                 type="button"
                 onClick={() => {
+                  const tv = selectedClient ? getEffectiveTurnoverDisplay(selectedClient) : null;
                   setIsEditApplicabilityOpen(true);
                   setIs9CApplicableState(is9CApplicable(selectedClient.id));
+                  setTurnoverState(typeof tv?.amount === 'number' ? String(tv.amount) : '');
+                  setTurnoverSlabState(tv?.slab || '');
                   setActiveActionsId(null);
                 }}
                 className="w-full flex items-center gap-3 px-3 py-2 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-xl transition-colors text-left group cursor-pointer"
@@ -1237,8 +1486,23 @@ const GSTR9_9C: React.FC = () => {
                               onClick={() => {
                                 setSelectedClient(c);
                                 setAddSearch('');
-                                setIs9CApplicableState(true);
-                                setTurnoverState('');
+                                const regElig = resolveFyTurnoverEligibility(
+                                  c.gstProfile?.regDate || '',
+                                  c.gstProfile?.cancelDate || '',
+                                  selectedYear
+                                );
+                                const storedFyTv = regElig ? c.gstProfile?.fyTurnovers?.[selectedYear] : undefined;
+                                const slabStr = storedFyTv?.slab || (regElig ? c.gstProfile?.aggregateTurnoverSlab || '' : '');
+                                const amtNum = storedFyTv?.amount;
+                                setTurnoverState(typeof amtNum === 'number' ? String(amtNum) : '');
+                                setTurnoverSlabState(slabStr || '');
+                                if (typeof storedFyTv?.exceeds5Cr === 'boolean') {
+                                  setIs9CApplicableState(storedFyTv.exceeds5Cr);
+                                } else if (typeof amtNum === 'number') {
+                                  setIs9CApplicableState(amtNum > 50000000);
+                                } else {
+                                  setIs9CApplicableState(true);
+                                }
                               }}
                               className="w-full text-left px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer group"
                             >
@@ -1263,9 +1527,21 @@ const GSTR9_9C: React.FC = () => {
               {selectedClient && (
                 <div className="space-y-4 animate-in fade-in slide-in-from-bottom-2">
                   <div>
-                    <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1.5 block tracking-wider">
-                      Annual Aggregate Turnover (₹)
-                    </label>
+                    <div className="flex items-center justify-between mb-1.5 gap-2">
+                      <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider">
+                        Annual Aggregate Turnover (₹)
+                      </label>
+                      <button
+                        type="button"
+                        disabled={isFetchingTurnover}
+                        onClick={() => startFetchTurnoverForClient(selectedClient)}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                        title={`Fetch FY ${selectedYear} Turnover from GST Portal (when registered)`}
+                      >
+                        <span>💹</span>
+                        <span>{isFetchingTurnover ? 'Fetching...' : `Fetch FY ${selectedYear} Turnover`}</span>
+                      </button>
+                    </div>
                     <div className="relative">
                       <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">₹</span>
                       <input
@@ -1282,8 +1558,13 @@ const GSTR9_9C: React.FC = () => {
                         className="w-full h-10 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl pl-7 pr-3 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all font-mono"
                       />
                     </div>
+                    {turnoverSlabState && (
+                      <p className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 mt-1">
+                        Portal Turnover Info: {turnoverSlabState}
+                      </p>
+                    )}
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5 flex items-center gap-1">
-                      <span className="text-amber-500">💡</span> Turnover &gt; ₹5 Cr requires mandatory GSTR-9C reconciliation.
+                      <span className="text-amber-500">💡</span> Turnover &gt; ₹2 Cr auto-adds GSTR-9; &gt; ₹5 Cr requires GSTR-9C.
                     </p>
                   </div>
 
@@ -1319,10 +1600,21 @@ const GSTR9_9C: React.FC = () => {
                 type="button"
                 disabled={!selectedClient}
                 onClick={() => {
-                  addToWatchlist(selectedClient.id, is9CApplicableState);
+                  const parsedTurnover = turnoverState.trim() ? Number(turnoverState) : undefined;
+                  addToWatchlist(
+                    selectedClient.id,
+                    is9CApplicableState,
+                    (typeof parsedTurnover === 'number' && Number.isFinite(parsedTurnover) && parsedTurnover >= 0) || turnoverSlabState
+                      ? {
+                          ...(typeof parsedTurnover === 'number' && Number.isFinite(parsedTurnover) ? { turnover: parsedTurnover } : {}),
+                          ...(turnoverSlabState ? { turnoverSlab: turnoverSlabState } : {}),
+                        }
+                      : undefined
+                  );
                   setIsAddModalOpen(false);
                   setSelectedClient(null);
                   setTurnoverState('');
+                  setTurnoverSlabState('');
                   toast.success('Client added to annual audit list!');
                 }}
                 className="flex-[2] h-9 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg font-semibold text-xs shadow-xs transition-all cursor-pointer active:scale-95"
@@ -1342,20 +1634,50 @@ const GSTR9_9C: React.FC = () => {
               <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 tracking-tight">Audit Applicability</h3>
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mt-0.5 truncate">{selectedClient.tradeName || selectedClient.legalName}</p>
             </div>
-            <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+            <div className="space-y-3">
               <div>
-                <p className="text-xs font-bold text-slate-900 dark:text-slate-100">GSTR-9C Requirement</p>
-                <p className="text-[10px] text-slate-500 dark:text-slate-400">Reconciliation audit status for FY {selectedYear}</p>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider">
+                    FY {selectedYear} Turnover (₹)
+                  </label>
+                  <button
+                    type="button"
+                    disabled={isFetchingTurnover}
+                    onClick={() => startFetchTurnoverForClient(selectedClient)}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[10px] font-bold cursor-pointer"
+                  >
+                    {isFetchingTurnover ? 'Fetching...' : '💹 Fetch from GST'}
+                  </button>
+                </div>
+                <input
+                  type="number"
+                  placeholder="e.g. 42000000"
+                  value={turnoverState}
+                  onChange={e => {
+                    const val = e.target.value;
+                    setTurnoverState(val);
+                    const n = Number(val);
+                    if (n > 50000000) setIs9CApplicableState(true);
+                    else if (n && n <= 50000000) setIs9CApplicableState(false);
+                  }}
+                  className="w-full h-9 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 text-xs font-mono font-semibold text-slate-900 dark:text-slate-100 outline-none"
+                />
               </div>
-              <button
-                type="button"
-                onClick={() => setIs9CApplicableState(!is9CApplicableState)}
-                className={`h-6 w-11 rounded-full transition-all relative p-0.5 cursor-pointer shrink-0 ${is9CApplicableState ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-700'
-                  }`}
-              >
-                <div className={`h-5 w-5 bg-white rounded-full shadow-sm transition-all ${is9CApplicableState ? 'translate-x-5' : 'translate-x-0'
-                  }`} />
-              </button>
+              <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+                <div>
+                  <p className="text-xs font-bold text-slate-900 dark:text-slate-100">GSTR-9C Requirement</p>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">Reconciliation audit status for FY {selectedYear}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIs9CApplicableState(!is9CApplicableState)}
+                  className={`h-6 w-11 rounded-full transition-all relative p-0.5 cursor-pointer shrink-0 ${is9CApplicableState ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                >
+                  <div className={`h-5 w-5 bg-white rounded-full shadow-sm transition-all ${is9CApplicableState ? 'translate-x-5' : 'translate-x-0'
+                    }`} />
+                </button>
+              </div>
             </div>
             <div className="flex gap-2.5 pt-2">
               <button
@@ -1368,7 +1690,24 @@ const GSTR9_9C: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  update9CApplicability(selectedClient.id, is9CApplicableState);
+                  const parsedT = turnoverState.trim() ? Number(turnoverState) : undefined;
+                  update9CApplicability(
+                    selectedClient.id,
+                    is9CApplicableState,
+                    (typeof parsedT === 'number' && Number.isFinite(parsedT)) || turnoverSlabState
+                      ? {
+                          ...(typeof parsedT === 'number' && Number.isFinite(parsedT)
+                            ? {
+                                turnover: parsedT,
+                                turnoverSlab: formatInrTurnoverCompact(parsedT) || turnoverSlabState,
+                                gstr9Applicable: parsedT > 20000000,
+                              }
+                            : turnoverSlabState
+                              ? { turnoverSlab: turnoverSlabState }
+                              : {}),
+                        }
+                      : undefined
+                  );
                   setIsEditApplicabilityOpen(false);
                   toast.success('GSTR-9C requirement updated');
                 }}

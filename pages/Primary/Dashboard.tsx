@@ -21,13 +21,16 @@ import {
   ensureFreshGoogleSlot,
   getGoogleAccessToken,
   getGoogleVaultSettingsLocal,
+  getLastMailCheckedCursorLocal,
   hasGoogleScope,
+  loadGoogleVaultSettings,
 } from '../../services/googleWorkspace.ts';
 import {
   CHALLAN_AND_RETURN_MAIL_LOG_KEY,
   notifyMailSyncUpdates,
   scanGstMailboxAndSyncReturns,
 } from '../../services/gstMailSyncService.ts';
+import { shouldRunAppOpenMailWatch } from '../../shared/gstPortalParser.js';
 import { triggerInAppNotification } from '../../components/NotificationCenter.tsx';
 
 import Sidebar, { NavItem } from '../../components/Sidebar.tsx';
@@ -175,24 +178,22 @@ const Dashboard: React.FC = () => {
         if (debounceTimer) {
           clearTimeout(debounceTimer);
         }
-        socketService.disconnect();
       };
     }
   }, [isOnline, queryClient]);
 
-  // Background Gmail Watcher: periodically checks monitored Gmail when linked & open (every 10 min)
+  // App-Open Incremental Gmail Watcher: checks from lastMailCheckedAt -> now when app opens & every 10 min ONLY while open, visible & active
   useEffect(() => {
     if (!isOnline || !user || !token || clients.length === 0) return;
 
     let cancelled = false;
+    let sessionCatchupDone = false;
+    let inFlight = false;
     const WATCH_INTERVAL_MS = 10 * 60 * 1000;
-    const LAST_SCAN_KEY = 'clientify_bg_mail_watch_last_ts';
     const ALERTED_MAILS_KEY = 'clientify_bg_mail_watch_alerted_v1';
 
-    const runBackgroundWatch = async () => {
-      if (cancelled) return;
+    const surfaceRecentLogNotifications = async () => {
       try {
-        // Surface recent 24x7 webhook Return / Challan syncs in Bell Notification Center if not alerted yet
         const recentLogs = await api.getAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY).catch(() => []);
         if (Array.isArray(recentLogs) && recentLogs.length > 0) {
           const cutoff = Date.now() - 24 * 60 * 60 * 1000;
@@ -205,18 +206,52 @@ const Dashboard: React.FC = () => {
           }
         }
       } catch {
-        // ignore catch-up notification check errors
+        // ignore notification fetch errors
+      }
+    };
+
+    const runAppOpenWatch = async (isOpenCatchup = false) => {
+      if (cancelled || inFlight) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (socketService.isUserIdle(WATCH_INTERVAL_MS)) return;
+
+      const settings = isOpenCatchup
+        ? await loadGoogleVaultSettings().catch(() => getGoogleVaultSettingsLocal())
+        : getGoogleVaultSettingsLocal();
+      const cursor = getLastMailCheckedCursorLocal();
+      const lastCheckedAtMs = Math.max(Number(cursor.timestamp || 0), Number(settings.lastMailCheckedAt || 0));
+
+      const shouldRun = shouldRunAppOpenMailWatch({
+        autoWatchEnabled: settings.autoBackgroundMailWatch ?? true,
+        isVisible: typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
+        isIdle: socketService.isUserIdle(WATCH_INTERVAL_MS),
+        sessionCatchupDone,
+        nowMs: Date.now(),
+        lastCheckedAtMs,
+        intervalMs: WATCH_INTERVAL_MS,
+        sessionMinGapMs: 60 * 1000,
+      });
+
+      if (!shouldRun) {
+        if (isOpenCatchup) {
+          sessionCatchupDone = true;
+          await surfaceRecentLogNotifications();
+        }
+        return;
       }
 
-      const settings = getGoogleVaultSettingsLocal();
-      if (settings.autoBackgroundMailWatch === false) return;
       await ensureFreshGoogleSlot('primary');
-      if (!getGoogleAccessToken() || !hasGoogleScope('gmail.readonly')) return;
+      if (cancelled) return;
+      if (!getGoogleAccessToken() || !hasGoogleScope('gmail.readonly')) {
+        if (isOpenCatchup) {
+          sessionCatchupDone = true;
+          await surfaceRecentLogNotifications();
+        }
+        return;
+      }
 
-      const lastTs = Number(localStorage.getItem(LAST_SCAN_KEY) || 0);
-      if (Date.now() - lastTs < WATCH_INTERVAL_MS) return;
-      localStorage.setItem(LAST_SCAN_KEY, String(Date.now()));
-
+      inFlight = true;
+      sessionCatchupDone = true;
       try {
         const res = await scanGstMailboxAndSyncReturns({
           clients,
@@ -225,6 +260,8 @@ const Dashboard: React.FC = () => {
           autoApplyReturns: settings.autoSyncReturnMails ?? true,
         });
         if (cancelled) return;
+
+        await surfaceRecentLogNotifications();
 
         if (res.returnsUpdated > 0 || res.challansLogged > 0 || res.regUpdated > 0 || res.gstr10Created > 0 || res.litUpdated > 0) {
           queryClient.invalidateQueries();
@@ -235,7 +272,7 @@ const Dashboard: React.FC = () => {
             res.regUpdated > 0 ? `${res.regUpdated} Reg Update(s)` : '',
             res.gstr10Created > 0 ? `${res.gstr10Created} GSTR-10 Task(s)` : '',
           ].filter(Boolean).join(', ');
-          toast.success(`Gmail Watcher: Auto-updated ${extras}!`);
+          toast.success(`Gmail Sync: Auto-updated ${extras}!`);
         }
 
         const pendingMails = res.queueItems.filter(q => !q.isProcessed);
@@ -259,7 +296,7 @@ const Dashboard: React.FC = () => {
               'system'
             );
             toast.info(
-              `Gmail Watcher: ${freshUnalerted.length} naya GST Notice / Order mail mila hai (${pendingMails.length} pending review).`,
+              `Gmail Sync: ${freshUnalerted.length} naya GST Notice / Order mail mila hai (${pendingMails.length} pending review).`,
               {
                 action: {
                   label: 'Open Mail Inbox',
@@ -270,16 +307,27 @@ const Dashboard: React.FC = () => {
           }
         }
       } catch {
-        // Silent background watch: ignore transient offline or expired-token errors
+        // Silent in-app watch: ignore transient offline or expired-token errors
+      } finally {
+        inFlight = false;
       }
     };
 
-    const initialTimer = setTimeout(runBackgroundWatch, 4500);
-    const intervalId = setInterval(runBackgroundWatch, WATCH_INTERVAL_MS);
+    const initialTimer = setTimeout(() => {
+      void runAppOpenWatch(true);
+    }, 3000);
+    const intervalId = setInterval(() => {
+      void runAppOpenWatch(false);
+    }, WATCH_INTERVAL_MS);
+    const handleTabResumed = () => {
+      void runAppOpenWatch(false);
+    };
+    window.addEventListener('clientify_tab_resumed', handleTabResumed);
     return () => {
       cancelled = true;
       clearTimeout(initialTimer);
       clearInterval(intervalId);
+      window.removeEventListener('clientify_tab_resumed', handleTabResumed);
     };
   }, [isOnline, user, token, clients, litigation, queryClient, navigate]);
 

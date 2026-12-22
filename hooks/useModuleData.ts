@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../services/api';
 import { calculateRenewalDueDate } from '../dateUtils.ts';
-import { getAllStatutoryDeadlines } from '../services/statutoryDeadlines';
-import { filterDismissedReminders } from '../services/reminderStore';
+import { getAllStatutoryDeadlines, COMPLIANCE_STORAGE_KEY } from '../services/statutoryDeadlines';
+import { filterDismissedReminders, loadDismissedReminderKeysFromDb } from '../services/reminderStore';
 
 export function useModuleData<T = any>(moduleKey: string, clientId?: string) {
   return useQuery<T>({
@@ -110,7 +110,10 @@ export function useModuleData<T = any>(moduleKey: string, clientId?: string) {
       if (moduleKey === 'reminders_data') {
         const filter = clientId || 'All';
         if (filter === 'Litigation') {
-          const litigation = await api.getRemindersLitigation();
+          const [litigation, dismissedSet] = await Promise.all([
+            api.getRemindersLitigation(),
+            loadDismissedReminderKeysFromDb().catch(() => undefined),
+          ]);
           const mappedLit = litigation.map((r: any) => ({
             id: r.id,
             title: `${r.category} - ${r.section ? `U/s ${r.section}` : r.referenceNo}${r.hearingDate ? ` (Personal Hearing: ${r.hearingDate})` : ''}`,
@@ -122,12 +125,13 @@ export function useModuleData<T = any>(moduleKey: string, clientId?: string) {
             origin: 'litigation',
             rawRecord: r
           }));
-          return filterDismissedReminders(mappedLit).sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) as unknown as T;
+          return filterDismissedReminders(mappedLit, dismissedSet).sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) as unknown as T;
         }
         if (filter === 'Misc Work') {
-          const [work, gstRegs] = await Promise.all([
+          const [work, gstRegs, dismissedSet] = await Promise.all([
             api.getRemindersMiscWork().catch(() => []),
             api.getGSTRegistrations().catch(() => []),
+            loadDismissedReminderKeysFromDb().catch(() => undefined),
           ]);
           const mappedWork = (work || []).map((w: any) => ({
             id: w.id,
@@ -151,10 +155,13 @@ export function useModuleData<T = any>(moduleKey: string, clientId?: string) {
               status: 'Query Raised',
               origin: 'gst_reg',
             }));
-          return filterDismissedReminders([...mappedWork, ...mappedRegQueries]).sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) as unknown as T;
+          return filterDismissedReminders([...mappedWork, ...mappedRegQueries], dismissedSet).sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) as unknown as T;
         }
         if (filter === 'Food License' || filter === 'Food License Renewal') {
-          const licenses = await api.getFoodLicenses();
+          const [licenses, dismissedSet] = await Promise.all([
+            api.getFoodLicenses(),
+            loadDismissedReminderKeysFromDb().catch(() => undefined),
+          ]);
           const validLicenses = (licenses || []).filter((l: any) => l.expiryDate || l.dueDate);
           const mappedFood = validLicenses.map((l: any) => {
             const renewalDue = l.dueDate || (l.expiryDate ? calculateRenewalDueDate(l.expiryDate) : '');
@@ -170,19 +177,25 @@ export function useModuleData<T = any>(moduleKey: string, clientId?: string) {
               expiryDate: l.expiryDate
             };
           });
-          return filterDismissedReminders(mappedFood).sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) as unknown as T;
+          return filterDismissedReminders(mappedFood, dismissedSet).sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) as unknown as T;
         }
         if (filter === 'Statutory Deadlines' || filter === 'Statutory') {
-          const statutory = filterDismissedReminders(getAllStatutoryDeadlines(false));
+          const [dbDueDates, dismissedSet] = await Promise.all([
+            api.getAppData(COMPLIANCE_STORAGE_KEY).catch(() => null),
+            loadDismissedReminderKeysFromDb().catch(() => undefined),
+          ]);
+          const statutory = filterDismissedReminders(getAllStatutoryDeadlines(false, dbDueDates), dismissedSet);
           return statutory as unknown as T;
         }
-        const [litigation, work, licenses, gstRegs] = await Promise.all([
+        const [litigation, work, licenses, gstRegs, dbDueDates, dismissedSet] = await Promise.all([
           api.getRemindersLitigation().catch(() => []),
           api.getRemindersMiscWork().catch(() => []),
           api.getFoodLicenses().catch(() => []),
           api.getGSTRegistrations().catch(() => []),
+          api.getAppData(COMPLIANCE_STORAGE_KEY).catch(() => null),
+          loadDismissedReminderKeysFromDb().catch(() => undefined),
         ]);
-        const statutory = getAllStatutoryDeadlines(false);
+        const statutory = getAllStatutoryDeadlines(false, dbDueDates);
         const mappedLit = litigation.map((r: any) => ({
           id: r.id,
           title: `${r.category} - ${r.section ? `U/s ${r.section}` : r.referenceNo}${r.hearingDate ? ` (Personal Hearing: ${r.hearingDate})` : ''}`,
@@ -231,7 +244,7 @@ export function useModuleData<T = any>(moduleKey: string, clientId?: string) {
             expiryDate: l.expiryDate
           };
         });
-        const combined = filterDismissedReminders([...statutory, ...mappedLit, ...mappedWork, ...mappedRegQueries, ...mappedFood]);
+        const combined = filterDismissedReminders([...statutory, ...mappedLit, ...mappedWork, ...mappedRegQueries, ...mappedFood], dismissedSet);
         return combined.sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) as unknown as T;
       }
       const items = await api.getItemsByCategory(moduleKey, true);
@@ -244,8 +257,8 @@ export function useModuleData<T = any>(moduleKey: string, clientId?: string) {
       }
       return items as unknown as T;
     },
-    staleTime: 0,
-    refetchOnWindowFocus: true,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
   });
 }
 

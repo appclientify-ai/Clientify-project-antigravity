@@ -16,6 +16,7 @@ import {
   LitigationBillingScope,
 } from '../services/litigationAutomationService';
 import { openWhatsAppShare } from '../services/litigationImportHelper';
+import { openGstSearchTaxpayerPage } from '../services/extensionPasswordSync';
 import FaIcon from './FaIcon';
 
 interface LitigationDetailModalProps {
@@ -362,11 +363,7 @@ export const LitigationDetailModal: React.FC<LitigationDetailModalProps> = ({
               {gstin && (
                 <button
                   type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(gstin);
-                    toast.success('GSTIN Copied!');
-                    window.open('https://services.gst.gov.in/services/searchtp', '_blank');
-                  }}
+                  onClick={() => openGstSearchTaxpayerPage(gstin)}
                   className="text-[10px] font-black text-indigo-600 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2.5 py-1 rounded-lg transition-all flex items-center gap-1 uppercase"
                 >
                   <span>🔍 Verify on GST Portal</span>

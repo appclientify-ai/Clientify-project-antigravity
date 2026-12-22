@@ -2812,6 +2812,162 @@ export function dedupeReturnChallanLogList(logs = []) {
   return Array.from(byKey.values());
 }
 
+/**
+ * Computes YYYY-MM-DD in IST (+05:30) so daily log cleanup rolls cleanly at midnight IST
+ * across both browser clients and UTC backend servers.
+ */
+function getIstCalendarDateKey(input) {
+  let ms = NaN;
+  if (typeof input === 'number' && Number.isFinite(input) && input > 0) {
+    ms = input;
+  } else if (typeof input === 'string' && input.trim()) {
+    const s = input.trim();
+    if (/^\d{10,14}$/.test(s)) {
+      ms = Number(s);
+    } else {
+      ms = Date.parse(s);
+    }
+  }
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  const ist = new Date(ms + 330 * 60 * 1000);
+  const y = ist.getUTCFullYear();
+  const m = String(ist.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(ist.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Cleans auto-synced RETURN_FILED entries once a new calendar day arrives after they updated
+ * the return register, and removes CHALLAN_PAID ("Paid Challan") entries as soon as the
+ * matching GSTR-3B / CMP-08 / GSTR-4 Return is filed (by mail or filing status).
+ */
+function isReturnFiledStatusValue(val) {
+  return val === 'Filed' || val === true || val === 2;
+}
+
+export function cleanDailyReturnFiledLogs(logs = [], nowMsOrOpts = Date.now(), extraOpts = {}) {
+  const deduped = dedupeReturnChallanLogList(Array.isArray(logs) ? logs : []);
+  const isObjSecondArg = nowMsOrOpts !== null && typeof nowMsOrOpts === 'object';
+  const opts = isObjSecondArg
+    ? nowMsOrOpts
+    : (extraOpts && typeof extraOpts === 'object' ? extraOpts : {});
+  const rawNowMs = isObjSecondArg ? opts.nowMs : nowMsOrOpts;
+  const nowMs = typeof rawNowMs === 'number' && Number.isFinite(rawNowMs) ? rawNowMs : Date.now();
+  const todayIst = getIstCalendarDateKey(nowMs);
+
+  const monthlyExisting = opts.monthlyExisting && typeof opts.monthlyExisting === 'object' ? opts.monthlyExisting : null;
+  const quarterlyExisting = opts.quarterlyExisting && typeof opts.quarterlyExisting === 'object' ? opts.quarterlyExisting : null;
+  const compExisting = opts.compExisting && typeof opts.compExisting === 'object' ? opts.compExisting : null;
+
+  const filedPeriodKeys = new Set();
+  const filedReturnTypes = new Set(['GSTR-3B', 'CMP-08', 'GSTR-4']);
+
+  for (const l of deduped) {
+    if (!l || typeof l !== 'object') continue;
+    const emailType = String(l.emailType || '').trim().toUpperCase();
+    const retType = String(l.returnType || '').trim().toUpperCase();
+    if (emailType !== 'RETURN_FILED' || !filedReturnTypes.has(retType)) continue;
+
+    const cid = String(l.clientId || '').trim();
+    const gstin = String(l.gstin || '').trim().toUpperCase();
+    const idKeys = [cid, gstin].filter(Boolean);
+    if (idKeys.length === 0) continue;
+
+    const pKey = String(l.periodKey || '').trim();
+    const fy = String(l.fy || (pKey.includes('_') ? pKey.split('_')[0] : '') || '').trim();
+    const pLabel = String(l.periodLabel || (pKey.includes('_') ? pKey.split('_')[1] : '') || '').trim();
+    const periodCandidates = [];
+    if (pKey) periodCandidates.push(pKey);
+    if (fy && pLabel) periodCandidates.push(`${fy}_${pLabel}`);
+    if (l.targetModule === 'quarterly' && fy && pLabel) {
+      const qMeta = getQuarterMetaForMonth(pLabel);
+      if (qMeta?.r3bMonth) periodCandidates.push(`${fy}_${qMeta.r3bMonth}`);
+    }
+
+    for (const idKey of idKeys) {
+      for (const pc of periodCandidates) {
+        if (pc) filedPeriodKeys.add(`${idKey}|${pc}`);
+      }
+    }
+  }
+
+  return deduped.filter((item) => {
+    if (!item || typeof item !== 'object') return false;
+    const emailType = String(item.emailType || '').trim().toUpperCase();
+    // Paid Challans stay across days until matching GSTR-3B / CMP-08 / GSTR-4 Return is filed
+    if (emailType === 'CHALLAN_PAID') {
+      const cid = String(item.clientId || '').trim();
+      const gstin = String(item.gstin || '').trim().toUpperCase();
+      const idKeys = [cid, gstin].filter(Boolean);
+      const pKeyRaw = String(item.periodKey || '').trim();
+      const fy = String(item.fy || (pKeyRaw.includes('_') ? pKeyRaw.split('_')[0] : '') || '').trim();
+      const pLabel = String(item.periodLabel || (pKeyRaw.includes('_') ? pKeyRaw.split('_')[1] : '') || '').trim();
+      const qMeta = (pLabel && getQuarterMetaForMonth(pLabel))
+        || (pKeyRaw.includes('_') ? getQuarterMetaForMonth(pKeyRaw.split('_')[1]) : null);
+      const qKey = fy && qMeta?.r3bMonth ? `${fy}_${qMeta.r3bMonth}` : '';
+      const mapKey = pKeyRaw || (fy && pLabel ? `${fy}_${pLabel}` : '');
+
+      const candidateKeys = [];
+      if (pKeyRaw) candidateKeys.push(pKeyRaw);
+      if (fy && pLabel) candidateKeys.push(`${fy}_${pLabel}`);
+      if ((item.targetModule === 'quarterly' || /^Q[1-4]\b/i.test(pLabel)) && qKey) {
+        candidateKeys.push(qKey);
+      }
+
+      for (const idKey of idKeys) {
+        for (const ck of candidateKeys) {
+          if (ck && filedPeriodKeys.has(`${idKey}|${ck}`)) return false;
+        }
+      }
+
+      if (cid) {
+        const mod = String(item.targetModule || '').trim().toLowerCase();
+        if (mod === 'composition') {
+          if (
+            (mapKey && isReturnFiledStatusValue(compExisting?.[mapKey]?.[cid]?.cmp08))
+            || (qKey && isReturnFiledStatusValue(compExisting?.[qKey]?.[cid]?.cmp08))
+          ) {
+            return false;
+          }
+        } else if (mod === 'quarterly') {
+          if (
+            (qKey && isReturnFiledStatusValue(quarterlyExisting?.[qKey]?.[cid]?.r3b))
+            || (mapKey && isReturnFiledStatusValue(quarterlyExisting?.[mapKey]?.[cid]?.r3b))
+          ) {
+            return false;
+          }
+        } else if (mod === 'monthly') {
+          if (mapKey && isReturnFiledStatusValue(monthlyExisting?.[mapKey]?.[cid]?.r3b)) {
+            return false;
+          }
+        } else {
+          if (
+            (mapKey && (
+              isReturnFiledStatusValue(monthlyExisting?.[mapKey]?.[cid]?.r3b)
+              || isReturnFiledStatusValue(quarterlyExisting?.[mapKey]?.[cid]?.r3b)
+              || isReturnFiledStatusValue(compExisting?.[mapKey]?.[cid]?.cmp08)
+            ))
+            || (qKey && (
+              isReturnFiledStatusValue(quarterlyExisting?.[qKey]?.[cid]?.r3b)
+              || isReturnFiledStatusValue(compExisting?.[qKey]?.[cid]?.cmp08)
+            ))
+          ) {
+            return false;
+          }
+        }
+      }
+      return true;
+    }
+
+    // Daily clean RETURN_FILED logs from previous calendar days once Return status has updated
+    if (todayIst && emailType === 'RETURN_FILED' && item.appliedToModule) {
+      const syncedDay = getIstCalendarDateKey(item.syncedAt || item.internalDate || item.mailDate || item.eventDate);
+      if (syncedDay && syncedDay < todayIst) return false;
+    }
+    return true;
+  });
+}
+
 const REG_STATUS_RANK = {
   Pending: 0,
   'Data Requested': 0,
@@ -3576,6 +3732,534 @@ export function buildLitigationEmailMergedRecord({
 
   return merged;
 }
+
+/**
+ * Builds Gmail search date filter so open sessions scan strictly from the last checked cursor (`after:epochSec`)
+ * with a small overlap buffer, falling back to `newer_than:Xd` only on first run, email switch, or full scan.
+ */
+export function buildIncrementalGmailDateFilter(options = {}) {
+  const cleanLookback = Math.max(1, Math.min(365, Number(options.lookbackDays) || 45));
+  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+  const overlapSeconds = Math.max(0, Math.min(3600, Number(options.overlapSeconds ?? 120)));
+  const lastEmail = String(options.lastCheckedEmail || '').trim().toLowerCase();
+  const activeEmail = String(options.activeEmail || '').trim().toLowerCase();
+  const sameMailbox = !lastEmail || !activeEmail || lastEmail === activeEmail;
+  const cursorMs = Number(options.lastCheckedAtMs || 0);
+  const minSaneEpochMs = Date.UTC(2020, 0, 1);
+
+  if (!options.forceFullLookback && sameMailbox && Number.isFinite(cursorMs) && cursorMs > minSaneEpochMs) {
+    const rawStartMs = Math.max(minSaneEpochMs, Math.min(nowMs, cursorMs) - overlapSeconds * 1000);
+    const afterSeconds = Math.max(0, Math.floor(rawStartMs / 1000));
+    return {
+      mode: 'incremental',
+      dateExpr: `after:${afterSeconds}`,
+      afterSeconds,
+      checkedFromMs: rawStartMs,
+    };
+  }
+
+  return {
+    mode: 'full',
+    dateExpr: `newer_than:${cleanLookback}d`,
+    afterSeconds: 0,
+    checkedFromMs: nowMs - cleanLookback * 86400 * 1000,
+  };
+}
+
+/**
+ * Determines whether the in-app Gmail watcher should execute a scan right now.
+ * Runs immediately on app open (catch-up since lastCheckedAtMs) and every 10 minutes ONLY while app is open,
+ * visible, and user-active — never pinging when hidden, idle, or closed.
+ */
+export function shouldRunAppOpenMailWatch(options = {}) {
+  if (options.autoWatchEnabled === false) return false;
+  if (options.isVisible === false || options.isIdle === true) return false;
+
+  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+  const intervalMs = Math.max(60_000, Number(options.intervalMs || 10 * 60 * 1000));
+  const sessionMinGapMs = Math.max(5_000, Number(options.sessionMinGapMs ?? 60 * 1000));
+  const lastCheckedMs = Number(options.lastCheckedAtMs || 0);
+
+  if (!options.sessionCatchupDone) {
+    if (!Number.isFinite(lastCheckedMs) || lastCheckedMs <= 0) return true;
+    return nowMs - lastCheckedMs >= sessionMinGapMs;
+  }
+
+  if (!Number.isFinite(lastCheckedMs) || lastCheckedMs <= 0) return true;
+  return nowMs - lastCheckedMs >= intervalMs;
+}
+
+/**
+ * Checks whether a taxpayer's GST registration existed during a given Financial Year (e.g. "2024-25").
+ * Only FYs where regDate <= fyEnd (YYYY-03-31) and (!cancelDate || cancelDate >= fyStart) are eligible.
+ */
+export function resolveFyTurnoverEligibility(regDate = '', cancelDate = '', fy = '') {
+  const normFy = normalizeGstFinancialYear(fy);
+  if (!normFy) return false;
+  const startYear = parseInt(normFy.slice(0, 4), 10);
+  if (!Number.isFinite(startYear)) return false;
+  const fyStart = `${startYear}-04-01`;
+  const fyEnd = `${startYear + 1}-03-31`;
+
+  const normReg = regDate ? normalizeGstDateToISO(regDate) : '';
+  const normCancel = cancelDate ? normalizeGstDateToISO(cancelDate) : '';
+  if (normReg && normReg > fyEnd) return false;
+  if (normCancel && normCancel < fyStart) return false;
+  return true;
+}
+
+function parseTurnoverValueWithUnit(numStr = '', unitStr = '') {
+  const cleaned = String(numStr || '').replace(/,/g, '').trim();
+  if (!cleaned) return undefined;
+  const n = Number(cleaned);
+  if (!Number.isFinite(n) || n < 0) return undefined;
+  const u = String(unitStr || '').toLowerCase();
+  if (/cr|crore/.test(u)) return Math.round(n * 10000000);
+  if (/lakh|lac/.test(u)) return Math.round(n * 100000);
+  if (/k\b|thousand/.test(u)) return Math.round(n * 1000);
+  return Math.round(n);
+}
+
+function extractExactTurnoverAmountFromText(windowTxt = '') {
+  const masked = String(windowTxt || '')
+    .replace(
+      /\b(?:above|more\s+than|greater\s+than|exceed(?:s|ing)?|up\s*to|upto|below|less\s+than|does\s+not\s+exceed|not\s+exceed|within)\s*(?:rs\.?|inr|₹)?\s*[\d,]+(?:\.\d+)?\s*(?:crores?|cr\.?|lakhs?|lacs?)/gi,
+      ' '
+    )
+    .replace(
+      /(?:rs\.?|inr|₹)?\s*[\d,]+(?:\.\d+)?\s*(?:crores?|cr\.?|lakhs?|lacs?)?\s*(?:to|[-–])\s*(?:rs\.?|inr|₹)?\s*[\d,]+(?:\.\d+)?\s*(?:crores?|cr\.?|lakhs?|lacs?)/gi,
+      ' '
+    );
+  const amtMatch =
+    masked.match(/(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)\s*(crores?|cr\.?|lakhs?|lacs?|k)?\b/i) ||
+    masked.match(/\bturnover[^:\n]{0,35}[:\-]\s*([\d,]+(?:\.\d{1,2})?)\s*(crores?|cr\.?|lakhs?|lacs?)\b/i) ||
+    masked.match(/\bturnover[^:\n]{0,35}[:\-]\s*(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?)\b/i);
+  return amtMatch ? parseTurnoverValueWithUnit(amtMatch[1], amtMatch[2] || '') : undefined;
+}
+
+/**
+ * Formats INR Annual Aggregate Turnover cleanly into compact Cr / Lakh / INR string.
+ */
+export function formatInrTurnoverCompact(amount, slab = '') {
+  if (typeof amount === 'number' && Number.isFinite(amount) && amount > 0) {
+    if (amount >= 10000000) return `₹${(amount / 10000000).toFixed(2)} Cr`;
+    if (amount >= 100000) return `₹${(amount / 100000).toFixed(2)} L`;
+    return `₹${Math.round(amount).toLocaleString('en-IN')}`;
+  }
+  const cleanSlab = String(slab || '').trim();
+  return cleanSlab || '';
+}
+
+/**
+ * GST Annual Return Turnover thresholds (INR):
+ * - GSTR-9 mandatory > ₹2 Crore (20,000,000)
+ * - GSTR-9C mandatory > ₹5 Crore (50,000,000)
+ */
+export const GST_GSTR9_TURNOVER_THRESHOLD = 20000000;
+export const GST_GSTR9C_TURNOVER_THRESHOLD = 50000000;
+
+/**
+ * Shifts an Indian Financial Year string ("2024-25") by `deltaYears` (-1 => "2023-24").
+ */
+export function shiftIndianFy(fy = '', deltaYears = 0) {
+  const normFy = normalizeGstFinancialYear(fy);
+  if (!normFy) return '';
+  const startYr = parseInt(normFy.slice(0, 4), 10);
+  if (!Number.isFinite(startYr)) return '';
+  const shifted = startYr + deltaYears;
+  if (shifted < 2017) return '';
+  return `${shifted}-${String(shifted + 1).slice(-2)}`;
+}
+
+/**
+ * Evaluates GSTR-9 (> ₹2 Cr) & GSTR-9C (> ₹5 Cr) applicability from numeric INR turnover and/or portal slab text.
+ */
+export function evaluateFyTurnoverApplicability(amountOrEntry, slabArg = '') {
+  const amount =
+    typeof amountOrEntry === 'number'
+      ? amountOrEntry
+      : typeof amountOrEntry?.amount === 'number'
+        ? amountOrEntry.amount
+        : undefined;
+  const explicitEx5 =
+    typeof amountOrEntry === 'object' && amountOrEntry !== null && typeof amountOrEntry.exceeds5Cr === 'boolean'
+      ? amountOrEntry.exceeds5Cr
+      : undefined;
+  const explicitEx2 =
+    typeof amountOrEntry === 'object' && amountOrEntry !== null && typeof amountOrEntry.exceeds2Cr === 'boolean'
+      ? amountOrEntry.exceeds2Cr
+      : undefined;
+  const slab = cleanLine(
+    typeof amountOrEntry === 'object' && amountOrEntry !== null
+      ? (amountOrEntry.slab || slabArg || '')
+      : (slabArg || '')
+  );
+
+  let exceeds5Cr = explicitEx5;
+  let exceeds2Cr = explicitEx2;
+
+  if (typeof amount === 'number' && Number.isFinite(amount) && amount >= 0) {
+    exceeds5Cr = amount > GST_GSTR9C_TURNOVER_THRESHOLD;
+    exceeds2Cr = amount > GST_GSTR9_TURNOVER_THRESHOLD;
+    return { exceeds2Cr, exceeds5Cr };
+  }
+
+  if (slab) {
+    if (/\b(?:exceeds?|above|more\s+than|greater\s+than|>)\s*(?:rs\.?|inr|₹)?\s*5\s*(?:cr|crore)/i.test(slab)) {
+      exceeds5Cr = true;
+      exceeds2Cr = true;
+    } else {
+      if (/\b(?:up\s*to|upto|below|less\s+than|does\s+not\s+exceed|not\s+exceed|within|<=?)\s*(?:rs\.?|inr|₹)?\s*5\s*(?:cr|crore)|0\s*(?:to|-)\s*1\.5\s*(?:cr|crore)|1\.5\s*(?:cr\.?|crore)?\s*(?:to|-)\s*5\s*(?:cr|crore)|2\s*(?:cr\.?|crore)?\s*(?:to|-)\s*5\s*(?:cr|crore)/i.test(slab)) {
+        if (exceeds5Cr === undefined) exceeds5Cr = false;
+      }
+      if (/\b(?:2\s*(?:cr\.?|crore)?\s*(?:to|-)\s*5\s*(?:cr|crore)|(?:exceeds?|above|more\s+than|greater\s+than|>)\s*(?:rs\.?|inr|₹)?\s*2\s*(?:cr|crore))/i.test(slab)) {
+        exceeds2Cr = true;
+        if (exceeds5Cr === undefined) exceeds5Cr = false;
+      } else if (/\b(?:(?:up\s*to|upto|below|less\s+than|does\s+not\s+exceed|not\s+exceed|within|<=?)\s*(?:rs\.?|inr|₹)?\s*(?:1\.5|2)\s*(?:cr|crore)|0\s*(?:to|-)\s*(?:1\.5|2)\s*(?:cr|crore))/i.test(slab)) {
+        exceeds2Cr = false;
+        if (exceeds5Cr === undefined) exceeds5Cr = false;
+      }
+    }
+  }
+
+  if (exceeds5Cr === true) exceeds2Cr = true;
+
+  return {
+    ...(typeof exceeds2Cr === 'boolean' ? { exceeds2Cr } : {}),
+    ...(typeof exceeds5Cr === 'boolean' ? { exceeds5Cr } : {}),
+  };
+}
+
+/**
+ * Extracts FY-wise Annual Aggregate Turnover (AATO) & ₹2 Cr / ₹5 Cr threshold hints from
+ * GST Portal Dashboard / Returns / Opt-in text & structured AATO records, strictly gated
+ * by registration dates when regDate is provided.
+ */
+export function parseGstTurnoverFromPortalText(rawText = '', options = {}) {
+  const text = String(rawText || '').replace(/\u00a0/g, ' ');
+  const lines = text.split(/\r?\n/).map(l => cleanLine(l)).filter(Boolean);
+  const regDate = options.regDate || '';
+  const cancelDate = options.cancelDate || '';
+  const targetFy = normalizeGstFinancialYear(options.targetFy || '');
+  const nowDt = new Date();
+  const curFyStart = nowDt.getMonth() >= 3 ? nowDt.getFullYear() : nowDt.getFullYear() - 1;
+  const defaultPrevFy = `${curFyStart - 1}-${String(curFyStart).slice(-2)}`;
+  const defaultCurFy = `${curFyStart}-${String(curFyStart + 1).slice(-2)}`;
+
+  const fyTurnovers = {};
+  let fallbackSlab = '';
+
+  const upsertEntry = (fyRaw, patch) => {
+    const fy = normalizeGstFinancialYear(fyRaw);
+    if (!fy) return;
+    if (!resolveFyTurnoverEligibility(regDate, cancelDate, fy)) return;
+    const prev = fyTurnovers[fy] || { fy };
+    const nextAmt =
+      typeof patch.amount === 'number' && Number.isFinite(patch.amount) && patch.amount >= 0
+        ? patch.amount
+        : prev.amount;
+
+    const candidateEx = evaluateFyTurnoverApplicability(
+      {
+        amount: nextAmt,
+        slab: patch.slab || prev.slab || '',
+        exceeds5Cr: typeof patch.exceeds5Cr === 'boolean' ? patch.exceeds5Cr : prev.exceeds5Cr,
+        exceeds2Cr: typeof patch.exceeds2Cr === 'boolean' ? patch.exceeds2Cr : prev.exceeds2Cr,
+      }
+    );
+
+    const nextSlab =
+      (patch.slab && (!prev.slab || typeof patch.amount === 'number' || !prev.isFallback))
+        ? patch.slab
+        : prev.slab ||
+          (typeof nextAmt === 'number'
+            ? formatInrTurnoverCompact(nextAmt)
+            : candidateEx.exceeds5Cr === true
+              ? 'Above ₹5 Cr'
+              : candidateEx.exceeds2Cr === true && candidateEx.exceeds5Cr === false
+                ? '₹2 Cr to ₹5 Cr'
+                : candidateEx.exceeds5Cr === false
+                  ? 'Up to ₹5 Cr'
+                  : '');
+
+    fyTurnovers[fy] = {
+      fy,
+      ...(typeof nextAmt === 'number' ? { amount: nextAmt } : {}),
+      ...(nextSlab ? { slab: nextSlab } : {}),
+      ...(typeof candidateEx.exceeds2Cr === 'boolean' ? { exceeds2Cr: candidateEx.exceeds2Cr } : {}),
+      ...(typeof candidateEx.exceeds5Cr === 'boolean' ? { exceeds5Cr: candidateEx.exceeds5Cr } : {}),
+      source: patch.source && !patch.isFallback ? patch.source : (prev.source || patch.source || 'GST Portal'),
+      fetchedAt: patch.fetchedAt || prev.fetchedAt || new Date().toISOString(),
+    };
+  };
+
+  const fallbackSlabRecords = [];
+
+  if (Array.isArray(options.aatoRecords)) {
+    for (const rec of options.aatoRecords) {
+      if (!rec || typeof rec !== 'object') continue;
+      if (rec.isFallbackProfileSlab) {
+        fallbackSlabRecords.push(rec);
+        continue;
+      }
+      const fy = rec.fy || rec.finYr || rec.year || targetFy || defaultPrevFy;
+      const amtNum =
+        typeof rec.amount === 'number'
+          ? rec.amount
+          : parseTurnoverValueWithUnit(String(rec.aato ?? rec.turnover ?? rec.amt ?? ''), String(rec.unit || ''));
+      const slabStr = cleanLine(rec.slab || rec.aggreTurnOver || rec.turnoverText || '');
+      const evalEx = evaluateFyTurnoverApplicability(
+        {
+          amount: amtNum,
+          slab: slabStr,
+          exceeds5Cr: typeof rec.exceeds5Cr === 'boolean' ? rec.exceeds5Cr : undefined,
+          exceeds2Cr: typeof rec.exceeds2Cr === 'boolean' ? rec.exceeds2Cr : undefined,
+        }
+      );
+      if (typeof amtNum === 'number' || slabStr || typeof evalEx.exceeds5Cr === 'boolean' || typeof evalEx.exceeds2Cr === 'boolean') {
+        upsertEntry(fy, {
+          amount: amtNum,
+          slab: slabStr,
+          exceeds2Cr: evalEx.exceeds2Cr,
+          exceeds5Cr: evalEx.exceeds5Cr,
+          source: rec.source || 'GST Portal AATO',
+        });
+      }
+    }
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const optTagMatch = rawLine.match(/^\[OPTIN_FY:(20\d{2}-\d{2})\]\s*(.*)$/i);
+    const optInContextFy = optTagMatch ? normalizeGstFinancialYear(optTagMatch[1]) : '';
+    const lineBody = optTagMatch ? optTagMatch[2] : rawLine;
+    const nextRaw = lines[i + 1] || '';
+    const nextOptRemoved = nextRaw.replace(/^\[OPTIN_FY:20\d{2}-\d{2}\]\s*/i, '');
+    const windowTxt = [lineBody, nextOptRemoved].join(' ').trim();
+    if (!/\b(?:turnover|aato|aggregate\s+annual|slab|9c|5\s*cr|2\s*cr)\b/i.test(windowTxt)) continue;
+
+    const fyMatch = windowTxt.match(/\b((?:20\d{2})\s*[-–/]\s*(?:20\d{2}|\d{2}))\b/);
+    let inferredFy = '';
+    if (fyMatch) {
+      inferredFy = normalizeGstFinancialYear(fyMatch[1]);
+    } else if (/\b(?:previous|preceding|last)\s+(?:financial\s+)?year\b|\bpreceding\s+fy\b/i.test(windowTxt)) {
+      inferredFy = optInContextFy ? shiftIndianFy(optInContextFy, -1) : defaultPrevFy;
+    } else if (/\bcurrent\s+(?:financial\s+)?year\b/i.test(windowTxt)) {
+      inferredFy = optInContextFy || defaultCurFy;
+    } else if (optInContextFy) {
+      inferredFy = shiftIndianFy(optInContextFy, -1) || optInContextFy;
+    } else {
+      inferredFy = targetFy;
+    }
+
+    const parsedAmt = extractExactTurnoverAmountFromText(windowTxt);
+
+    const slabTxt =
+      windowTxt.match(/\b(?:Slab\s*:\s*[^|;\n]{4,45}|(?:Up\s*to|Above|More\s+than|Exceeds?)\s*(?:Rs\.?|₹)?\s*[\d.]+\s*Cr[^|;\n]{0,20})/i)?.[0] ||
+      '';
+    if (slabTxt && !fallbackSlab) fallbackSlab = cleanLine(slabTxt);
+
+    const evalEx = evaluateFyTurnoverApplicability(parsedAmt, `${slabTxt} ${windowTxt}`);
+
+    if (inferredFy && (typeof parsedAmt === 'number' || slabTxt || typeof evalEx.exceeds5Cr === 'boolean' || typeof evalEx.exceeds2Cr === 'boolean')) {
+      upsertEntry(inferredFy, {
+        amount: parsedAmt,
+        slab: cleanLine(slabTxt) || (typeof parsedAmt === 'number' ? formatInrTurnoverCompact(parsedAmt) : ''),
+        exceeds2Cr: evalEx.exceeds2Cr,
+        exceeds5Cr: evalEx.exceeds5Cr,
+        source: optInContextFy ? 'GST Opt-In' : 'GST Portal',
+      });
+    }
+  }
+
+  for (const fbRec of fallbackSlabRecords) {
+    const slabStr = cleanLine(fbRec.slab || fbRec.aggreTurnOver || fbRec.turnoverText || '');
+    if (!slabStr) continue;
+    if (!fallbackSlab) fallbackSlab = slabStr;
+    const applyFy = targetFy && (targetFy === defaultPrevFy || targetFy === defaultCurFy)
+      ? targetFy
+      : (!targetFy ? defaultPrevFy : '');
+    if (applyFy && !fyTurnovers[applyFy]) {
+      const evalEx = evaluateFyTurnoverApplicability(undefined, slabStr);
+      upsertEntry(applyFy, {
+        slab: slabStr,
+        exceeds2Cr: evalEx.exceeds2Cr,
+        exceeds5Cr: evalEx.exceeds5Cr,
+        source: 'GST Profile Slab',
+        isFallback: true,
+      });
+    }
+  }
+
+  const orderedFys = Object.keys(fyTurnovers).sort();
+  const preferredFy =
+    (targetFy && fyTurnovers[targetFy]) ? fyTurnovers[targetFy] : fyTurnovers[orderedFys[orderedFys.length - 1]];
+
+  return {
+    fyTurnovers,
+    annualTurnover: preferredFy?.amount,
+    turnoverSlab: preferredFy?.slab || fallbackSlab || '',
+  };
+}
+
+export function makeGstr9FyConfigKey(fy = '', clientId = '') {
+  return `${normalizeGstFinancialYear(fy) || fy}::${clientId}`;
+}
+
+export function getDefaultPreviousIndianFy(nowDate = new Date()) {
+  const m = nowDate.getMonth();
+  const y = nowDate.getFullYear();
+  const startYr = m >= 3 ? y - 1 : y - 2;
+  return `${startYr}-${String(startYr + 1).slice(-2)}`;
+}
+
+export function getClientEligibleTurnoverFys(client, nowDate = new Date()) {
+  const m = nowDate.getMonth();
+  const y = nowDate.getFullYear();
+  const latestStart = m >= 3 ? y : y - 1;
+  const regDate = client?.gstProfile?.regDate || client?.regDate || '';
+  const cancelDate = client?.gstProfile?.cancelDate || client?.cancelDate || '';
+  const all = [];
+  for (let yr = latestStart; yr >= 2017; yr--) {
+    const fy = `${yr}-${String(yr + 1).slice(-2)}`;
+    if (resolveFyTurnoverEligibility(regDate, cancelDate, fy)) {
+      all.push(fy);
+    }
+  }
+  return all;
+}
+
+export function isClientCompositionOnlyInFy(client, fy = '') {
+  const normFy = normalizeGstFinancialYear(fy);
+  const history = client?.gstProfile?.filingHistory || client?.filingHistory || [];
+  if (normFy && Array.isArray(history) && history.length > 0) {
+    const startYear = parseInt(normFy.slice(0, 4), 10);
+    const fyStart = `${startYear}-04-01`;
+    const fyEnd = `${startYear + 1}-03-31`;
+    const overlapping = history.filter((h) => {
+      if (!h) return false;
+      const s = normalizeGstDateToISO(h.startDate || '');
+      const e = normalizeGstDateToISO(h.endDate || '');
+      if (!s) return false;
+      return s <= fyEnd && (!e || e >= fyStart);
+    });
+    if (overlapping.length > 0) {
+      return overlapping.every((h) => h.regType === 'Composition');
+    }
+  }
+  return client?.gstProfile?.regType === 'Composition';
+}
+
+/**
+ * Computes deterministic GSTR-9 watchlist auto-enrollment (> ₹2 Cr) & GSTR-9C (> ₹5 Cr) config updates
+ * for a client's eligible FY turnovers.
+ */
+export function computeGstr9EnrollmentPlan(
+  client,
+  existingWatchlist = {},
+  existingConfig = {},
+  options = {}
+) {
+  const autoAddedFys = [];
+  const updatedFys = [];
+  const watchlistPatch = {};
+  const configPatch = {};
+
+  if (!client?.id || !client?.gstProfile) {
+    return { autoAddedFys, updatedFys, watchlistPatch, configPatch };
+  }
+  if (client.status && client.status !== 'Active' && client.status !== 'Active Filing') {
+    return { autoAddedFys, updatedFys, watchlistPatch, configPatch };
+  }
+  const fyTurnovers = client.gstProfile.fyTurnovers;
+  if (!fyTurnovers || typeof fyTurnovers !== 'object') {
+    return { autoAddedFys, updatedFys, watchlistPatch, configPatch };
+  }
+
+  const regDate = client.gstProfile.regDate || client.regDate || '';
+  const cancelDate = client.gstProfile.cancelDate || client.cancelDate || '';
+  const gstStatus = client.gstProfile.gstStatus || '';
+  if ((gstStatus === 'Closed' || gstStatus === 'Cancelled') && !cancelDate) {
+    return { autoAddedFys, updatedFys, watchlistPatch, configPatch };
+  }
+
+  const targetFysFilter = Array.isArray(options.targetFys) && options.targetFys.length > 0
+    ? new Set(options.targetFys.map((f) => normalizeGstFinancialYear(f)).filter(Boolean))
+    : null;
+  const respectManualRemoval = options.respectManualRemoval !== false;
+
+  for (const [rawFy, tv] of Object.entries(fyTurnovers)) {
+    if (!tv || typeof tv !== 'object') continue;
+    const fy = normalizeGstFinancialYear(tv.fy || rawFy);
+    if (!fy) continue;
+    if (targetFysFilter && !targetFysFilter.has(fy)) continue;
+    if (!resolveFyTurnoverEligibility(regDate, cancelDate, fy)) continue;
+    if (isClientCompositionOnlyInFy(client, fy)) continue;
+
+    const { exceeds2Cr, exceeds5Cr } = evaluateFyTurnoverApplicability(tv);
+    const fyKey = makeGstr9FyConfigKey(fy, client.id);
+    const prevFyEntry = existingConfig[fyKey];
+    const prevFallbackEntry = existingConfig[client.id];
+    const prevBase = prevFyEntry || prevFallbackEntry || { gstr9cApplicable: true };
+
+    const curWatch = Array.isArray(existingWatchlist[fy]) ? existingWatchlist[fy] : [];
+    const alreadyInWatchlist = curWatch.includes(client.id);
+    const manuallyExcluded = respectManualRemoval && prevFyEntry?.excludedFromAutoAdd === true;
+    const shouldAutoAdd = exceeds2Cr === true && !alreadyInWatchlist && !manuallyExcluded;
+
+    if (shouldAutoAdd) {
+      autoAddedFys.push(fy);
+      watchlistPatch[fy] = [...curWatch, client.id];
+    }
+
+    const shouldUpdateConfig =
+      shouldAutoAdd ||
+      alreadyInWatchlist ||
+      Boolean(prevFyEntry) ||
+      Boolean(options.updateAllEligibleConfig);
+
+    if (!shouldUpdateConfig) continue;
+
+    const nextTurnover =
+      typeof tv.amount === 'number' && Number.isFinite(tv.amount) && tv.amount >= 0
+        ? tv.amount
+        : prevBase.turnover;
+    const nextSlab =
+      tv.slab ||
+      prevBase.turnoverSlab ||
+      (typeof nextTurnover === 'number' ? formatInrTurnoverCompact(nextTurnover) : '');
+    const next9C = typeof exceeds5Cr === 'boolean' ? exceeds5Cr : prevBase.gstr9cApplicable;
+    const next9 = typeof exceeds2Cr === 'boolean' ? exceeds2Cr : prevBase.gstr9Applicable;
+
+    const nextEntry = {
+      ...prevBase,
+      ...(typeof nextTurnover === 'number' ? { turnover: nextTurnover } : {}),
+      ...(nextSlab ? { turnoverSlab: nextSlab } : {}),
+      ...(tv.source ? { turnoverSource: tv.source } : {}),
+      ...(tv.fetchedAt ? { turnoverUpdatedAt: tv.fetchedAt } : {}),
+      gstr9cApplicable: next9C,
+      ...(typeof next9 === 'boolean' ? { gstr9Applicable: next9 } : {}),
+      ...(shouldAutoAdd ? { excludedFromAutoAdd: false } : {}),
+    };
+
+    const changed =
+      !prevFyEntry ||
+      prevFyEntry.turnover !== nextEntry.turnover ||
+      prevFyEntry.turnoverSlab !== nextEntry.turnoverSlab ||
+      prevFyEntry.gstr9cApplicable !== nextEntry.gstr9cApplicable ||
+      prevFyEntry.gstr9Applicable !== nextEntry.gstr9Applicable ||
+      prevFyEntry.excludedFromAutoAdd !== nextEntry.excludedFromAutoAdd;
+
+    if (changed) {
+      configPatch[fyKey] = nextEntry;
+      updatedFys.push(fy);
+    }
+  }
+
+  return { autoAddedFys, updatedFys, watchlistPatch, configPatch };
+}
+
+
 
 
 

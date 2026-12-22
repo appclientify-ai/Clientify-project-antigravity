@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Client, NatureOfWork, ClientStatus, Stakeholder } from '../../types.ts';
 import { api } from '../../services/api.ts';
 import { ITAutoFetchPanel, ItAutoFetchApplyPayload } from '../../components/ITAutoFetchPanel';
-import { inferItCategoryFromPan } from '../../shared/itPortalParser';
+import { inferItCategoryFromPan, inferNatureAndEmploymentFromItr } from '../../shared/itPortalParser';
 import { saveSyncedItrReturnEntry } from '../../services/itMailSyncService';
 import { toast } from 'sonner';
 
@@ -30,6 +30,10 @@ const ITClientFormModal: React.FC<ITClientFormModalProps> = ({ isOpen, onClose, 
   const [showPassword, setShowPassword] = useState(true);
   const [isDataLinked, setIsDataLinked] = useState(false);
   const [showAutoFetchPanel, setShowAutoFetchPanel] = useState(initialAutoFetchOpen);
+  const [autoFetchMode, setAutoFetchMode] = useState<'file' | 'gmail' | 'portal'>(
+    initialAutoFetchOpen ? 'portal' : 'file'
+  );
+  const [profileFetchTriggerKey, setProfileFetchTriggerKey] = useState(0);
   const [pendingFetchedReturn, setPendingFetchedReturn] = useState<{
     ay: string;
     filingDate?: string;
@@ -132,6 +136,9 @@ const ITClientFormModal: React.FC<ITClientFormModalProps> = ({ isOpen, onClose, 
       category: 'Individual',
       fatherName: '',
       dob: '',
+      aadhaarLinked: undefined,
+      aadhaarStatus: 'Unknown',
+      aadhaarNumber: '',
       natureOfWork: 'Salaried',
       employmentType: 'Private',
       businessName: '',
@@ -146,6 +153,8 @@ const ITClientFormModal: React.FC<ITClientFormModalProps> = ({ isOpen, onClose, 
     if (isOpen) {
       setActiveTabStep(1);
       setShowAutoFetchPanel(Boolean(initialAutoFetchOpen));
+      setAutoFetchMode(initialAutoFetchOpen ? 'portal' : 'file');
+      setProfileFetchTriggerKey(0);
       setPendingFetchedReturn(null);
       if (initialData) {
         setFormData({
@@ -187,7 +196,8 @@ const ITClientFormModal: React.FC<ITClientFormModalProps> = ({ isOpen, onClose, 
       status: 'Active',
       itProfile: {
         pan: '', username: '', password: '', category: 'Individual',
-        fatherName: '', dob: '', natureOfWork: 'Salaried',
+        fatherName: '', dob: '', aadhaarLinked: undefined, aadhaarStatus: 'Unknown', aadhaarNumber: '',
+        natureOfWork: 'Salaried',
         employmentType: 'Private', businessName: '', itrFiled: 'ITR-1',
         stakeholders: []
       },
@@ -301,40 +311,87 @@ const ITClientFormModal: React.FC<ITClientFormModalProps> = ({ isOpen, onClose, 
     }
   };
 
+  const mapWorkToOption = (rawWork: string): NatureOfWork | '' => {
+    const clean = String(rawWork || '').trim();
+    if (!clean) return '';
+    if (clean === 'Business' || clean === 'Profession' || clean === 'Business/Profession') return 'Business/Profession';
+    if (clean === 'Capital Gain' || clean === 'Capital Gains') return 'Capital Gains';
+    if (clean === 'Salaried' || clean === 'House Property' || clean === 'Other Sources') return clean as NatureOfWork;
+    return '';
+  };
+
+  const handleItrFormChange = (nextItr: string) => {
+    setFormData(prev => {
+      const cat = prev.itProfile?.category || 'Individual';
+      const inferred = nextItr && nextItr !== 'N/A'
+        ? inferNatureAndEmploymentFromItr(nextItr, '', cat)
+        : null;
+      return {
+        ...prev,
+        itProfile: {
+          ...prev.itProfile!,
+          itrFiled: nextItr as any,
+          natureOfWork: (inferred?.natureOfWork as NatureOfWork) || prev.itProfile?.natureOfWork || 'Salaried',
+          employmentType: (inferred?.employmentType as any) || prev.itProfile?.employmentType || 'Private',
+        },
+      };
+    });
+  };
+
   const handleApplyAutoFetch = ({ parsed, itrPdfDataUrl, itrPdfFileName }: ItAutoFetchApplyPayload) => {
     const fetchedPan = (parsed.pan || '').trim().toUpperCase();
-    const validItr = parsed.itrForm && ['ITR-1', 'ITR-2', 'ITR-3', 'ITR-4'].includes(parsed.itrForm)
-      ? (parsed.itrForm as any)
+    const rawItrForm = String(parsed.itrForm || parsed.filedReturns?.[0]?.itrForm || '').trim().toUpperCase();
+    const validItr = ['ITR-1', 'ITR-2', 'ITR-3', 'ITR-4', 'ITR-5', 'ITR-6', 'ITR-7'].includes(rawItrForm)
+      ? (rawItrForm as any)
       : undefined;
+    const mappedWork = mapWorkToOption(String(parsed.natureOfWork || ''));
+    const nextAadhaarStatus =
+      parsed.aadhaarStatus ||
+      (parsed.aadhaarLinked === true ? 'Linked' : parsed.aadhaarLinked === false ? 'Not Linked' : undefined);
 
-    setFormData(prev => ({
-      ...prev,
-      pan: fetchedPan || prev.pan,
-      legalName: parsed.legalName || prev.legalName,
-      tradeName: parsed.tradeName || prev.tradeName || parsed.legalName || '',
-      mobile: parsed.mobile || prev.mobile,
-      email: parsed.email || prev.email,
-      address: parsed.address || prev.address,
-      dob: parsed.dob || prev.dob,
-      bankDetails: parsed.bankDetails?.accountNo || parsed.bankDetails?.bankName
-        ? {
-            bankName: parsed.bankDetails.bankName || prev.bankDetails?.bankName || '',
-            accountNo: parsed.bankDetails.accountNo || prev.bankDetails?.accountNo || '',
-            ifsc: parsed.bankDetails.ifsc || prev.bankDetails?.ifsc || '',
-          }
-        : prev.bankDetails,
-      itProfile: {
-        ...prev.itProfile!,
-        pan: fetchedPan || prev.itProfile?.pan || '',
-        username: fetchedPan || prev.itProfile?.username || '',
-        category: parsed.category || prev.itProfile?.category || 'Individual',
-        fatherName: parsed.fatherName || prev.itProfile?.fatherName || '',
-        dob: parsed.dob || prev.itProfile?.dob || '',
-        itrFiled: validItr || prev.itProfile?.itrFiled || 'ITR-1',
-        natureOfWork: (parsed.natureOfWork as any) || prev.itProfile?.natureOfWork || 'Salaried',
-        businessName: parsed.tradeName || prev.itProfile?.businessName || parsed.legalName || '',
-      },
-    }));
+    setFormData(prev => {
+      const effectiveForm = validItr || prev.itProfile?.itrFiled || 'ITR-1';
+      const effectiveCategory = parsed.category || prev.itProfile?.category || 'Individual';
+      const inferredWork = inferNatureAndEmploymentFromItr(
+        effectiveForm === 'N/A' ? '' : effectiveForm,
+        '',
+        effectiveCategory
+      );
+      return {
+        ...prev,
+        pan: fetchedPan || prev.pan,
+        legalName: parsed.legalName || prev.legalName,
+        tradeName: prev.tradeName || parsed.tradeName || parsed.legalName || '',
+        mobile: parsed.mobile || prev.mobile,
+        email: parsed.email || prev.email,
+        address: parsed.address || prev.address,
+        dob: parsed.dob || prev.dob,
+        bankDetails:
+          parsed.bankDetails?.accountNo || parsed.bankDetails?.bankName || parsed.bankDetails?.ifsc
+            ? {
+                bankName: parsed.bankDetails.bankName || prev.bankDetails?.bankName || '',
+                accountNo: parsed.bankDetails.accountNo || prev.bankDetails?.accountNo || '',
+                ifsc: parsed.bankDetails.ifsc || prev.bankDetails?.ifsc || '',
+              }
+            : prev.bankDetails,
+        itProfile: {
+          ...prev.itProfile!,
+          pan: fetchedPan || prev.itProfile?.pan || '',
+          username: prev.itProfile?.username || fetchedPan || '',
+          category: effectiveCategory,
+          fatherName: parsed.fatherName || prev.itProfile?.fatherName || '',
+          dob: parsed.dob || prev.itProfile?.dob || '',
+          aadhaarLinked:
+            typeof parsed.aadhaarLinked === 'boolean' ? parsed.aadhaarLinked : prev.itProfile?.aadhaarLinked,
+          aadhaarStatus: (nextAadhaarStatus as any) || prev.itProfile?.aadhaarStatus || 'Unknown',
+          aadhaarNumber: parsed.aadhaarNumber || prev.itProfile?.aadhaarNumber || '',
+          itrFiled: effectiveForm,
+          natureOfWork: (mappedWork || inferredWork.natureOfWork || prev.itProfile?.natureOfWork || 'Salaried') as any,
+          employmentType: ((parsed as any).employmentType || inferredWork.employmentType || prev.itProfile?.employmentType || 'Private') as any,
+          businessName: parsed.tradeName || prev.itProfile?.businessName || parsed.legalName || '',
+        },
+      };
+    });
 
     if (
       (parsed.assessmentYear && (itrPdfDataUrl || parsed.acknowledgementNo || parsed.filingDate)) ||
@@ -409,9 +466,7 @@ const ITClientFormModal: React.FC<ITClientFormModalProps> = ({ isOpen, onClose, 
              <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <h2 className="text-sm sm:text-base md:text-lg font-bold tracking-tight text-white truncate">
-                    {initialData 
-                      ? (formData.legalName || formData.tradeName || 'Edit IT Client Profile') 
-                      : 'Add New Income Tax Client'}
+                    {initialData ? 'Edit Income Tax Profile' : 'Add New Income Tax Client'}
                   </h2>
                   {initialData && (
                     <div className="flex items-center gap-1.5 flex-wrap">
@@ -431,7 +486,7 @@ const ITClientFormModal: React.FC<ITClientFormModalProps> = ({ isOpen, onClose, 
                   )}
                 </div>
                 <p className="text-[10px] font-medium text-indigo-300/90 tracking-wide mt-0.5 truncate">
-                  {isDataLinked ? '✨ Auto-Linked from Vault Record' : (initialData ? 'Modify Client Record & Credentials' : 'Income Tax Vault Registration')}
+                  {isDataLinked ? '✨ Auto-Linked from Vault Record' : (initialData ? 'Update assessee profile details & credentials below' : 'Income Tax Vault Registration')}
                 </p>
              </div>
           </div>
@@ -480,15 +535,38 @@ const ITClientFormModal: React.FC<ITClientFormModalProps> = ({ isOpen, onClose, 
             <div className="space-y-4 animate-in fade-in duration-200">
               <div className="flex flex-wrap items-center justify-between gap-2 bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60 px-3.5 py-2.5 rounded-2xl">
                 <div className="text-[11px] font-semibold text-indigo-900 dark:text-indigo-200">
-                  ⚡ Have an ITR-V PDF, e-Portal JSON, or Income Tax Gmail? Auto-fill client details in 1 click.
+                  ⚡ Fetch taxpayer Profile directly from <strong>IT e-Portal</strong>, or import via <strong>ITR-V PDF / JSON / Gmail</strong>.
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowAutoFetchPanel(prev => !prev)}
-                  className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer shadow-xs shrink-0"
-                >
-                  {showAutoFetchPanel ? 'Close Auto-Fetch' : '⚡ Auto-Fetch IT Data'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cleanPanNow = (formData.itProfile?.pan || '').trim().toUpperCase();
+                      setAutoFetchMode('portal');
+                      setShowAutoFetchPanel(true);
+                      if (cleanPanNow.length === 10) {
+                        setProfileFetchTriggerKey(k => k + 1);
+                      } else {
+                        toast.info('Enter 10-digit PAN below (or click "Sync Open Tab (Profile)" if already logged in).');
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer shadow-xs shrink-0 flex items-center gap-1.5"
+                    title="Auto-login to Income Tax e-Portal & fetch Profile details (Name, DOB, Father Name, Mobile, Email, Address & Bank)"
+                  >
+                    <span>👤</span>
+                    <span>Fetch Profile (IT Portal)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAutoFetchMode('file');
+                      setShowAutoFetchPanel(prev => !prev);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer shadow-xs shrink-0"
+                  >
+                    {showAutoFetchPanel ? 'Hide Fetch Panel' : '⚡ Import PDF / Gmail'}
+                  </button>
+                </div>
               </div>
 
               {showAutoFetchPanel && (
@@ -498,16 +576,20 @@ const ITClientFormModal: React.FC<ITClientFormModalProps> = ({ isOpen, onClose, 
                   username={formData.itProfile?.username}
                   password={formData.itProfile?.password}
                   clients={existingClients}
+                  defaultMode={autoFetchMode}
+                  autoStartProfileFetchKey={profileFetchTriggerKey}
                   onApply={handleApplyAutoFetch}
                   onClose={() => setShowAutoFetchPanel(false)}
                 />
               )}
 
               <div className="bg-slate-50 dark:bg-slate-800/40 p-4 sm:p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 space-y-3.5">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
-                  <span>🔑</span>
-                  <span>Taxpayer Identity & Credentials</span>
-                </h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
+                    <span>🔑</span>
+                    <span>Taxpayer Identity & Credentials</span>
+                  </h3>
+                </div>
                 
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5">
                   <div className="flex flex-col justify-end space-y-1">
@@ -617,6 +699,113 @@ const ITClientFormModal: React.FC<ITClientFormModalProps> = ({ isOpen, onClose, 
                       <option value="Litigation">Under Litigation</option>
                       <option value="Inactive">Inactive</option>
                     </select>
+                  </div>
+                </div>
+
+                {/* Quick Snapshot of Father Name, Aadhaar Link, ITR Form, Income & Refund Bank right on Step 1 */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
+                  <div className="flex flex-col justify-end space-y-1">
+                    <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider">Father&apos;s Name</label>
+                    <input
+                      className="w-full h-9 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 rounded-xl font-bold text-xs text-slate-900 dark:text-white outline-none focus:border-indigo-600"
+                      value={formData.itProfile?.fatherName || ''}
+                      onChange={e => setFormData({ ...formData, itProfile: { ...formData.itProfile!, fatherName: e.target.value } })}
+                      placeholder="Father's Full Name"
+                    />
+                  </div>
+                  <div className="flex flex-col justify-end space-y-1">
+                    <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider">Aadhaar-PAN Link</label>
+                    <select
+                      className="w-full h-9 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 rounded-xl font-bold text-xs text-slate-900 dark:text-white outline-none focus:border-indigo-600"
+                      value={
+                        formData.itProfile?.aadhaarStatus ||
+                        (formData.itProfile?.aadhaarLinked === true
+                          ? 'Linked'
+                          : formData.itProfile?.aadhaarLinked === false
+                            ? 'Not Linked'
+                            : 'Unknown')
+                      }
+                      onChange={e => {
+                        const val = e.target.value as 'Linked' | 'Not Linked' | 'Pending' | 'Unknown';
+                        setFormData({
+                          ...formData,
+                          itProfile: {
+                            ...formData.itProfile!,
+                            aadhaarStatus: val,
+                            aadhaarLinked: val === 'Linked' ? true : val === 'Not Linked' ? false : undefined,
+                          },
+                        });
+                      }}
+                    >
+                      <option value="Linked">✓ Linked with Aadhaar</option>
+                      <option value="Not Linked">✕ Not Linked</option>
+                      <option value="Pending">⏳ Pending Verification</option>
+                      <option value="Unknown">Not Checked</option>
+                    </select>
+                  </div>
+                  <div className="flex flex-col justify-end space-y-1">
+                    <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider">ITR Form Type</label>
+                    <select
+                      className="w-full h-9 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 rounded-xl font-bold text-xs text-slate-900 dark:text-white outline-none focus:border-indigo-600"
+                      value={formData.itProfile?.itrFiled || 'ITR-1'}
+                      onChange={e => handleItrFormChange(e.target.value)}
+                    >
+                      <option value="ITR-1">ITR-1 (Sahaj)</option>
+                      <option value="ITR-2">ITR-2</option>
+                      <option value="ITR-3">ITR-3</option>
+                      <option value="ITR-4">ITR-4 (Sugam)</option>
+                      <option value="ITR-5">ITR-5</option>
+                      <option value="ITR-6">ITR-6</option>
+                      <option value="ITR-7">ITR-7</option>
+                      <option value="N/A">Not Applicable</option>
+                    </select>
+                  </div>
+                  <div className="flex flex-col justify-end space-y-1">
+                    <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider">Nature of Income</label>
+                    <select
+                      className="w-full h-9 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 rounded-xl font-bold text-xs text-slate-900 dark:text-white outline-none focus:border-indigo-600"
+                      value={formData.itProfile?.natureOfWork || 'Salaried'}
+                      onChange={e => setFormData({ ...formData, itProfile: { ...formData.itProfile!, natureOfWork: e.target.value as NatureOfWork } })}
+                    >
+                      <option value="Salaried">Salaried Employee</option>
+                      <option value="Business/Profession">Business / Profession</option>
+                      <option value="Capital Gains">Capital Gains</option>
+                      <option value="House Property">House Property</option>
+                      <option value="Other Sources">Other Sources</option>
+                    </select>
+                  </div>
+                  <div className="flex flex-col justify-end space-y-1">
+                    <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider">Employment Sector</label>
+                    <select
+                      className="w-full h-9 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 rounded-xl font-bold text-xs text-slate-900 dark:text-white outline-none focus:border-indigo-600"
+                      value={formData.itProfile?.employmentType || 'Private'}
+                      onChange={e => setFormData({ ...formData, itProfile: { ...formData.itProfile!, employmentType: e.target.value as any } })}
+                    >
+                      <option value="Private">Private Enterprise</option>
+                      <option value="Govt">Government Sector</option>
+                      <option value="PSU">Public Sector Unit (PSU)</option>
+                      <option value="Pensioner">Pensioner</option>
+                      <option value="N/A">Not Applicable</option>
+                    </select>
+                  </div>
+                  <div className="flex flex-col justify-end space-y-1">
+                    <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider">Primary Refund Bank</label>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTabStep(3)}
+                      className="w-full h-9 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-left text-[11px] font-semibold text-slate-700 dark:text-slate-200 truncate hover:border-indigo-500 cursor-pointer"
+                      title={
+                        [formData.bankDetails?.bankName, formData.bankDetails?.accountNo, formData.bankDetails?.ifsc]
+                          .filter(Boolean)
+                          .join(' • ') || 'Click to edit Bank Details (Step 3)'
+                      }
+                    >
+                      {formData.bankDetails?.bankName || formData.bankDetails?.accountNo || formData.bankDetails?.ifsc
+                        ? [formData.bankDetails?.bankName, formData.bankDetails?.accountNo, formData.bankDetails?.ifsc]
+                            .filter(Boolean)
+                            .join(' • ')
+                        : 'Click for Step 3 Bank →'}
+                    </button>
                   </div>
                 </div>
               </div>
@@ -859,12 +1048,15 @@ const ITClientFormModal: React.FC<ITClientFormModalProps> = ({ isOpen, onClose, 
                     <select 
                       className="w-full h-10 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2 rounded-xl font-bold text-xs text-slate-900 dark:text-white outline-none focus:border-indigo-600" 
                       value={formData.itProfile?.itrFiled || 'ITR-1'} 
-                      onChange={e => setFormData({...formData, itProfile: {...formData.itProfile!, itrFiled: e.target.value as any}})}
+                      onChange={e => handleItrFormChange(e.target.value)}
                     >
                       <option value="ITR-1">ITR-1 (Sahaj)</option>
                       <option value="ITR-2">ITR-2</option>
                       <option value="ITR-3">ITR-3</option>
                       <option value="ITR-4">ITR-4 (Sugam)</option>
+                      <option value="ITR-5">ITR-5</option>
+                      <option value="ITR-6">ITR-6</option>
+                      <option value="ITR-7">ITR-7</option>
                       <option value="N/A">Not Applicable</option>
                     </select>
                   </div>

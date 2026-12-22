@@ -1,6 +1,7 @@
 // Clientify GST Portal Auto-Sync - Manifest V3 Background Orchestrator (Zero-Redirect + Reliable Pacing)
 
 const GST_LOGIN_URL = 'https://services.gst.gov.in/services/login';
+const GST_SEARCH_TP_URL = 'https://services.gst.gov.in/services/searchtp';
 const GST_RETURNS_DASH_URL = 'https://return.gst.gov.in/returns/auth/dashboard';
 const GST_RETURNS_URL = 'https://return.gst.gov.in/returns/auth/efiledReturns';
 const IT_LOGIN_URL = 'https://eportal.incometax.gov.in/iec/foservices/#/login';
@@ -8,6 +9,7 @@ const IT_DASHBOARD_URL = 'https://eportal.incometax.gov.in/iec/foservices/#/dash
 
 const WATCHED_SESSION_KEY = 'clientifyWatchedSessionState';
 const OPENED_TABS_KEY = 'clientifyExtensionOpenedTabIds';
+const PENDING_GST_SEARCH_KEY = 'clientifyPendingGstSearchState';
 
 let watchedLoginTabId = null;
 let watchedOriginClientifyTabId = null;
@@ -17,6 +19,8 @@ let watchedLoginCheckInProgress = false;
 let activeSyncInProgress = false;
 let activeSyncStartedAt = 0;
 let activeSyncTabId = null;
+const activeItFillTabKeys = new Set();
+const activeGstSearchFillTabIds = new Set();
 
 let watchedSession = {
   tabId: null,
@@ -41,6 +45,7 @@ function resolvePortalFromMode(mode) {
 
 function resolveErrorEventForMode(mode) {
   if (mode === 'notices') return 'CLIENTIFY_EXTENSION_NOTICE_ERROR';
+  if (mode === 'turnover') return 'CLIENTIFY_EXTENSION_TURNOVER_ERROR';
   if (mode === 'it') return 'CLIENTIFY_EXTENSION_IT_ERROR';
   if (mode === 'login_only' || mode === 'it_login_only') return 'CLIENTIFY_EXTENSION_LOGIN_ERROR';
   return 'CLIENTIFY_EXTENSION_ERROR';
@@ -48,6 +53,7 @@ function resolveErrorEventForMode(mode) {
 
 function resolveProgressEventForMode(mode) {
   if (mode === 'notices') return 'CLIENTIFY_EXTENSION_NOTICE_PROGRESS';
+  if (mode === 'turnover') return 'CLIENTIFY_EXTENSION_TURNOVER_PROGRESS';
   if (mode === 'it') return 'CLIENTIFY_EXTENSION_IT_PROGRESS';
   return 'CLIENTIFY_EXTENSION_PROGRESS';
 }
@@ -144,7 +150,7 @@ async function closePortalTabAfterTask(portalTabId, fallbackInput = {}, loggedOu
   if (fallbackInput?.autoLogoutAfterSync === false) return false;
   const wasOpenedByExt = await isExtensionOpenedTab(portalTabId);
   if (!wasOpenedByExt && !loggedOutCleanly) return false;
-  await sleep(300);
+  await sleep(450);
   await chrome.tabs.remove(portalTabId).catch(() => {});
   await unmarkExtensionOpenedTab(portalTabId);
   return true;
@@ -717,7 +723,7 @@ async function installPortalLoginWatcher(tabId, portalKind, opts = {}) {
 
       const scan = () => {
         const cfg = window.__clientifyPortalWatcherCfg || {};
-        if (cfg.aborted) return;
+        if (cfg.aborted || window.__clyPortalAutoFilling) return;
 
         const href = String(window.location.href || '');
         const bodyText = String(document.body?.innerText || '').slice(0, 4500);
@@ -903,19 +909,28 @@ async function installPortalLoginWatcher(tabId, portalKind, opts = {}) {
       );
 
       window.__clientifyRunPortalWatchPass = scan;
-      const obs = new MutationObserver(() => scan());
+      let mutScanTimer = null;
+      const scheduleDebouncedScan = () => {
+        if (mutScanTimer) clearTimeout(mutScanTimer);
+        mutScanTimer = setTimeout(() => {
+          mutScanTimer = null;
+          scan();
+        }, 380);
+      };
+      const obs = new MutationObserver(() => scheduleDebouncedScan());
       if (document.body) {
-        obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+        obs.observe(document.body, { childList: true, subtree: true });
       }
       const iv = setInterval(() => {
         const c = window.__clientifyPortalWatcherCfg || {};
         if (c.aborted) {
           clearInterval(iv);
+          if (mutScanTimer) clearTimeout(mutScanTimer);
           obs.disconnect();
           return;
         }
         scan();
-      }, 650);
+      }, 950);
       scan();
     },
     [
@@ -1412,6 +1427,93 @@ async function runFullGstExtraction(gstTabId, originClientifyTabId, fallbackInpu
           }
         : (headerGstin ? { gstin: headerGstin } : null);
 
+      // Capture FY Annual Aggregate Turnover (AATO) cleanly from Dashboard AATO endpoints / DOM / Angular scope
+      const aatoRecords = [];
+      const aatoLines = [];
+      const collectAatoObj = (rootVal, srcLabel, defaultFyHint = '') => {
+        const visited = new Set();
+        const walk = (val, depth, inheritedFy) => {
+          if (!val || depth > 5) return;
+          if (typeof val === 'string') {
+            const clean = val.replace(/\s+/g, ' ').trim();
+            if (clean && clean.length <= 280 && /Annual\s*Aggregate|Aggregate\s*Turnover|AATO|\b[25]\s*Cr/i.test(clean)) {
+              if (!aatoLines.includes(clean)) aatoLines.push(clean);
+            }
+            return;
+          }
+          if (Array.isArray(val)) {
+            if (val.length <= 40) val.forEach((it) => walk(it, depth + 1, inheritedFy));
+            return;
+          }
+          if (typeof val === 'object') {
+            if (visited.has(val)) return;
+            visited.add(val);
+            const fyRaw = val.fy || val.finYr || val.finYear || val.financialYear || val.year || inheritedFy || '';
+            const amtRaw =
+              val.aato ??
+              val.turnover ??
+              val.aggTurnover ??
+              val.aggreTurnover ??
+              val.aggTurnOver ??
+              val.sysCompTurnOver ??
+              val.tpUpdTurnOver ??
+              val.declaredTurnover ??
+              val.computedTurnover ??
+              val.amount;
+            const slabRaw = val.aggreTurnOver || val.turnoverSlab || val.aatoSlab || val.slab || val.turnoverText || '';
+            const ex5 = typeof val.exceeds5Cr === 'boolean' ? val.exceeds5Cr : undefined;
+            if ((amtRaw !== undefined && amtRaw !== null && amtRaw !== '') || slabRaw || typeof ex5 === 'boolean') {
+              aatoRecords.push({
+                fy: String(fyRaw || ''),
+                aato: amtRaw,
+                slab: String(slabRaw || ''),
+                ...(typeof ex5 === 'boolean' ? { exceeds5Cr: ex5 } : {}),
+                source: srcLabel,
+              });
+            }
+            for (const [k, v] of Object.entries(val)) {
+              if (!k || k.startsWith('$') || /note|help|example/i.test(k)) continue;
+              const kFy = /^(20\d{2}-\d{2})$/.test(k) ? k : inheritedFy;
+              try {
+                if ((typeof v === 'number' || typeof v === 'string') && /aato|turn[oO]ver|prevFy|curFy/i.test(k)) {
+                  const sVal = String(v).trim();
+                  if (sVal && !/^\s*$/.test(sVal)) {
+                    aatoLines.push(`${k}${kFy ? ` (${kFy})` : ''}: ${sVal}`);
+                  }
+                } else {
+                  walk(v, depth + 1, kFy);
+                }
+              } catch {}
+            }
+          }
+        };
+        walk(rootVal, 0, defaultFyHint);
+      };
+
+      try {
+        for (const aatoPath of ['/services/auth/api/get/aato', '/services/auth/api/dashboard/aato']) {
+          const aRes = await callGet(aatoPath).catch(() => null);
+          if (aRes) collectAatoObj(aRes, 'GST AATO API');
+        }
+        document.querySelectorAll('.card, .panel, .box, .alert, .dashboard-tile, div, tr').forEach((el) => {
+          if (el.children.length > 8) return;
+          const t = String(el.innerText || '').replace(/\s+/g, ' ').trim();
+          if (t && t.length <= 280 && /Annual\s*Aggregate\s*Turnover|Aggregate\s*Turnover|AATO/i.test(t)) {
+            if (!aatoLines.includes(t)) aatoLines.push(t);
+          }
+        });
+        if (window.angular) {
+          document.querySelectorAll('[ng-controller], [data-ng-controller], .content-pane').forEach((el) => {
+            try {
+              const sc = window.angular.element(el).scope();
+              for (const k of ['aato', 'aggreTurnOver', 'turnover', 'turnoverData', 'aatoDtls', 'prevFyTurnover', 'curFyTurnover']) {
+                if (sc?.[k]) collectAatoObj(sc[k], 'GST Dashboard Scope');
+              }
+            } catch {}
+          });
+        }
+      } catch {}
+
       return {
         viewUser: mergedViewUser,
         headerGstin,
@@ -1421,6 +1523,8 @@ async function runFullGstExtraction(gstTabId, originClientifyTabId, fallbackInpu
         schemeHistoryFromSubs,
         reg06Direct,
         submissionPdf,
+        aatoRecords,
+        aatoText: aatoLines.join('\n'),
         bodyText: document.body?.innerText || '',
       };
     });
@@ -3469,6 +3573,8 @@ async function runFullGstExtraction(gstTabId, originClientifyTabId, fallbackInpu
     const extracted = {
       gstin: detectedGstinOverall,
       profileText: profileDomText,
+      aatoText: directApiResult?.aatoText || '',
+      aatoRecords: Array.isArray(directApiResult?.aatoRecords) ? directApiResult.aatoRecords : [],
       preferenceText: Array.from(new Set(dashboardTextBlocks)).join('\n'),
       viewUser: domViewUser ? { ...domViewUser, gstin: detectedGstinOverall || domViewUser.gstin || '' } : (detectedGstinOverall ? { gstin: detectedGstinOverall } : null),
       address: profileDomAddress,
@@ -7578,81 +7684,374 @@ async function clearStaleItCookies() {
   } catch {}
 }
 
+async function savePendingGstSearch(data) {
+  const rec = { ...data, updatedAt: Date.now() };
+  await chrome.storage.local.set({ [PENDING_GST_SEARCH_KEY]: rec }).catch(() => {});
+  return rec;
+}
+
+async function loadPendingGstSearch() {
+  try {
+    const res = await chrome.storage.local.get([PENDING_GST_SEARCH_KEY]);
+    const rec = res?.[PENDING_GST_SEARCH_KEY];
+    if (!rec || typeof rec !== 'object') return null;
+    if (rec.updatedAt && Date.now() - rec.updatedAt > 3 * 60 * 1000) {
+      await chrome.storage.local.remove([PENDING_GST_SEARCH_KEY]).catch(() => {});
+      return null;
+    }
+    return rec;
+  } catch {
+    return null;
+  }
+}
+
+async function clearPendingGstSearch() {
+  await chrome.storage.local.remove([PENDING_GST_SEARCH_KEY]).catch(() => {});
+}
+
+async function fillGstSearchTaxpayerCleanly(tabId, valueVal, mode = 'gstin') {
+  const cleanVal = String(valueVal || '').trim().toUpperCase();
+  if (!tabId || !cleanVal) return false;
+  await sleep(900);
+  const ok = await execIsolated(
+    tabId,
+    async (targetText, searchMode) => {
+      if (window.__clyGstSearchFilledFor === targetText) return true;
+      if (window.__clyGstSearchFillingNow) return false;
+      window.__clyGstSearchFillingNow = true;
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      try {
+        // Switch mode radio/link cleanly if ARN/TRN search requested and toggle is present
+        if (searchMode === 'arn') {
+          const arnSwitch = Array.from(document.querySelectorAll('a, button, label, input[type="radio"]')).find((el) =>
+            /\b(?:search\s*temp|trn|arn)\b/i.test(
+              `${el.innerText || el.textContent || ''} ${el.value || ''} ${el.getAttribute('aria-label') || ''}`
+            )
+          );
+          if (arnSwitch) {
+            try { arnSwitch.click(); } catch {}
+            await wait(450);
+          }
+        }
+
+        const findInput = () =>
+          document.getElementById('for_gstin') ||
+          document.querySelector(
+            'input[name="for_gstin"], input[name*="gstin" i], input[id*="gstin" i], input[placeholder*="GSTIN" i], input[placeholder*="UIN" i]'
+          ) ||
+          (searchMode === 'arn'
+            ? document.querySelector(
+                'input[name*="arn" i], input[id*="arn" i], input[name*="trn" i], input[placeholder*="ARN" i], input[placeholder*="TRN" i]'
+              )
+            : null);
+
+        let inp = null;
+        for (let i = 0; i < 30; i++) {
+          const candidate = findInput();
+          if (candidate && candidate.offsetParent !== null && !candidate.disabled) {
+            inp = candidate;
+            break;
+          }
+          await wait(300);
+        }
+        if (!inp) return false;
+
+        const curVal = String(inp.value || '').trim().toUpperCase();
+        if (curVal !== targetText) {
+          inp.scrollIntoView?.({ block: 'center' });
+          inp.focus();
+          inp.dispatchEvent(new Event('focus', { bubbles: true }));
+          await wait(160);
+          if (inp.value) {
+            try {
+              inp.select?.();
+              document.execCommand('delete', false);
+            } catch {}
+            inp.value = '';
+            inp.dispatchEvent(new InputEvent('input', { inputType: 'deleteContentBackward', bubbles: true }));
+            await wait(90);
+          }
+          for (const ch of targetText) {
+            const code = ch.charCodeAt(0);
+            inp.dispatchEvent(new KeyboardEvent('keydown', { key: ch, keyCode: code, which: code, bubbles: true }));
+            inp.dispatchEvent(
+              new KeyboardEvent('keypress', { key: ch, keyCode: code, charCode: code, which: code, bubbles: true })
+            );
+            let inserted = false;
+            try {
+              inserted = document.execCommand('insertText', false, ch);
+            } catch {}
+            if (!inserted) {
+              const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+              const nextVal = (inp.value || '') + ch;
+              if (setter) setter.call(inp, nextVal);
+              else inp.value = nextVal;
+              inp.dispatchEvent(new InputEvent('input', { data: ch, inputType: 'insertText', bubbles: true }));
+            }
+            inp.dispatchEvent(new KeyboardEvent('keyup', { key: ch, keyCode: code, which: code, bubbles: true }));
+            await wait(38);
+          }
+          await wait(180);
+          inp.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+
+        window.__clyGstSearchFilledFor = targetText;
+
+        // AngularJS on GST searchtp reveals CAPTCHA right after valid GSTIN entry — focus CAPTCHA box cleanly!
+        for (let cTry = 0; cTry < 16; cTry++) {
+          const cap =
+            document.getElementById('fo-captcha') ||
+            document.getElementById('captcha') ||
+            document.querySelector(
+              'input[name="fo-captcha"], input[name*="captcha" i], input[id*="captcha" i], input[placeholder*="characters shown" i], input[placeholder*="captcha" i]'
+            );
+          if (cap && cap.offsetParent !== null && !cap.disabled) {
+            await wait(200);
+            cap.focus();
+            break;
+          }
+          await wait(250);
+        }
+        return true;
+      } finally {
+        window.__clyGstSearchFillingNow = false;
+      }
+    },
+    [cleanVal, mode]
+  ).catch(() => false);
+  return Boolean(ok);
+}
+
 async function fillItLoginCredentialsCleanly(tabId, pan, password, passVersion = 0) {
   const cleanPan = String(pan || '').trim().toUpperCase();
   const cleanPass = String(password || '');
   if (!cleanPan && !cleanPass) return;
 
+  // Give Angular SPA time to finish booting & settle telemetry before interacting (prevents login spinner lock)
+  await sleep(2000);
+
   await execMain(
     tabId,
     async (panVal, passVal, pVer) => {
-      if (/changepassword|forcechangepassword|update-?password|reset-?password/i.test(window.location.href)) {
-        return;
-      }
-      const errNodeTexts = Array.from(
-        document.querySelectorAll('.alert-danger, .err-msg, .error-msg, .mat-error, .text-danger, [role="alert"], .mat-snack-bar-container')
-      )
-        .filter((e) => e.offsetParent !== null || e.closest('.cdk-overlay-container'))
-        .map((e) => (e.innerText || '').trim())
-        .join(' ');
-      if (
-        !/captcha|otp|one\s*time\s*password/i.test(errNodeTexts) &&
-        /\b(?:invalid\s+(?:user|pan|credentials|password)|incorrect\s+(?:user|pan|password)|does\s+not\s+exist|account\s+locked)\b/i.test(
-          errNodeTexts
-        )
-      ) {
-        return;
-      }
-
+      if (window.__clyItFillInProgress) return;
+      window.__clyItFillInProgress = true;
+      window.__clyPortalAutoFilling = true;
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      const setNative = (el, val) => {
-        if (!el) return;
-        try {
-          el.focus();
-          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-          if (setter) setter.call(el, val);
-          else el.value = val;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-          el.dispatchEvent(new Event('blur', { bubbles: true }));
-        } catch {}
-      };
+      try {
+        if (/changepassword|forcechangepassword|update-?password|reset-?password/i.test(window.location.href)) {
+          return;
+        }
 
-      const passInputNow = () =>
-        document.querySelector('#loginPasswordField, input[type="password"], input[formcontrolname*="pass" i]');
-
-      window.__clyItContinueClickedVer = window.__clyItContinueClickedVer ?? -1;
-      if (!passInputNow() && panVal && window.__clyItContinueClickedVer !== pVer) {
-        const panInput = document.querySelector(
-          '#panAdhaarUserId, input[name="panAdhaarUserId"], input[formcontrolname*="userId" i], input[placeholder*="PAN" i]'
-        );
-        if (panInput) {
-          setNative(panInput, panVal);
-          await wait(350);
-          const contBtn = Array.from(document.querySelectorAll('button')).find(
-            (b) => /continue/i.test((b.textContent || '').trim()) && !b.disabled
+        const hasErrorBanner = () => {
+          const errNodeTexts = Array.from(
+            document.querySelectorAll('.alert-danger, .err-msg, .error-msg, .mat-error, .text-danger, [role="alert"], .mat-snack-bar-container')
+          )
+            .filter((e) => e.offsetParent !== null || e.closest('.cdk-overlay-container'))
+            .map((e) => (e.innerText || '').trim())
+            .join(' ');
+          return (
+            !/captcha|otp|one\s*time\s*password/i.test(errNodeTexts) &&
+            /\b(?:invalid\s+(?:user|pan|credentials|password)|incorrect\s+(?:user|pan|password)|does\s+not\s+exist|account\s+locked)\b/i.test(
+              errNodeTexts
+            )
           );
-          if (contBtn) {
-            window.__clyItContinueClickedVer = pVer;
-            contBtn.click();
-          }
-        }
-      }
+        };
+        if (hasErrorBanner()) return;
 
-      if (passVal) {
-        const w0 = Date.now();
-        while (!passInputNow() && Date.now() - w0 < 8500) {
+        const isSpinnerVisible = () =>
+          Array.from(
+            document.querySelectorAll(
+              '.ngx-spinner-overlay, mat-progress-spinner, mat-spinner, [role="progressbar"], .spinner-border, .loading-overlay, .loader'
+            )
+          ).some((el) => {
+            if (!el) return false;
+            const st = window.getComputedStyle(el);
+            if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          });
+
+        const waitSpinnersClear = async (maxMs = 14000) => {
+          const t0 = Date.now();
+          while (Date.now() - t0 < maxMs) {
+            if (!isSpinnerVisible()) {
+              await wait(250);
+              if (!isSpinnerVisible()) return true;
+            }
+            await wait(350);
+          }
+          return false;
+        };
+
+        const typeSlowly = async (el, val, charDelayMs = 68) => {
+          if (!el) return;
+          const targetVal = String(val || '');
+          const curVal = String(el.value || '');
+          if (curVal === targetVal) return;
+          try {
+            el.scrollIntoView?.({ block: 'center' });
+            el.focus();
+            el.click();
+            el.dispatchEvent(new Event('focus', { bubbles: true }));
+            await wait(320);
+
+            if (curVal) {
+              try {
+                el.select?.();
+                document.execCommand('delete', false);
+              } catch {}
+              const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+              if (setter) setter.call(el, '');
+              else el.value = '';
+              el.dispatchEvent(new InputEvent('input', { inputType: 'deleteContentBackward', bubbles: true }));
+              await wait(180);
+            }
+
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+            for (const ch of targetVal) {
+              const code = ch.charCodeAt(0);
+              el.dispatchEvent(new KeyboardEvent('keydown', { key: ch, keyCode: code, which: code, bubbles: true }));
+              el.dispatchEvent(
+                new KeyboardEvent('keypress', { key: ch, keyCode: code, charCode: code, which: code, bubbles: true })
+              );
+              let inserted = false;
+              try {
+                inserted = document.execCommand('insertText', false, ch);
+              } catch {}
+              if (!inserted) {
+                const next = (el.value || '') + ch;
+                if (setter) setter.call(el, next);
+                else el.value = next;
+                el.dispatchEvent(new InputEvent('input', { data: ch, inputType: 'insertText', bubbles: true }));
+              }
+              el.dispatchEvent(new KeyboardEvent('keyup', { key: ch, keyCode: code, which: code, bubbles: true }));
+              await wait(charDelayMs);
+            }
+            await wait(350);
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+          } catch {}
+        };
+
+        const panInputNow = () =>
+          document.querySelector(
+            '#panAdhaarUserId, input[name="panAdhaarUserId"], input[formcontrolname*="userId" i], input[placeholder*="PAN" i]'
+          );
+        const passInputNow = () =>
+          document.querySelector('#loginPasswordField, input[type="password"], input[formcontrolname*="pass" i]');
+
+        const waitEnabledContinueBtn = async (maxMs = 5500) => {
+          const bStart = Date.now();
+          while (Date.now() - bStart < maxMs) {
+            const btn = Array.from(document.querySelectorAll('button')).find(
+              (b) =>
+                /continue|login/i.test((b.textContent || '').trim()) &&
+                !/forgot|back|cancel|register/i.test((b.textContent || '').trim()) &&
+                b.offsetParent !== null &&
+                !b.disabled &&
+                b.getAttribute('aria-disabled') !== 'true' &&
+                !b.classList.contains('mat-button-disabled')
+            );
+            if (btn) return btn;
+            await wait(300);
+          }
+          return null;
+        };
+
+        await waitSpinnersClear(12000);
+
+        // Wait patiently until Angular mounts Step 1 (PAN) or Step 2 (Password)
+        const mountStart = Date.now();
+        while (!panInputNow() && !passInputNow() && Date.now() - mountStart < 12000) {
           await wait(350);
         }
-        const pwdEl = passInputNow();
-        if (pwdEl && pwdEl.value !== passVal) {
-          const chk = Array.from(document.querySelectorAll('input[type="checkbox"]')).find((c) => !c.checked);
-          if (chk) {
-            try { chk.click(); } catch {}
-            await wait(250);
+
+        window.__clyItContinueClickedVer = window.__clyItContinueClickedVer ?? -1;
+        window.__clyItPwdContinueClickedVer = window.__clyItPwdContinueClickedVer ?? -1;
+        if (!passInputNow() && panVal && window.__clyItContinueClickedVer !== pVer) {
+          const panInput = panInputNow();
+          if (panInput && !panInput.disabled) {
+            await typeSlowly(panInput, panVal, 68);
+            // Let Angular async validators settle gently before enabling/clicking Continue
+            await wait(1200);
+
+            const contBtn = await waitEnabledContinueBtn(5500);
+            if (contBtn && !hasErrorBanner()) {
+              await wait(450);
+              window.__clyItContinueClickedVer = pVer;
+              contBtn.click();
+              await wait(2200);
+            }
           }
-          setNative(pwdEl, passVal);
         }
+
+        if (passVal) {
+          const w0 = Date.now();
+          while (Date.now() - w0 < 16000) {
+            if (hasErrorBanner()) return;
+            const spinnerActive = isSpinnerVisible();
+            const pEl = passInputNow();
+            if (!spinnerActive && pEl && pEl.offsetParent !== null) break;
+            await wait(400);
+          }
+
+          const pwdEl = passInputNow();
+          if (pwdEl && pwdEl.offsetParent !== null && !hasErrorBanner()) {
+            // Let Angular Screen 2 (Secure Access checkbox + password field) settle completely
+            await wait(900);
+
+            const findUncheckedSecureBox = () =>
+              Array.from(document.querySelectorAll('input[type="checkbox"]')).find((c) => !c.checked);
+
+            const chk = findUncheckedSecureBox();
+            if (chk) {
+              const clickTarget =
+                chk.closest('mat-checkbox')?.querySelector('label, .mat-checkbox-inner-container') ||
+                chk.closest('label') ||
+                chk;
+              try { clickTarget.click(); } catch {}
+              await wait(950);
+              if (findUncheckedSecureBox() || pwdEl.disabled) {
+                try { chk.click(); } catch {}
+                await wait(900);
+              }
+            }
+
+            // Wait until password input becomes enabled after checkbox confirmation
+            const eStart = Date.now();
+            while (pwdEl.disabled && Date.now() - eStart < 4500) {
+              await wait(250);
+            }
+
+            if (!pwdEl.disabled && !pwdEl.readOnly) {
+              if (pwdEl.value !== passVal) {
+                await typeSlowly(pwdEl, passVal, 68);
+              }
+              await wait(950);
+
+              const hasEmptyCaptcha = Array.from(
+                document.querySelectorAll('input[name*="captcha" i], input[id*="captcha" i], input[placeholder*="captcha" i]')
+              ).some((c) => c.offsetParent !== null && !String(c.value || '').trim());
+
+              if (
+                window.__clyItPwdContinueClickedVer !== pVer &&
+                pwdEl.value === passVal &&
+                !findUncheckedSecureBox() &&
+                !hasEmptyCaptcha &&
+                !hasErrorBanner()
+              ) {
+                const submitBtn = await waitEnabledContinueBtn(5500);
+                if (submitBtn && !hasErrorBanner()) {
+                  await wait(400);
+                  window.__clyItPwdContinueClickedVer = pVer;
+                  submitBtn.click();
+                }
+              }
+            }
+          }
+        }
+      } finally {
+        window.__clyItFillInProgress = false;
+        window.__clyPortalAutoFilling = false;
       }
     },
     [cleanPan, cleanPass, Number(passVersion || 0)]
@@ -7664,24 +8063,63 @@ async function navigateItSpaView(itTabId, menuPathHints, targetHashUrl, waitMs =
     itTabId,
     async (hints, hashUrl) => {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      const clickByText = (rx) => {
-        const els = Array.from(document.querySelectorAll('a, button, span[role="menuitem"], .dropdown-item, li'));
-        const hit = els.find((el) => {
+      const findMatches = (rx) => {
+        const els = Array.from(
+          document.querySelectorAll('a, button, span, li, div[role="menuitem"], [role="button"], .dropdown-item, .mat-menu-item')
+        ).filter((el) => {
+          if (!el || el.offsetParent === null) return false;
           const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
-          return rx.test(t) && el.offsetParent !== null;
+          return t && t.length <= 80 && rx.test(t);
         });
-        if (hit) {
-          try { hit.click(); } catch {}
+        return els.filter((el) => !els.some((other) => other !== el && el.contains(other)));
+      };
+      const clickByText = (rx) => {
+        const hits = findMatches(rx);
+        const exact = hits.find((el) => {
+          const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+          return t.length <= 45;
+        }) || hits[0];
+        if (exact) {
+          const host = exact.closest('a, button, li, [role="menuitem"], .mat-menu-item') || exact;
+          try { host.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true })); } catch {}
+          try { host.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); } catch {}
+          try { exact.click(); } catch {}
+          try { if (host !== exact) host.click(); } catch {}
           return true;
         }
         return false;
       };
 
+      // If starting from a compact sub-page like My Bank Accounts where "e-File" is collapsed behind "menu" or Dashboard breadcrumb, restore menu visibility first
+      const firstHintRx = hints?.[0] ? new RegExp(hints[0], 'i') : null;
+      if (firstHintRx && findMatches(firstHintRx).length === 0) {
+        const menuToggle = Array.from(document.querySelectorAll('button, a, span')).find(
+          (el) => el.offsetParent !== null && /^\s*menu\s*$/i.test((el.textContent || '').replace(/\s+/g, ' ').trim())
+        );
+        if (menuToggle) {
+          try { menuToggle.click(); } catch {}
+          await wait(700);
+        }
+      }
+      if (firstHintRx && findMatches(firstHintRx).length === 0) {
+        const dashBtn = findMatches(/^\s*Dashboard\s*$/i)[0];
+        if (dashBtn) {
+          try { dashBtn.click(); } catch {}
+        } else {
+          window.location.assign('https://eportal.incometax.gov.in/iec/foservices/#/dashboard');
+        }
+        const t0 = Date.now();
+        while (Date.now() - t0 < 5000) {
+          if (findMatches(firstHintRx).length > 0) break;
+          await wait(350);
+        }
+      }
+
       let clickedLast = false;
       for (const h of hints) {
         const rx = new RegExp(h, 'i');
         clickedLast = clickByText(rx);
-        await wait(450);
+        await wait(550);
       }
 
       if (!clickedLast && hashUrl) {
@@ -7694,6 +8132,142 @@ async function navigateItSpaView(itTabId, menuPathHints, targetHashUrl, waitMs =
   ).catch(() => {});
 
   await sleep(waitMs);
+}
+
+/**
+ * Captures an official Income Tax JSON download (e.g. "Download JSON" on View Filed Returns)
+ * via in-page fetch/XHR/Blob hooks or Chrome download fallback, returning raw JSON text.
+ */
+async function captureItJsonDownload(itTabId, triggerSelector) {
+  let capturedDownloadUrl = '';
+  let capturedDownloadId = null;
+
+  const onDownloadCreated = (dlItem) => {
+    const u = dlItem?.finalUrl || dlItem?.url || '';
+    const fn = dlItem?.filename || '';
+    if (u && (/json/i.test(fn) || /incometax\.gov\.in|^blob:|^data:/i.test(u))) {
+      capturedDownloadUrl = u;
+      capturedDownloadId = dlItem?.id ?? null;
+    }
+  };
+  chrome.downloads.onCreated.addListener(onDownloadCreated);
+
+  try {
+    const jsonText = await execMainTimeout(
+      itTabId,
+      async (sel) => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const tryStoreJson = (rawTxt) => {
+          const s = String(rawTxt || '').trim();
+          if (s.length < 40 || s.length > 1500000) return false;
+          if (!s.startsWith('{') && !s.startsWith('[')) return false;
+          if (/^\s*\{\s*"(?:error|statusCode|message)"\s*:/i.test(s) && s.length < 400) return false;
+          if (/ITR|Assessee|Father|PAN|PartA_GEN|Form_ITR|PersonalInfo|BankAccount|Verification/i.test(s)) {
+            window.__clyItJsonCapture = s;
+            return true;
+          }
+          return false;
+        };
+
+        if (!window.__clyItJsonHooksInstalled) {
+          window.__clyItJsonHooksInstalled = true;
+          const prevCreateObj = URL.createObjectURL.bind(URL);
+          URL.createObjectURL = function (obj) {
+            try {
+              if (window.__clyCapturingItJsonNow && obj instanceof Blob && obj.size > 20 && obj.size <= 1500000) {
+                obj.text().then((t) => tryStoreJson(t)).catch(() => {});
+              }
+            } catch {}
+            return prevCreateObj(obj);
+          };
+          if (typeof window.fetch === 'function') {
+            const prevFetch = window.fetch.bind(window);
+            window.fetch = async function (...args) {
+              const resp = await prevFetch(...args);
+              try {
+                if (window.__clyCapturingItJsonNow && resp?.ok) {
+                  const ct = (resp.headers?.get('content-type') || '').toLowerCase();
+                  if (/json|text|octet-stream/i.test(ct)) {
+                    resp.clone().text().then((t) => tryStoreJson(t)).catch(() => {});
+                  }
+                }
+              } catch {}
+              return resp;
+            };
+          }
+          const prevXhrSend = XMLHttpRequest.prototype.send;
+          XMLHttpRequest.prototype.send = function () {
+            try {
+              this.addEventListener('load', function () {
+                try {
+                  if (!window.__clyCapturingItJsonNow || this.status < 200 || this.status >= 400) return;
+                  if (this.response instanceof Blob && this.response.size <= 1500000) {
+                    this.response.text().then((t) => tryStoreJson(t)).catch(() => {});
+                  } else if (typeof this.responseText === 'string') {
+                    tryStoreJson(this.responseText);
+                  }
+                } catch {}
+              });
+            } catch {}
+            return prevXhrSend.apply(this, arguments);
+          };
+        }
+
+        window.__clyItJsonCapture = '';
+        window.__clyCapturingItJsonNow = true;
+        try {
+          const btn = document.querySelector(sel);
+          if (!btn) return '';
+          try { btn.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch {}
+          try { btn.click(); } catch {}
+          const start = Date.now();
+          while (Date.now() - start < 5500) {
+            if (window.__clyItJsonCapture) break;
+            await wait(220);
+          }
+          return window.__clyItJsonCapture || '';
+        } finally {
+          window.__clyCapturingItJsonNow = false;
+        }
+      },
+      [triggerSelector],
+      12000
+    ).catch(() => '');
+
+    if (jsonText && jsonText.trim().startsWith('{')) {
+      if (capturedDownloadId !== null) {
+        chrome.downloads.cancel(capturedDownloadId).catch(() => {});
+      }
+      return jsonText;
+    }
+
+    if (capturedDownloadUrl && /^(?:https?|blob|data):/i.test(capturedDownloadUrl)) {
+      const fetched = await execMainTimeout(
+        itTabId,
+        async (u) => {
+          try {
+            if (/^data:.*?;base64,/i.test(u)) {
+              const b64 = u.split(',')[1] || '';
+              return atob(b64).slice(0, 1500000);
+            }
+            const r = await fetch(u, { credentials: 'include' });
+            return r.ok ? (await r.text()).slice(0, 1500000) : '';
+          } catch {
+            return '';
+          }
+        },
+        [capturedDownloadUrl],
+        8000
+      ).catch(() => '');
+      if (capturedDownloadId !== null) {
+        chrome.downloads.cancel(capturedDownloadId).catch(() => {});
+      }
+      if (fetched && fetched.trim().startsWith('{')) return fetched;
+    }
+    return '';
+  } finally {
+    chrome.downloads.onCreated.removeListener(onDownloadCreated);
+  }
 }
 
 async function runItPortalStepExtraction(itTabId, originClientifyTabId, fallbackInput = {}) {
@@ -7772,12 +8346,20 @@ async function runItPortalStepExtraction(itTabId, originClientifyTabId, fallback
       legalName: '',
       fatherName: '',
       dob: '',
+      aadhaarLinked: undefined,
+      aadhaarStatus: '',
+      aadhaarNumber: '',
+      aadhaarText: '',
       mobile: '',
       email: '',
       address: '',
       category: '',
       bankDetails: null,
+      bankText: '',
       profileText: '',
+      filedItrJsonText: '',
+      itrFormPdfBase64: '',
+      itrFormPdfFileName: '',
       filedReturns: [],
       filedReturnsText: '',
       returnPdfBase64: '',
@@ -7792,9 +8374,61 @@ async function runItPortalStepExtraction(itTabId, originClientifyTabId, fallback
       completedSteps: [],
     };
 
-    // STEP 1: My Profile (Personal Details + Contact Details) + My Bank Account
+    // STEP 1: Capture Dashboard Greeting/Aadhaar -> My Profile -> My Bank Account
     if (stepsCfg.profile) {
-      await progress('Step 1/4: Opening IT Portal -> Profile Menu -> My Profile...');
+      await progress('Step 1/4: Checking Dashboard & opening IT Portal -> My Profile...');
+
+      // Snapshot header greeting / Dashboard Aadhaar status & attach passive JSON listener before navigating
+      await execMain(itTabId, () => {
+        if (window.__clyItPassiveProfileListenerInstalled) return;
+        window.__clyItPassiveProfileListenerInstalled = true;
+        window.__clyItCapturedProfilePayloads = [];
+        const stashIfInteresting = (txt) => {
+          try {
+            const s = String(txt || '').trim();
+            if (s.length < 25 || s.length > 250000 || (!s.startsWith('{') && !s.startsWith('['))) return;
+            if (/fthrName|fatherName|father_name|nameAsPerPan|firstName|assesseeName|bankAcc|ifsc|aadhaar/i.test(s)) {
+              window.__clyItCapturedProfilePayloads.push(s);
+              if (window.__clyItCapturedProfilePayloads.length > 12) {
+                window.__clyItCapturedProfilePayloads.shift();
+              }
+            }
+          } catch {}
+        };
+        if (typeof window.fetch === 'function') {
+          const prevFetch = window.fetch.bind(window);
+          window.fetch = async function (...args) {
+            const r = await prevFetch(...args);
+            try {
+              if (r?.ok && /json/i.test(r.headers?.get('content-type') || '')) {
+                r.clone().text().then(stashIfInteresting).catch(() => {});
+              }
+            } catch {}
+            return r;
+          };
+        }
+        const prevSend = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.send = function () {
+          try {
+            this.addEventListener('load', function () {
+              try {
+                if (this.status >= 200 && this.status < 400 && typeof this.responseText === 'string') {
+                  stashIfInteresting(this.responseText);
+                }
+              } catch {}
+            });
+          } catch {}
+          return prevSend.apply(this, arguments);
+        };
+      }).catch(() => {});
+
+      const dashSnapshot = await execMain(itTabId, () => {
+        const raw = document.body?.innerText || '';
+        const welcomeM = raw.match(/Welcome,?\s+([A-Z][A-Za-z\s.&'-]{2,70}?)(?:\n|\(|PAN|\b[A-Z]{5}\d{4}[A-Z]\b)/i);
+        let welcomeName = welcomeM ? welcomeM[1].replace(/\s+/g, ' ').trim() : '';
+        if (/^(?:taxpayer|user|back|dashboard|to\s+e-?filing)$/i.test(welcomeName)) welcomeName = '';
+        return { raw, welcomeName };
+      }).catch(() => ({ raw: '', welcomeName: '' }));
 
       // First try opening the top-right user profile dropdown / avatar so "My Profile" is visible
       await execMain(itTabId, async () => {
@@ -7824,63 +8458,130 @@ async function runItPortalStepExtraction(itTabId, originClientifyTabId, fallback
       await navigateItSpaView(
         itTabId,
         ['My Profile'],
-        'https://eportal.incometax.gov.in/iec/foservices/#/dashboard/myProfile',
-        2600
+        'https://eportal.incometax.gov.in/iec/foservices/#/dashboard/myProfile/profileDetails',
+        2800
       );
 
-      // Verify we landed on My Profile; if hash differed, also try #/dashboard/my-profile & #/dashboard/myProfile/profileDetails
       const checkProfileLanded = await execMain(itTabId, () => {
         const t = document.body?.innerText || '';
-        return /Personal\s+Details|Contact\s+Details|Name\s+as\s+per\s+PAN|Jurisdiction\s+Details|Profile\s+Details/i.test(t);
+        return /Personal\s+Details|Contact\s+Details|Name\s+as\s+per\s+PAN|First\s+Name|Father(?:'s|’s)?\s*Name|Jurisdiction\s+Details/i.test(t);
       }).catch(() => false);
       if (!checkProfileLanded) {
         await navigateItSpaView(
           itTabId,
-          ['My Profile', 'Update Profile', 'View Profile'],
-          'https://eportal.incometax.gov.in/iec/foservices/#/dashboard/my-profile',
-          2400
+          ['My Profile', 'Personal Details', 'View Profile'],
+          'https://eportal.incometax.gov.in/iec/foservices/#/dashboard/myProfile',
+          2600
         );
       }
 
-      const profData = await execMain(itTabId, async () => {
+      const profData = await execMain(itTabId, async (dashRaw, dashWelcomeName) => {
         const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         const t0 = Date.now();
-        while (Date.now() - t0 < 9500) {
+        while (Date.now() - t0 < 11000) {
           const txt = document.body?.innerText || '';
-          if (/Personal\s+Details|Contact\s+Details|Name\s+as\s+per\s+PAN|Date\s+of\s+Birth|Permanent\s+Account\s+Number/i.test(txt)) break;
-          await wait(350);
+          const spinning = Array.from(document.querySelectorAll('.ngx-spinner-overlay, mat-progress-spinner, [role="progressbar"]')).some(
+            (el) => el.offsetParent !== null && el.getBoundingClientRect().width > 0
+          );
+          if (
+            !spinning &&
+            /Personal\s+Details|Name\s+as\s+per\s+PAN|First\s+Name|Father(?:'s|’s)?\s*Name|Date\s+of\s+Birth|Permanent\s+Account\s+Number/i.test(txt)
+          ) {
+            break;
+          }
+          await wait(400);
         }
-        await wait(800);
+        await wait(900);
+
+        // Ensure Personal Details tab/accordion is expanded if present
+        const personalTab = Array.from(document.querySelectorAll('a, button, li, span, .mat-tab-label')).find(
+          (el) => /^\s*Personal\s+Details\s*$/i.test((el.textContent || '').replace(/\s+/g, ' ').trim()) && el.offsetParent !== null
+        );
+        if (personalTab) {
+          try { personalTab.click(); } catch {}
+          await wait(900);
+        }
+
+        const isPlaceholderVal = (v) =>
+          !v ||
+          /^(?:Edit|Update|Verify|Save|Cancel|Add|NA|N\/A|Not\s+Available|Not\s+Applicable|-|--|\*+)$/i.test(v.trim());
+
+        const cleanExtractedVal = (v) =>
+          String(v || '')
+            .replace(/\b(?:Edit|Update|Save|Verify|Add)\b/gi, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
 
         const scrapeCurrentPane = () => {
           const raw = document.body?.innerText || '';
           const kvPairs = [];
-          document.querySelectorAll('mat-form-field, .form-group, .row > div, .detail-item, tr, .info-row, .profile-row, .mat-list-item').forEach((box) => {
-            const lbl = (box.querySelector('mat-label, label, .label, .field-label, th, strong, .text-muted')?.textContent || '').replace(/\s+/g, ' ').trim();
-            const inp = box.querySelector('input, textarea, select');
-            const valEl = box.querySelector('.value, .field-value, td:last-child, span:not(.mat-form-field-label-wrapper):not(.label)');
-            let val = String(inp && 'value' in inp ? inp.value : valEl?.textContent || '').replace(/\s+/g, ' ').trim();
-            if (!val && lbl) {
-              const fullBoxTxt = (box.innerText || '').replace(/\s+/g, ' ').trim();
-              if (fullBoxTxt.length > lbl.length + 1 && fullBoxTxt.startsWith(lbl)) {
-                val = fullBoxTxt.slice(lbl.length).replace(/^[\s:\-]+/, '').trim();
+          document
+            .querySelectorAll(
+              'mat-form-field, .form-group, .detail-item, .info-row, .profile-row, .mat-list-item, [class*="detail" i], [class*="field" i], .row > div, tr'
+            )
+            .forEach((box) => {
+              if (!box || box.offsetParent === null) return;
+              const inp = box.querySelector('input, textarea, select');
+              const explicitLbl =
+                box.querySelector('mat-label, label, .label, .field-label, th, strong, .text-muted, small, p')?.innerText ||
+                inp?.getAttribute('aria-label') ||
+                inp?.getAttribute('placeholder') ||
+                inp?.getAttribute('formcontrolname') ||
+                inp?.getAttribute('name') ||
+                '';
+              if (inp && explicitLbl) {
+                const v = cleanExtractedVal(inp.value);
+                const l = cleanExtractedVal(explicitLbl);
+                if (l && !isPlaceholderVal(v) && l !== v) kvPairs.push({ lbl: l, val: v });
+                return;
               }
-            }
-            if (lbl && val && lbl !== val && !/^(Edit|Update|Verify|Save|Cancel|NA|-|--)$/i.test(val)) {
-              kvPairs.push({ lbl, val });
-            }
-          });
+              const boxLines = (box.innerText || '')
+                .split(/\r?\n/)
+                .map((x) => cleanExtractedVal(x))
+                .filter((x) => x && !/^(?:Edit|Update|Verify|Save|Cancel|Add)$/i.test(x));
+              if (boxLines.length === 2 && !isPlaceholderVal(boxLines[1]) && boxLines[0].length <= 45) {
+                kvPairs.push({ lbl: boxLines[0], val: boxLines[1] });
+              } else if (boxLines.length >= 2 && explicitLbl) {
+                const l = cleanExtractedVal(explicitLbl);
+                const cand = boxLines.find((ln) => ln.toLowerCase() !== l.toLowerCase() && !isPlaceholderVal(ln)) || '';
+                if (l && cand) kvPairs.push({ lbl: l, val: cand });
+              } else if (boxLines.length === 1 && boxLines[0].includes(':')) {
+                const parts = boxLines[0].split(':');
+                const l = cleanExtractedVal(parts[0]);
+                const v = cleanExtractedVal(parts.slice(1).join(':'));
+                if (l && !isPlaceholderVal(v)) kvPairs.push({ lbl: l, val: v });
+              }
+            });
+
+          const rawLines = raw.split(/\r?\n/).map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+          const isNoiseLine = (s) =>
+            !s ||
+            isPlaceholderVal(s) ||
+            /^(?:My\s+Profile|Personal\s+Details|Contact\s+Details|Jurisdiction\s+Details|Profile\s+Details|Bank\s+Account|My\s+Bank\s+Account)$/i.test(s);
 
           const pickKvOrText = (patterns) => {
             for (const p of patterns) {
               const rx = new RegExp(p, 'i');
               const hit = kvPairs.find((kv) => rx.test(kv.lbl));
-              if (hit?.val && !/^(N\/A|NA|-|--|\*+)$/i.test(hit.val)) return hit.val;
+              if (hit?.val && !isPlaceholderVal(hit.val)) return hit.val;
             }
             for (const p of patterns) {
-              const rx = new RegExp(`(?:${p})\\s*[:\\-\\n]+\\s*([^\\n]{2,110})`, 'i');
+              const rx = new RegExp(`(?:${p})\\s*[:\\-\\n]+\\s*(?:Edit\\s*[\\n:]+)?([^\\n]{2,110})`, 'i');
               const m = raw.match(rx);
-              if (m?.[1] && !/^(Edit|Update|Verify|N\/A|NA|-|--)$/i.test(m[1].trim())) return m[1].trim();
+              const val = cleanExtractedVal(m?.[1] || '');
+              if (val && !isPlaceholderVal(val) && !isNoiseLine(val)) return val;
+            }
+            // Fallback: exact stacked label line followed by value line (ignoring inline Edit/Update buttons)
+            for (const p of patterns) {
+              const rx = new RegExp(p, 'i');
+              for (let idx = 0; idx < rawLines.length - 1; idx++) {
+                if (rawLines[idx].length <= 50 && rx.test(rawLines[idx])) {
+                  for (let offset = 1; offset <= 2 && idx + offset < rawLines.length; offset++) {
+                    const cand = cleanExtractedVal(rawLines[idx + offset]);
+                    if (!isNoiseLine(cand)) return cand;
+                  }
+                }
+              }
             }
             return '';
           };
@@ -7889,21 +8590,139 @@ async function runItPortalStepExtraction(itTabId, originClientifyTabId, fallback
 
         const p1 = scrapeCurrentPane();
         const combinedTexts = [p1.raw];
-        let legalName = p1.pickKvOrText(['Name\\s+as\\s+per\\s+PAN', 'Full\\s+Name', 'Assessee\\s+Name', '^Name$']);
-        if (!legalName) {
-          const fn = p1.pickKvOrText(['First\\s+Name']);
-          const mn = p1.pickKvOrText(['Middle\\s+Name']);
-          const ln = p1.pickKvOrText(['Last\\s+Name', 'Sur\\s*name']);
-          legalName = [fn, mn, ln].filter(Boolean).join(' ').trim();
-        }
-        let fatherName = p1.pickKvOrText(["Father(?:'s)?\\s*Name"]);
-        let dob = p1.pickKvOrText(['Date\\s+of\\s+Birth', 'Date\\s+of\\s+Incorporation', 'D\\.?O\\.?B']);
-        let pan = p1.raw.match(/\b([A-Z]{5}[0-9]{4}[A-Z])\b/)?.[1] || '';
-        let mobile = p1.raw.match(/\b(?:\+?91[\s-]?)?([6-9]\d{9})\b/)?.[1] || '';
-        let email = p1.raw.match(/\b([a-z0-9._%+-]+@(?!incometax\.gov\.in)[a-z0-9.-]+\.[a-z]{2,})\b/i)?.[1]?.toLowerCase() || '';
-        let address = p1.pickKvOrText(['Communication\\s+Address', 'Permanent\\s+Address', 'Flat\\s*/\\s*Door', 'Address']);
 
-        // Also click "Contact Details" and expand panels inside My Profile sidebar so Primary Mobile / Email / Address load cleanly
+        const findPayloadKey = (obj, keys, depth = 0) => {
+          if (!obj || typeof obj !== 'object' || depth > 7) return '';
+          for (const k of keys) {
+            const v = obj[k];
+            if (typeof v === 'string' && v.trim() && !isPlaceholderVal(v)) return v.trim();
+          }
+          const children = Array.isArray(obj) ? obj : Object.values(obj);
+          for (const c of children) {
+            if (c && typeof c === 'object') {
+              const hit = findPayloadKey(c, keys, depth + 1);
+              if (hit) return hit;
+            }
+          }
+          return '';
+        };
+        const payloadObjs = (Array.isArray(window.__clyItCapturedProfilePayloads) ? window.__clyItCapturedProfilePayloads : [])
+          .map((s) => { try { return JSON.parse(s); } catch { return null; } })
+          .filter(Boolean);
+        const pickFromPayloads = (keys) => {
+          for (const obj of payloadObjs) {
+            const hit = findPayloadKey(obj, keys);
+            if (hit) return hit;
+          }
+          return '';
+        };
+
+        let legalName = p1.pickKvOrText([
+          '^Name\\s+as\\s+per\\s+PAN$',
+          'Name\\s+as\\s+per\\s+PAN',
+          'Full\\s+Name',
+          'Assessee\\s+Name',
+          'Taxpayer\\s+Name',
+          '^\\s*Name\\s*$',
+        ]);
+        if (/^(?:My\s+Profile|Personal\s+Details|Contact\s+Details|Profile|Details|Dashboard)$/i.test(legalName)) {
+          legalName = '';
+        }
+        if (!legalName) {
+          const fn = p1.pickKvOrText(['^First\\s+Name$', 'First\\s+Name']) || pickFromPayloads(['firstName', 'frstName']);
+          const mn = p1.pickKvOrText(['^Middle\\s+Name$', 'Middle\\s+Name']) || pickFromPayloads(['middleName', 'midName']);
+          const ln = p1.pickKvOrText(['^Last\\s+Name$', 'Last\\s+Name', 'Sur\\s*name']) || pickFromPayloads(['lastName', 'surName', 'surname']);
+          const joined = [fn, mn, ln].filter((x) => x && !isPlaceholderVal(x)).join(' ').trim();
+          if (joined) legalName = joined;
+        }
+        if (!legalName) {
+          legalName = pickFromPayloads(['nameAsPerPan', 'assesseeName', 'fullName', 'taxpayerName', 'name']);
+        }
+        if (!legalName) {
+          const cardTitle = Array.from(
+            document.querySelectorAll('.profile-name, .user-name, .taxpayer-name, aside h3, aside h4, .left-panel h3, .left-panel h4, .card-title')
+          )
+            .map((el) => cleanExtractedVal(el.innerText))
+            .find(
+              (t) =>
+                t &&
+                t.length >= 3 &&
+                t.length <= 75 &&
+                !/^(?:My\s+Profile|Personal\s+Details|Contact\s+Details|Profile|Details|Dashboard|\b[A-Z]{5}\d{4}[A-Z]\b)$/i.test(t)
+            );
+          if (cardTitle) legalName = cardTitle;
+        }
+        if (!legalName && dashWelcomeName) legalName = dashWelcomeName;
+
+        let fatherName =
+          p1.pickKvOrText(["Father(?:'s|’s|s)?\\s*Name", "Father\\s+Name", "S\\/O|D\\/O|W\\/O"]) ||
+          pickFromPayloads(['fatherName', 'fthrName', 'father_name', 'fathersName']);
+        let dob =
+          p1.pickKvOrText(['Date\\s+of\\s+Birth', 'Date\\s+of\\s+Incorporation', 'D\\.?O\\.?B']) ||
+          pickFromPayloads(['dob', 'dateOfBirth', 'birthDate']);
+        let pan =
+          p1.raw.match(/\b([A-Z]{5}[0-9]{4}[A-Z])\b/)?.[1] ||
+          pickFromPayloads(['pan', 'panNo', 'panNumber']) ||
+          '';
+        let mobile =
+          p1.raw.match(/\b(?:\+?91[\s-]?)?([6-9]\d{9})\b/)?.[1] ||
+          pickFromPayloads(['mobile', 'mobileNo', 'priMobNo']) ||
+          '';
+        let email =
+          p1.raw.match(/\b([a-z0-9._%+-]+@(?!incometax\.gov\.in)[a-z0-9.-]+\.[a-z]{2,})\b/i)?.[1]?.toLowerCase() ||
+          pickFromPayloads(['email', 'emailId', 'priEmailId']).toLowerCase() ||
+          '';
+        let address = p1.pickKvOrText(['Communication\\s+Address', 'Permanent\\s+Address', 'Residence\\s+Address', 'Flat\\s*/\\s*Door', '^Address']);
+
+        // Extract Aadhaar link status from My Profile text / dedicated Aadhaar tab or Dashboard snapshot
+        let aadhaarRawVal = p1.pickKvOrText([
+          'Link\\s*Aadhaar\\s*Status',
+          'PAN[-\\s]*Aadhaar\\s*Link',
+          'Aadhaar\\s*(?:Link(?:ing)?\\s*)?Status',
+          'Aadhaar\\s*(?:Number|No\\.?)',
+        ]);
+        const aadhaarNumM = p1.raw.match(/(?:Aadhaar(?:\s*No\.?|\s*Number)?|UID)\s*[:\-|\n]*\s*((?:[X*]{4}[\s-]?){1,2}\d{4}|\d{4}[\s-]?\d{4}[\s-]?\d{4})\b/i)
+          || p1.raw.match(/\b([X*]{4,8}[\s-]?\d{4})\b/);
+        let aadhaarNumber = aadhaarNumM?.[1]?.replace(/\s+/g, ' ').trim() || '';
+
+        const aadhaarTab = Array.from(document.querySelectorAll('a, button, li, span, .mat-tab-label')).find((el) =>
+          /\b(?:Aadhaar\s+Details|Link\s+Aadhaar\s+Status)\b/i.test((el.textContent || '').replace(/\s+/g, ' ').trim()) &&
+          el.offsetParent !== null &&
+          !personalTab?.contains(el)
+        );
+        if (aadhaarTab && !aadhaarRawVal) {
+          try { aadhaarTab.click(); } catch {}
+          await wait(1200);
+          const pa = scrapeCurrentPane();
+          combinedTexts.push(pa.raw);
+          aadhaarRawVal = pa.pickKvOrText(['Link\\s*Aadhaar\\s*Status', 'Aadhaar\\s*Status', 'Aadhaar']);
+          if (!aadhaarNumber) {
+            const mA = pa.raw.match(/\b([X*]{4,8}[\s-]?\d{4})\b/);
+            if (mA) aadhaarNumber = mA[1].trim();
+          }
+        }
+
+        const aadhaarCombined = [aadhaarRawVal, p1.raw, dashRaw || ''].join('\n');
+        let aadhaarStatus = '';
+        let aadhaarLinked;
+        if (
+          /(?:link\s*aadhaar\s*status|pan[-\s]*aadhaar|aadhaar\s*status)\s*[:\-|\n]*\s*(?:not\s+linked|pending|unlinked|inoperative)|not\s+linked\s+(?:to|with)\s+aadhaar/i.test(
+            aadhaarCombined
+          )
+        ) {
+          aadhaarStatus = 'Not Linked';
+          aadhaarLinked = false;
+        } else if (
+          /(?:link\s*aadhaar\s*status|pan[-\s]*aadhaar|aadhaar\s*status)\s*[:\-|\n]*\s*(?:already\s+)?linked\b|(?:already\s+)?linked\s+(?:to|with)\s+aadhaar|\bLinked\b(?=.*Aadhaar)|(?:Aadhaar\s*:\s*Linked)/i.test(
+            aadhaarCombined
+          ) ||
+          (aadhaarNumber && /aadhaar/i.test(aadhaarCombined))
+        ) {
+          aadhaarStatus = 'Linked';
+          aadhaarLinked = true;
+        }
+
+        // Also click "Contact Details" inside My Profile sidebar so Primary Mobile / Email / Address load cleanly
         const contactTab = Array.from(document.querySelectorAll('a, button, li, span, .mat-tab-label')).find((el) =>
           /^\s*Contact\s+Details\s*$/i.test((el.textContent || '').replace(/\s+/g, ' ').trim()) && el.offsetParent !== null
         );
@@ -7914,7 +8733,7 @@ async function runItPortalStepExtraction(itTabId, originClientifyTabId, fallback
           combinedTexts.push(p2.raw);
           if (!mobile) mobile = p2.raw.match(/\b(?:\+?91[\s-]?)?([6-9]\d{9})\b/)?.[1] || '';
           if (!email) email = p2.raw.match(/\b([a-z0-9._%+-]+@(?!incometax\.gov\.in)[a-z0-9.-]+\.[a-z]{2,})\b/i)?.[1]?.toLowerCase() || '';
-          const cAddr = p2.pickKvOrText(['Communication\\s+Address', 'Address\\s+Line', 'Address']);
+          const cAddr = p2.pickKvOrText(['Communication\\s+Address', 'Address\\s+Line', 'Flat\\s*/\\s*Door', '^Address']);
           if (cAddr && (!address || cAddr.length > address.length)) address = cAddr;
         }
 
@@ -7923,18 +8742,26 @@ async function runItPortalStepExtraction(itTabId, originClientifyTabId, fallback
           legalName,
           fatherName,
           dob,
+          aadhaarLinked,
+          aadhaarStatus,
+          aadhaarNumber,
+          aadhaarText: aadhaarCombined.slice(0, 3000),
           mobile,
           email,
           address,
           profileText: combinedTexts.join('\n\n'),
         };
-      }).catch(() => null);
+      }, [dashSnapshot.raw, dashSnapshot.welcomeName]).catch(() => null);
 
       if (profData) {
         extracted.pan = profData.pan || extracted.pan;
         extracted.legalName = profData.legalName || extracted.legalName;
         extracted.fatherName = profData.fatherName || extracted.fatherName;
         extracted.dob = profData.dob || extracted.dob;
+        extracted.aadhaarLinked = typeof profData.aadhaarLinked === 'boolean' ? profData.aadhaarLinked : extracted.aadhaarLinked;
+        extracted.aadhaarStatus = profData.aadhaarStatus || extracted.aadhaarStatus;
+        extracted.aadhaarNumber = profData.aadhaarNumber || extracted.aadhaarNumber;
+        extracted.aadhaarText = profData.aadhaarText || extracted.aadhaarText;
         extracted.mobile = profData.mobile || extracted.mobile;
         extracted.email = profData.email || extracted.email;
         extracted.address = profData.address || extracted.address;
@@ -7943,51 +8770,219 @@ async function runItPortalStepExtraction(itTabId, originClientifyTabId, fallback
       }
 
       // Check My Bank Account for IFSC / Primary Refund Account
-      await progress('Step 1B/4: Checking My Bank Account (Primary Refund Bank)...');
-      await navigateItSpaView(
-        itTabId,
-        ['Services', 'My Bank Account'],
-        'https://eportal.incometax.gov.in/iec/foservices/#/dashboard/myBankAccount',
-        2400
-      );
-      const bankData = await execMain(itTabId, async () => {
+      await progress('Step 1B/4: Opening My Bank Account (Bank Name, A/c No & IFSC)...');
+      await execMain(itTabId, () => {
+        try {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          document.querySelectorAll('.cdk-overlay-backdrop').forEach((b) => { try { b.click(); } catch {} });
+        } catch {}
+      }).catch(() => {});
+
+      const isOnBankPageCheck = () => {
+        const href = window.location.href || '';
+        const txt = document.body?.innerText || '';
+        return (
+          /bank/i.test(href) ||
+          /\b(?:Added\s+Bank\s+Accounts|Removed\s+Bank\s+Accounts|Failed\s+Bank\s+Accounts|Nominated\s+for\s+Refund|Validate\s+Bank\s+Account|Add\s+Bank\s+Account)\b/i.test(txt)
+        );
+      };
+
+      // Click left sidebar leaf "My Bank Account" directly first (real Angular router link), then URL fallbacks
+      await execMain(itTabId, async () => {
         const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        const t0 = Date.now();
-        while (Date.now() - t0 < 5000) {
-          const rawNow = document.body?.innerText || '';
-          if (/\b[A-Z]{4}0[A-Z0-9]{6}\b/i.test(rawNow) || /Added\s+Bank|Primary\s+Bank|Nominated\s+for\s+Refund/i.test(rawNow)) break;
-          await wait(350);
-        }
-        const cards = Array.from(document.querySelectorAll('.card, mat-card, tr, .bank-card, .panel')).filter((el) => {
-          const t = el.innerText || '';
-          return /\b[A-Z]{4}0[A-Z0-9]{6}\b/i.test(t) && !el.querySelector('.card, mat-card, tr');
+        const bankLinks = Array.from(
+          document.querySelectorAll('a, button, li, [role="listitem"], [role="button"], mat-list-item, span, div')
+        ).filter((el) => {
+          if (!el || el.offsetParent === null) return false;
+          const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+          return /^\s*My\s+Bank\s+Account\s*$/i.test(t);
         });
-        const preferred =
-          cards.find((c) => /nominated\s+for\s+refund|primary|validated/i.test(c.innerText || '')) ||
-          cards[0] ||
-          document.body;
-        const raw = preferred?.innerText || '';
-        const ifsc = raw.match(/\b([A-Z]{4}0[A-Z0-9]{6})\b/i)?.[1]?.toUpperCase() || '';
-        const acc = raw.match(/(?:Account\s*(?:No\.?|Number)|A\/c)\s*[:\-\n]*([0-9X*]{6,20})\b/i)?.[1] || '';
-        const bankM = raw.match(/([A-Z][A-Za-z\s&.-]{2,45}\bBank\b(?:\s+of\s+[A-Za-z\s]{2,20})?)/i);
-        return ifsc || acc ? { bankName: bankM?.[1]?.trim() || '', accountNo: acc, ifsc } : null;
-      }).catch(() => null);
-      if (bankData) extracted.bankDetails = bankData;
+        const leaf = bankLinks[bankLinks.length - 1] || null;
+        if (leaf) {
+          const host = leaf.closest('a, button, li, [role="listitem"], [role="button"], mat-list-item') || leaf;
+          try { host.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch {}
+          try { host.click(); } catch {}
+          try { leaf.click(); } catch {}
+          await wait(500);
+        }
+      }).catch(() => {});
+      await sleep(2200);
+
+      let bankLanded = await execMain(itTabId, isOnBankPageCheck).catch(() => false);
+      if (!bankLanded) {
+        await navigateItSpaView(
+          itTabId,
+          ['My Bank Account'],
+          'https://eportal.incometax.gov.in/iec/foservices/#/dashboard/myBankAccount',
+          2600
+        );
+        bankLanded = await execMain(itTabId, isOnBankPageCheck).catch(() => false);
+      }
+      if (!bankLanded) {
+        await navigateItSpaView(
+          itTabId,
+          ['Services', 'My Bank Account'],
+          'https://eportal.incometax.gov.in/iec/foservices/#/dashboard/myBankAccounts',
+          2600
+        );
+        bankLanded = await execMain(itTabId, isOnBankPageCheck).catch(() => false);
+      }
+      if (!bankLanded) {
+        await navigateItSpaView(
+          itTabId,
+          ['My Bank Account'],
+          'https://eportal.incometax.gov.in/iec/foservices/#/dashboard/my-bank-account',
+          2600
+        );
+        bankLanded = await execMain(itTabId, isOnBankPageCheck).catch(() => false);
+      }
+
+      if (bankLanded) {
+        const bankData = await execMain(
+          itTabId,
+          async (knownAadhaar) => {
+            const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+            const t0 = Date.now();
+            while (Date.now() - t0 < 10000) {
+              const rawNow = document.body?.innerText || '';
+              const spinning = Array.from(document.querySelectorAll('.ngx-spinner-overlay, mat-progress-spinner, [role="progressbar"]')).some(
+                (el) => el.offsetParent !== null && el.getBoundingClientRect().width > 0
+              );
+              if (
+                !spinning &&
+                (/\b[A-Z]{4}0[A-Z0-9]{6}\b/i.test(rawNow) ||
+                  /Nominated\s+for\s+Refund|Added\s+Bank\s+Accounts|Removed\s+Bank\s+Accounts|No\s+Bank\s+Account/i.test(rawNow))
+              ) {
+                break;
+              }
+              await wait(400);
+            }
+            await wait(900);
+
+            const addedTab = Array.from(document.querySelectorAll('a, button, .mat-tab-label, [role="tab"]')).find(
+              (el) => /\bAdded\s+Bank/i.test((el.textContent || '').trim()) && el.offsetParent !== null
+            );
+            if (addedTab) {
+              try { addedTab.click(); } catch {}
+              await wait(800);
+            }
+
+            const rawPage = document.body?.innerText || '';
+            // Safety guard: never scrape My Profile text as Bank Details if SPA stayed on Profile
+            if (
+              !/bank/i.test(window.location.href || '') &&
+              !/\b(?:Added\s+Bank\s+Accounts|Removed\s+Bank\s+Accounts|Nominated\s+for\s+Refund)\b/i.test(rawPage)
+            ) {
+              return null;
+            }
+
+            const allCards = Array.from(document.querySelectorAll('.card, mat-card, tr, .bank-card, .panel, .mat-expansion-panel')).filter((el) => {
+              if (el.offsetParent === null) return false;
+              const t = el.innerText || '';
+              return /\b[A-Z]{4}0[A-Z0-9]{6}\b/i.test(t) || /\b(?:Nominated\s+for\s+Refund|Validated)\b/i.test(t);
+            });
+            const leafCards = allCards.filter(
+              (el) => !allCards.some((other) => other !== el && el.contains(other))
+            );
+            const preferred =
+              leafCards.find((c) => /nominated\s+for\s+refund/i.test(c.innerText || '')) ||
+              leafCards.find((c) => /\bprimary\b|\bvalidated\b/i.test(c.innerText || '')) ||
+              leafCards[0] ||
+              document.body;
+
+            const raw = preferred?.innerText || rawPage;
+            const ifsc = raw.match(/\b([A-Z]{4}0[A-Z0-9]{6})\b/i)?.[1]?.toUpperCase() || '';
+            let acc =
+              raw.match(/(?:Account\s*(?:No\.?|Number)|A\/c\s*(?:No\.?)?)\s*[:\-|\n]*([0-9X*]{6,20})\b/i)?.[1] || '';
+            if (!acc) {
+              const maskedM = raw.match(/\b([X*]{4,14}\d{3,6})\b/i);
+              const digitsM = !maskedM ? raw.match(/\b(\d{9,18})\b/) : null;
+              acc = maskedM?.[1] || digitsM?.[1] || '';
+            }
+            const cleanKnownAadhaar = String(knownAadhaar || '').replace(/[\s-]/g, '').toUpperCase();
+            const cleanAcc = String(acc || '').replace(/[\s-]/g, '').toUpperCase();
+            if (cleanAcc && cleanKnownAadhaar && cleanAcc === cleanKnownAadhaar && !ifsc) {
+              acc = '';
+            }
+
+            const headerTitleBlacklistRe =
+              /\b(?:Added\s+Bank|Validated\s+Bank|Removed\s+Bank|Failed\s+Bank|My\s+Bank|Primary\s+Bank|Bank\s+Account|Bank\s+Details|Validate\s+Bank|Link\s+Bank)\b/i;
+            const cardLines = raw
+              .split(/\r?\n/)
+              .map((l) => l.replace(/\s+/g, ' ').trim())
+              .filter(Boolean);
+            let bankName =
+              cardLines.find((l) => /\bBank\b/i.test(l) && l.length <= 65 && !headerTitleBlacklistRe.test(l)) || '';
+            if (!bankName) {
+              const labeledM = raw.match(/(?:Bank\s*Name|Name\s+of\s+Bank)\s*[:\-|\n]+\s*([^\n]{3,60})/i);
+              if (labeledM?.[1] && !headerTitleBlacklistRe.test(labeledM[1])) bankName = labeledM[1].trim();
+            }
+            if (!bankName) {
+              const imgAlt = preferred?.querySelector?.('img[alt]')?.getAttribute?.('alt') || '';
+              if (/bank/i.test(imgAlt) && !headerTitleBlacklistRe.test(imgAlt)) bankName = imgAlt.trim();
+            }
+
+            return {
+              bankDetails: ifsc || acc || bankName ? { bankName: bankName || '', accountNo: acc || '', ifsc } : null,
+              bankText: rawPage.slice(0, 4000),
+            };
+          },
+          [extracted.aadhaarNumber]
+        ).catch(() => null);
+        if (bankData?.bankDetails) extracted.bankDetails = bankData.bankDetails;
+        if (bankData?.bankText) extracted.bankText = bankData.bankText;
+      } else {
+        warnings.push('Could not navigate into My Bank Account view; check Bank Details manually if missing.');
+      }
     }
 
-    // STEP 2: View Filed Returns (Exact targetAY/FY strict download OR separate PDF per AY when All AYs selected)
-    if (stepsCfg.returns) {
+    // STEP 2: View Filed Returns (Summary runs even in Profile-Only mode so latest ITR Form Type ITR-1/2/3/4 is detected!)
+    if (stepsCfg.returns || stepsCfg.profile) {
       await progress(
-        targetAY
-          ? `Step 2/4: Opening e-File -> Income Tax Returns -> View Filed Returns (Target AY ${targetAY})...`
-          : 'Step 2/4: Opening e-File -> Income Tax Returns -> View Filed Returns...'
+        !stepsCfg.returns
+          ? 'Step 1C/4: Detecting latest ITR Form Type (View Filed Returns summary)...'
+          : targetAY
+            ? `Step 2/4: Opening e-File -> Income Tax Returns -> View Filed Returns (Target AY ${targetAY})...`
+            : 'Step 2/4: Opening e-File -> Income Tax Returns -> View Filed Returns...'
       );
+      await execMain(itTabId, () => {
+        try {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          document.querySelectorAll('.mat-dialog-container button, .modal.show button').forEach((b) => {
+            if (b.offsetParent !== null && /^(?:cancel|close|×|✕)$/i.test((b.textContent || '').trim())) {
+              try { b.click(); } catch {}
+            }
+          });
+        } catch {}
+      }).catch(() => {});
+
       await navigateItSpaView(
         itTabId,
         ['e-File', 'Income Tax Returns', 'View Filed Returns'],
         'https://eportal.incometax.gov.in/iec/foservices/#/dashboard/e-file/incometax/view-filed-returns',
-        2600
+        2800
       );
+
+      const isOnFiledReturnsDom = () => {
+        const txt = document.body?.innerText || '';
+        if (/Added\s+Bank\s+Accounts|My\s+Bank\s+Accounts/i.test(txt) && !/Filings\s+till\s+date/i.test(txt)) return false;
+        return /Filings\s+till\s+date|ITR\s*:\s*ITR-|Download\s+Receipt|Download\s+JSON|No\s+returns?\s+filed/i.test(txt);
+      };
+      let landedReturns = await execMain(itTabId, isOnFiledReturnsDom).catch(() => false);
+      if (!landedReturns) {
+        await navigateItSpaView(
+          itTabId,
+          ['Dashboard'],
+          'https://eportal.incometax.gov.in/iec/foservices/#/dashboard',
+          2200
+        );
+        await navigateItSpaView(
+          itTabId,
+          ['e-File', 'Income Tax Returns', 'View Filed Returns'],
+          'https://eportal.incometax.gov.in/iec/foservices/#/dashboard/e-file/incometax/view-filed-returns',
+          2800
+        );
+      }
 
       const retScan = await execMain(
         itTabId,
@@ -7996,7 +8991,7 @@ async function runItPortalStepExtraction(itTabId, originClientifyTabId, fallback
           const t0 = Date.now();
           while (Date.now() - t0 < 10000) {
             const raw = document.body?.innerText || '';
-            if (/Assessment\s*Year|A\.Y\.|ITR-\d|No\s+returns?\s+filed/i.test(raw)) break;
+            if (/A\.?Y\.?\s*20\d{2}|Assessment\s*Year\s*20\d{2}|\bITR\s*:\s*ITR-\d|\bITR-\d\b|No\s+returns?\s+filed/i.test(raw)) break;
             await wait(450);
           }
           await wait(800);
@@ -8031,6 +9026,8 @@ async function runItPortalStepExtraction(itTabId, originClientifyTabId, fallback
           const rows = [];
           const seen = new Set();
           const dlTargetsByAy = {};
+          const jsonTargetsByAy = {};
+          const formTargetsByAy = {};
 
           cards.forEach((card, cIdx) => {
             const t = (card.innerText || '').replace(/\s+/g, ' ').trim();
@@ -8052,11 +9049,31 @@ async function runItPortalStepExtraction(itTabId, originClientifyTabId, fallback
             const formM = t.match(/\b(ITR[-\s]?[1-7][A-Z]?)\b/i);
             if (!ayNorm || !formM) return;
 
+            const btnMeta = (b) => `${b.textContent || ''} ${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''}`.replace(/\s+/g, ' ').trim();
+            const jsonBtn = Array.from(card.querySelectorAll('button, a')).find((b) =>
+              /\bdownload\s*json\b|^\s*json\s*$/i.test(btnMeta(b))
+            );
+            if (jsonBtn && !jsonTargetsByAy[ayNorm]) {
+              const jMarker = `cly_it_ret_json_${cIdx}`;
+              jsonBtn.setAttribute('data-clientify-json-id', jMarker);
+              jsonTargetsByAy[ayNorm] = { ayNorm, selector: `[data-clientify-json-id="${jMarker}"]` };
+            }
+
             const actionBtns = Array.from(card.querySelectorAll('button, a')).filter((b) => {
-              const txt = (b.textContent || '').trim();
+              const txt = btnMeta(b);
               if (/json|xml/i.test(txt)) return false;
               return /download|itr-?v|receipt|view\s*(?:receipt|form)/i.test(txt);
             });
+            const formPdfBtn =
+              actionBtns.find((b) => /download\s*form/i.test(btnMeta(b))) ||
+              actionBtns.find((b) => /download\s*(?:receipt|ack(?:nowledgement)?)|itr-?v/i.test(btnMeta(b))) ||
+              null;
+            if (formPdfBtn && !formTargetsByAy[ayNorm]) {
+              const fMarker = `cly_it_ret_form_${cIdx}`;
+              formPdfBtn.setAttribute('data-clientify-form-id', fMarker);
+              formTargetsByAy[ayNorm] = { ayNorm, selector: `[data-clientify-form-id="${fMarker}"]` };
+            }
+
             // Strictly prefer "Download Receipt" / "ITR-V" PDF over general "Download Form"
             const receiptBtn =
               actionBtns.find((b) => /download\s*(?:receipt|ack(?:nowledgement)?)|itr-?v/i.test((b.textContent || '').trim())) ||
@@ -8072,7 +9089,7 @@ async function runItPortalStepExtraction(itTabId, originClientifyTabId, fallback
 
             const ackM = t.match(/\b(\d{12,18})\b/);
             const dtM = t.match(
-              /(?:Filed\s*On|Date\s*of\s*Filing|Submitted\s*On)[^\d]{0,18}(\d{1,2}[\/\-][A-Za-z]{3,9}[\/\-]\d{4}|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}|\d{4}-\d{2}-\d{2})/i
+              /(?:Filed\s*On|Date\s*of\s*Filing|Filing\s*Date|Submitted\s*On)\s*[:\-]?\s*([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{1,2}[\s\/\-][A-Za-z]{3,9}[\s\/\-]\d{4}|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}|\d{4}-\d{2}-\d{2})/i
             );
             const key = `${ayNorm}::${formM[1].toUpperCase()}`;
             if (!seen.has(key)) {
@@ -8093,44 +9110,74 @@ async function runItPortalStepExtraction(itTabId, originClientifyTabId, fallback
             dlTargets: wantedAY
               ? (dlTargetsByAy[wantedAY] ? [dlTargetsByAy[wantedAY]] : [])
               : Object.values(dlTargetsByAy).sort((a, b) => b.ayNorm.localeCompare(a.ayNorm)).slice(0, 6),
+            jsonTargets: wantedAY
+              ? (jsonTargetsByAy[wantedAY] ? [jsonTargetsByAy[wantedAY]] : Object.values(jsonTargetsByAy).sort((a, b) => b.ayNorm.localeCompare(a.ayNorm)).slice(0, 1))
+              : Object.values(jsonTargetsByAy).sort((a, b) => b.ayNorm.localeCompare(a.ayNorm)).slice(0, 2),
+            formTargets: wantedAY
+              ? (formTargetsByAy[wantedAY] ? [formTargetsByAy[wantedAY]] : Object.values(formTargetsByAy).sort((a, b) => b.ayNorm.localeCompare(a.ayNorm)).slice(0, 1))
+              : Object.values(formTargetsByAy).sort((a, b) => b.ayNorm.localeCompare(a.ayNorm)).slice(0, 1),
           };
         },
         [targetAY]
-      ).catch(() => ({ rows: [], rawText: '', dlTargets: [] }));
+      ).catch(() => ({ rows: [], rawText: '', dlTargets: [], jsonTargets: [], formTargets: [] }));
 
       extracted.filedReturns = retScan?.rows || [];
       extracted.filedReturnsText = retScan?.rawText || '';
 
-      const dlTargets = Array.isArray(retScan?.dlTargets) ? retScan.dlTargets : [];
-      if (targetAY && dlTargets.length === 0) {
-        warnings.push(
-          `Filed ITR Receipt PDF for requested AY ${targetAY} was not found on IT Portal — no wrong-AY PDF was attached.`
-        );
-      }
-      for (const dlTarget of dlTargets) {
-        await progress(`Step 2B/4: Downloading ITR Receipt PDF for AY ${dlTarget.ayNorm}...`);
-        const dl = await clickAndCaptureGstDocument(itTabId, dlTarget.selector).catch(() => null);
-        if (dl?.base64) {
-          const fyPair = `${Number(dlTarget.ayNorm.slice(0, 4)) - 1}-${dlTarget.ayNorm.slice(2, 4)}`;
-          const baseName = dl.fileName && !/^GST_/i.test(dl.fileName) ? dl.fileName : `ITR_AY_${dlTarget.ayNorm}_FY_${fyPair}.pdf`;
-          const scopedName = baseName.includes(dlTarget.ayNorm)
-            ? baseName
-            : `ITR_${dlTarget.ayNorm}_${baseName}`;
-          extracted.returnPdfsByAy[dlTarget.ayNorm] = {
-            base64: dl.base64,
-            fileName: scopedName,
-            ay: dlTarget.ayNorm,
-          };
-          if (!extracted.returnPdfBase64) {
-            extracted.returnPdfBase64 = dl.base64;
-            extracted.returnPdfFileName = scopedName;
-            extracted.returnPdfAy = dlTarget.ayNorm;
+      // When Father Name, Legal Name, or Bank IFSC is still missing, read latest filed ITR JSON first, then Download Form PDF fallback
+      if ((!extracted.fatherName || !extracted.legalName || !extracted.bankDetails?.ifsc) && Array.isArray(retScan?.jsonTargets) && retScan.jsonTargets.length > 0) {
+        for (const jt of retScan.jsonTargets) {
+          await progress(`Step 1D/4: Reading Father/PAN/Bank details from Filed ITR JSON (AY ${jt.ayNorm})...`);
+          const jsonStr = await captureItJsonDownload(itTabId, jt.selector).catch(() => '');
+          if (jsonStr && jsonStr.trim().startsWith('{')) {
+            extracted.filedItrJsonText = jsonStr;
+            break;
           }
-        } else {
-          warnings.push(`ITR Receipt click for AY ${dlTarget.ayNorm} did not return a direct PDF (AY status row synced cleanly).`);
         }
       }
-      extracted.completedSteps.push('returns');
+      const jsonHasFather = /"(?:FatherName|fthrName|fatherName|FathersName|father_name)"\s*:\s*"[A-Za-z]/i.test(extracted.filedItrJsonText || '');
+      if (!jsonHasFather && (!extracted.fatherName || !extracted.bankDetails?.ifsc) && Array.isArray(retScan?.formTargets) && retScan.formTargets.length > 0) {
+        const ft = retScan.formTargets[0];
+        await progress(`Step 1E/4: Reading Father/Bank details from Filed ITR Form PDF (AY ${ft.ayNorm})...`);
+        const formDl = await clickAndCaptureGstDocument(itTabId, ft.selector).catch(() => null);
+        if (formDl?.base64) {
+          extracted.itrFormPdfBase64 = formDl.base64;
+          extracted.itrFormPdfFileName = formDl.fileName || `ITR_Form_AY_${ft.ayNorm}.pdf`;
+        }
+      }
+
+      if (stepsCfg.returns) {
+        const dlTargets = Array.isArray(retScan?.dlTargets) ? retScan.dlTargets : [];
+        if (targetAY && dlTargets.length === 0) {
+          warnings.push(
+            `Filed ITR Receipt PDF for requested AY ${targetAY} was not found on IT Portal — no wrong-AY PDF was attached.`
+          );
+        }
+        for (const dlTarget of dlTargets) {
+          await progress(`Step 2B/4: Downloading ITR Receipt PDF for AY ${dlTarget.ayNorm}...`);
+          const dl = await clickAndCaptureGstDocument(itTabId, dlTarget.selector).catch(() => null);
+          if (dl?.base64) {
+            const fyPair = `${Number(dlTarget.ayNorm.slice(0, 4)) - 1}-${dlTarget.ayNorm.slice(2, 4)}`;
+            const baseName = dl.fileName && !/^GST_/i.test(dl.fileName) ? dl.fileName : `ITR_AY_${dlTarget.ayNorm}_FY_${fyPair}.pdf`;
+            const scopedName = baseName.includes(dlTarget.ayNorm)
+              ? baseName
+              : `ITR_${dlTarget.ayNorm}_${baseName}`;
+            extracted.returnPdfsByAy[dlTarget.ayNorm] = {
+              base64: dl.base64,
+              fileName: scopedName,
+              ay: dlTarget.ayNorm,
+            };
+            if (!extracted.returnPdfBase64) {
+              extracted.returnPdfBase64 = dl.base64;
+              extracted.returnPdfFileName = scopedName;
+              extracted.returnPdfAy = dlTarget.ayNorm;
+            }
+          } else {
+            warnings.push(`ITR Receipt click for AY ${dlTarget.ayNorm} did not return a direct PDF (AY status row synced cleanly).`);
+          }
+        }
+        extracted.completedSteps.push('returns');
+      }
     }
 
     // STEP 3: View Filed Forms (Tax Audit 3CA/3CD/3CB/10B & Audited Balance Sheet)
@@ -8202,34 +9249,10 @@ async function runItPortalStepExtraction(itTabId, originClientifyTabId, fallback
       extracted.completedSteps.push('audit');
     }
 
-    // STEP 4: Clean Logout
+    // STEP 4: Clean Logout from Income Tax Portal before closing tab
     let loggedOut = false;
     if (stepsCfg.logout && fallbackInput?.autoLogoutAfterSync !== false) {
-      await progress('Step 4/4: Logging out of Income Tax Portal cleanly...');
-      loggedOut = await execMain(itTabId, async () => {
-        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        const profileBtn = Array.from(document.querySelectorAll('button, a')).find((el) =>
-          /profile|my\s+profile|\b[A-Z]{5}\d{4}[A-Z]\b/i.test((el.textContent || '').trim())
-        );
-        if (profileBtn) {
-          try { profileBtn.click(); } catch {}
-          await wait(500);
-        }
-        const logoutBtn = Array.from(document.querySelectorAll('a, button, li')).find((el) =>
-          /^\s*log\s*out\s*$/i.test((el.textContent || '').trim())
-        );
-        if (logoutBtn) {
-          try { logoutBtn.click(); } catch {}
-          return true;
-        }
-        return false;
-      }).catch(() => false);
-      if (loggedOut) {
-        await sleep(1600);
-        if (fallbackInput?.clearCookies !== false) await clearStaleItCookies();
-      } else {
-        warnings.push('Could not detect header Logout button automatically; verify logout if switching client PAN.');
-      }
+      loggedOut = await logoutItPortalProperly(itTabId, progress, warnings, fallbackInput);
     }
 
     const finalItExtracted = fallbackInput?._committedNewPassword
@@ -8241,7 +9264,9 @@ async function runItPortalStepExtraction(itTabId, originClientifyTabId, fallback
     });
     await savePopupStatus(
       'completed',
-      `IT Sync complete (${extracted.filedReturns.length} AY return(s), ${extracted.filedForms.length} form(s)).`
+      loggedOut
+        ? `IT Sync complete (${extracted.filedReturns.length} AY return(s), ${extracted.filedForms.length} form(s)) & logged out cleanly!`
+        : `IT Sync complete (${extracted.filedReturns.length} AY return(s), ${extracted.filedForms.length} form(s)).`
     );
     await emitIt('CLIENTIFY_EXTENSION_IT_RESULT', { extracted: finalItExtracted, fallbackInput });
 
@@ -8258,6 +9283,109 @@ async function runItPortalStepExtraction(itTabId, originClientifyTabId, fallback
     });
   } finally {
     activeSyncInProgress = false;
+  }
+}
+
+async function logoutItPortalProperly(itTabId, progress, warnings, fallbackInput = {}) {
+  if (fallbackInput?.autoLogoutAfterSync === false || fallbackInput?.steps?.logout === false) {
+    return false;
+  }
+  try {
+    await progress('Step 4/4: Logging out of Income Tax e-Portal cleanly...');
+    const clickedLogout = await execMain(itTabId, async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      window.onbeforeunload = null;
+
+      // Close any blocking backdrop/dialog before touching header menu
+      document
+        .querySelectorAll('.mat-dialog-container button[aria-label*="close" i], .modal.show button.close, .modal [data-dismiss="modal"]')
+        .forEach((b) => {
+          try { b.click(); } catch {}
+        });
+      await wait(250);
+
+      const isLogoutCandidate = (el) => {
+        if (!el || el.offsetParent === null) return false;
+        const t = `${el.innerText || el.textContent || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`
+          .replace(/\s+/g, ' ')
+          .trim();
+        return /\b(?:log\s*out|logout|sign\s*out)\b/i.test(t) && t.length <= 45;
+      };
+
+      const findVisibleLogoutBtn = () =>
+        Array.from(
+          document.querySelectorAll(
+            '.cdk-overlay-container a, .cdk-overlay-container button, .cdk-overlay-container span, .cdk-overlay-container li, .cdk-overlay-container div[role="menuitem"], .mat-menu-panel button, .mat-menu-panel a, header a, header button, nav a, nav button, a.dropdown-item, button.dropdown-item, [role="menuitem"]'
+          )
+        ).find(isLogoutCandidate);
+
+      let logoutBtn = findVisibleLogoutBtn();
+      if (!logoutBtn) {
+        const headerTriggers = Array.from(
+          document.querySelectorAll(
+            'header button, header a, header div[role="button"], .header button, .header a, .header div[role="button"], nav [aria-haspopup="menu"], .user-menu, .profile-menu, .user-name, [aria-haspopup="menu"], .mat-menu-trigger, button.dropdown-toggle'
+          )
+        ).filter((el) => el.offsetParent !== null);
+
+        const profileTrigger =
+          headerTriggers.find((el) =>
+            /welcome|profile|avatar|account|\b[A-Z]{5}\d{4}[A-Z]\b/i.test(
+              `${el.textContent || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`
+            )
+          ) ||
+          headerTriggers.find((el) => {
+            try { return el.getBoundingClientRect().left > window.innerWidth * 0.45; } catch { return false; }
+          }) ||
+          headerTriggers.find((el) => el.querySelector('mat-icon, .fa-user, .user-icon, .avatar')) ||
+          headerTriggers[headerTriggers.length - 1] ||
+          null;
+
+        if (profileTrigger) {
+          try { profileTrigger.click(); } catch {}
+          await wait(700);
+          logoutBtn = findVisibleLogoutBtn();
+        }
+      }
+
+      if (logoutBtn) {
+        try { logoutBtn.click(); } catch {}
+        await wait(650);
+        // Handle confirmation modal if e-Portal shows "Are you sure you want to logout?"
+        const confirmBtn = Array.from(
+          document.querySelectorAll('.mat-dialog-container button, .cdk-overlay-container button, .modal.show button')
+        ).find((b) => {
+          if (!b || b.offsetParent === null) return false;
+          const bt = (b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim();
+          return /^(?:yes|confirm|ok|proceed|log\s*out|logout)$/i.test(bt);
+        });
+        if (confirmBtn) {
+          try { confirmBtn.click(); } catch {}
+        }
+        return true;
+      }
+      return false;
+    }).catch(() => false);
+
+    if (clickedLogout) {
+      const waitStart = Date.now();
+      while (Date.now() - waitStart < 6000) {
+        await sleep(500);
+        const curTab = await chrome.tabs.get(itTabId).catch(() => null);
+        if (!curTab?.id) break;
+        if (/#\/(?:login|logout)/i.test(curTab.url || '')) break;
+      }
+      await sleep(700);
+    }
+
+    await clearStaleItCookies();
+    if (!clickedLogout) {
+      warnings.push('Header Logout button not detected on e-Portal; cleared IT Portal session cookies cleanly before closing tab.');
+    }
+    return true;
+  } catch {
+    await clearStaleItCookies().catch(() => {});
+    warnings.push('Auto-logout of Income Tax Portal encountered a timeout; cleared IT cookies & closed tab.');
+    return true;
   }
 }
 
@@ -8289,6 +9417,12 @@ async function findLoggedInGstTab() {
 
 chrome.tabs.onRemoved.addListener((removedTabId) => {
   unmarkExtensionOpenedTab(removedTabId).catch(() => {});
+  activeGstSearchFillTabIds.delete(removedTabId);
+  loadPendingGstSearch()
+    .then((pending) => {
+      if (pending?.tabId === removedTabId) return clearPendingGstSearch();
+    })
+    .catch(() => {});
   if (activeSyncTabId && activeSyncTabId === removedTabId) {
     activeSyncInProgress = false;
     activeSyncStartedAt = 0;
@@ -8304,6 +9438,28 @@ chrome.tabs.onRemoved.addListener((removedTabId) => {
 });
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+  if (changeInfo.status === 'complete' || changeInfo.url) {
+    const pendingSearch = await loadPendingGstSearch();
+    const curUrl = changeInfo.url || tab.url || '';
+    if (
+      pendingSearch?.tabId === tabId &&
+      pendingSearch.value &&
+      !pendingSearch.filled &&
+      /gst\.gov\.in\/services\/searcht[pr]/i.test(curUrl) &&
+      !activeGstSearchFillTabIds.has(tabId)
+    ) {
+      activeGstSearchFillTabIds.add(tabId);
+      try {
+        const filledOk = await fillGstSearchTaxpayerCleanly(tabId, pendingSearch.value, pendingSearch.mode || 'gstin');
+        if (filledOk) {
+          await clearPendingGstSearch();
+        }
+      } finally {
+        activeGstSearchFillTabIds.delete(tabId);
+      }
+    }
+  }
+
   const session = await loadWatchedSession();
   if (!session.tabId || tabId !== session.tabId || session.abortedForInvalidCreds) return;
   if (changeInfo.status !== 'complete' && !changeInfo.url) return;
@@ -8345,15 +9501,24 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
       if (
         !curSession.abortedForInvalidCreds &&
         /#\/login/i.test(url) &&
-        (changeInfo.status === 'complete' || curSession.autoFilledForPassVersion !== fillKey)
+        !activeItFillTabKeys.has(fillKey) &&
+        (curSession.autoFilledForPassVersion !== fillKey || changeInfo.status === 'complete')
       ) {
-        await saveWatchedSession({ autoFilledForPassVersion: fillKey });
-        await fillItLoginCredentialsCleanly(
-          tabId,
-          curSession.fallbackInput?.pan || curSession.fallbackInput?.username || '',
-          activePass,
-          curSession.passVersion
-        ).catch(() => {});
+        const needsFill = curSession.autoFilledForPassVersion !== fillKey;
+        if (needsFill) {
+          activeItFillTabKeys.add(fillKey);
+          try {
+            await saveWatchedSession({ autoFilledForPassVersion: fillKey });
+            await fillItLoginCredentialsCleanly(
+              tabId,
+              curSession.fallbackInput?.pan || curSession.fallbackInput?.username || '',
+              activePass,
+              curSession.passVersion
+            ).catch(() => {});
+          } finally {
+            activeItFillTabKeys.delete(fillKey);
+          }
+        }
       }
       return;
     }
@@ -8420,9 +9585,9 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 
         await notifyClientify(originTabId, {
           type: 'CLIENTIFY_EXTENSION_IT_PROGRESS',
-          stageMessage: 'IT e-Portal Login detected! Waiting 4.5s for Dashboard session...',
+          stageMessage: 'IT e-Portal Login detected! Waiting 5.5s for Dashboard & session initialization...',
         });
-        await sleep(4500);
+        await sleep(5500);
         await runItPortalStepExtraction(tabId, originTabId, fbInput);
       }
     } finally {
@@ -8516,6 +9681,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
         await saveWatchedSession({ tabId: null });
         await notifyClientify(originTabId, {
           type: resolveErrorEventForMode(mode),
+          fallbackInput: curSession.fallbackInput || {},
           error:
             'GST Portal showed Access Denied. Open GST Portal manually in Edge (or Reset Cookies), log in to Dashboard, and click "Already Logged In? Sync Open GST Tab".',
         });
@@ -8549,13 +9715,21 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
       }
 
       await notifyClientify(originTabId, {
-        type: mode === 'notices' ? 'CLIENTIFY_EXTENSION_NOTICE_PROGRESS' : 'CLIENTIFY_EXTENSION_PROGRESS',
+        type:
+          mode === 'notices'
+            ? 'CLIENTIFY_EXTENSION_NOTICE_PROGRESS'
+            : mode === 'turnover'
+              ? 'CLIENTIFY_EXTENSION_TURNOVER_PROGRESS'
+              : 'CLIENTIFY_EXTENSION_PROGRESS',
+        fallbackInput: fbInput,
         stageMessage: 'Login successful! Waiting 5 seconds for GST Dashboard session to stabilize...',
       });
       await savePopupStatus('running', 'Login successful! Waiting 5s on Dashboard before fetching data...');
       await sleep(5000);
       if (mode === 'notices') {
         await runNoticeOrderExtraction(tabId, originTabId, fbInput);
+      } else if (mode === 'turnover') {
+        await runGstTurnoverExtraction(tabId, originTabId, fbInput);
       } else {
         await runFullGstExtraction(tabId, originTabId, fbInput);
       }
@@ -8647,6 +9821,59 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
+  if (message.action === 'OPEN_GST_SEARCH') {
+    const payload = message.payload || {};
+    const searchMode = payload.mode === 'arn' ? 'arn' : 'gstin';
+    const rawTarget = searchMode === 'arn' ? payload.arn || payload.gstin || '' : payload.gstin || '';
+    const cleanVal = String(rawTarget || '').trim().toUpperCase();
+    (async () => {
+      await savePendingGstSearch({
+        tabId: null,
+        value: cleanVal,
+        mode: searchMode,
+        filled: false,
+      });
+      const { tab: newTab, error: tabErr } = await createActivePortalTabSafely(GST_SEARCH_TP_URL);
+      if (newTab?.id) {
+        await savePendingGstSearch({
+          tabId: newTab.id,
+          value: cleanVal,
+          mode: searchMode,
+          filled: false,
+        });
+        if (cleanVal) {
+          await savePopupStatus('running', `Opening GST Search & typing ${cleanVal}...`);
+        }
+        sendResponse({ ok: true, tabId: newTab.id });
+
+        // Safety fill in case searchtp reached status=complete before pendingGstSearch.tabId was committed
+        await sleep(1700);
+        const curTab = await chrome.tabs.get(newTab.id).catch(() => null);
+        const latest = await loadPendingGstSearch();
+        if (
+          curTab?.id &&
+          curTab.status === 'complete' &&
+          /\/services\/searcht[pr]/i.test(curTab.url || '') &&
+          latest?.tabId === newTab.id &&
+          !latest.filled &&
+          !activeGstSearchFillTabIds.has(newTab.id)
+        ) {
+          activeGstSearchFillTabIds.add(newTab.id);
+          try {
+            const ok = await fillGstSearchTaxpayerCleanly(newTab.id, latest.value, latest.mode || 'gstin');
+            if (ok) await clearPendingGstSearch();
+          } finally {
+            activeGstSearchFillTabIds.delete(newTab.id);
+          }
+        }
+      } else {
+        await clearPendingGstSearch();
+        sendResponse({ ok: false, error: tabErr || 'Could not open GST Taxpayer Search tab.' });
+      }
+    })();
+    return true;
+  }
+
   if (message.action === 'OPEN_IT_LOGIN') {
     const syncMode = message.payload?.loginOnly ? 'it_login_only' : 'it';
     const originTabId = sender?.tab?.id || watchedOriginClientifyTabId;
@@ -8655,30 +9882,65 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     savePopupStatus(
       'awaiting_login',
       syncMode === 'it_login_only'
-        ? 'Opening Income Tax e-Portal Auto-Login... PAN & Password filled; enter OTP & work freely!'
+        ? 'Opening Income Tax e-Portal Auto-Login... PAN & Password filling slowly; enter OTP & work freely!'
         : 'Opening Income Tax e-Portal... Verify PAN/Password & OTP, then Clientify syncs step by step.'
     );
     (async () => {
       if (payload?.clearCookies === true) {
         await clearStaleItCookies();
       }
+      // Pre-seed session BEFORE creating tab so fast/cached loads never race watchedSession
+      await saveWatchedSession({
+        tabId: null,
+        originClientifyTabId: originTabId,
+        syncMode,
+        portal: 'it',
+        fallbackInput: payload,
+        passVersion: 0,
+        autoFilledForPassVersion: '',
+        passwordExpiredActive: false,
+        candidateNewPassword: '',
+        committedNewPassword: '',
+        abortedForInvalidCreds: false,
+      });
       const { tab: newTab, error: tabErr } = await createActivePortalTabSafely(IT_LOGIN_URL);
       if (newTab?.id) {
-        await markExtensionOpenedTab(newTab.id);
-        await saveWatchedSession({
-          tabId: newTab.id,
-          originClientifyTabId: originTabId,
-          syncMode,
-          portal: 'it',
-          fallbackInput: payload,
-          passVersion: 0,
-          autoFilledForPassVersion: '',
-          passwordExpiredActive: false,
-          candidateNewPassword: '',
-          committedNewPassword: '',
-          abortedForInvalidCreds: false,
-        });
+        await saveWatchedSession({ tabId: newTab.id });
+        markExtensionOpenedTab(newTab.id).catch(() => {});
         sendResponse({ ok: true, tabId: newTab.id });
+
+        // Safety fill if /#/login settled before watchedSession.tabId was committed
+        await sleep(1800);
+        const curTab = await chrome.tabs.get(newTab.id).catch(() => null);
+        const latest = await loadWatchedSession();
+        const fillKey = `${newTab.id}:${latest.passVersion}`;
+        if (
+          curTab?.id &&
+          curTab.status === 'complete' &&
+          /#\/login/i.test(curTab.url || '') &&
+          latest.tabId === newTab.id &&
+          !latest.abortedForInvalidCreds &&
+          latest.autoFilledForPassVersion !== fillKey &&
+          !activeItFillTabKeys.has(fillKey)
+        ) {
+          activeItFillTabKeys.add(fillKey);
+          try {
+            await saveWatchedSession({ autoFilledForPassVersion: fillKey });
+            await installPortalLoginWatcher(newTab.id, 'it', {
+              oldPassword: latest.committedNewPassword || latest.fallbackInput?.password || '',
+              passVersion: latest.passVersion,
+              aborted: latest.abortedForInvalidCreds,
+            });
+            await fillItLoginCredentialsCleanly(
+              newTab.id,
+              latest.fallbackInput?.pan || latest.fallbackInput?.username || '',
+              latest.committedNewPassword || latest.fallbackInput?.password || '',
+              latest.passVersion
+            ).catch(() => {});
+          } finally {
+            activeItFillTabKeys.delete(fillKey);
+          }
+        }
       } else {
         const errMsg = tabErr || 'Could not open Income Tax e-Portal tab.';
         await notifyClientify(originTabId, {
@@ -8715,13 +9977,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.action === 'OPEN_GST_LOGIN' || message.action === 'OPEN_GST_NOTICE_LOGIN') {
+  if (message.action === 'OPEN_GST_LOGIN' || message.action === 'OPEN_GST_NOTICE_LOGIN' || message.action === 'OPEN_GST_TURNOVER_LOGIN') {
     const syncMode =
       message.action === 'OPEN_GST_NOTICE_LOGIN'
         ? 'notices'
-        : message.payload?.loginOnly
-          ? 'login_only'
-          : 'profile';
+        : message.action === 'OPEN_GST_TURNOVER_LOGIN'
+          ? 'turnover'
+          : message.payload?.loginOnly
+            ? 'login_only'
+            : 'profile';
     const originTabId = sender?.tab?.id || watchedOriginClientifyTabId;
     const payload = message.payload || {};
     watchedLoginCheckInProgress = false;
@@ -8729,9 +9993,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       'awaiting_login',
       syncMode === 'notices'
         ? 'Opening GST Login for Notice & Order Sync... Enter CAPTCHA & Login, then Clientify fetches new notices/orders.'
-        : syncMode === 'login_only'
-          ? 'Opening GST Portal Auto-Login... ID & Password filled; enter CAPTCHA & work freely!'
-          : 'Opening GST Login tab... Enter CAPTCHA & Login, then Clientify waits 5s & syncs.'
+        : syncMode === 'turnover'
+          ? `Opening GST Login to fetch FY ${payload?.targetFy || ''} Turnover... Enter CAPTCHA & Login.`
+          : syncMode === 'login_only'
+            ? 'Opening GST Portal Auto-Login... ID & Password filled; enter CAPTCHA & work freely!'
+            : 'Opening GST Login tab... Enter CAPTCHA & Login, then Clientify waits 5s & syncs.'
     );
     (async () => {
       if (payload?.clearCookies === true) {
@@ -8793,6 +10059,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const errMsg = tabErr || 'Could not open GST Portal login tab.';
         await notifyClientify(originTabId, {
           type: resolveErrorEventForMode(syncMode),
+          fallbackInput: payload,
           error: errMsg,
         });
         sendResponse({ ok: false, error: errMsg });
@@ -8801,22 +10068,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.action === 'START_GST_TAB_SYNC' || message.action === 'START_GST_NOTICE_TAB_SYNC') {
-    const mode = message.action === 'START_GST_NOTICE_TAB_SYNC' ? 'notices' : 'profile';
+  if (message.action === 'START_GST_TAB_SYNC' || message.action === 'START_GST_NOTICE_TAB_SYNC' || message.action === 'START_GST_TURNOVER_TAB_SYNC') {
+    const mode =
+      message.action === 'START_GST_NOTICE_TAB_SYNC'
+        ? 'notices'
+        : message.action === 'START_GST_TURNOVER_TAB_SYNC'
+          ? 'turnover'
+          : 'profile';
     const clientifyTabId = sender?.tab?.id || message.clientifyTabId || watchedOriginClientifyTabId;
     const fallbackInput = message.payload || watchedFallbackInput || {};
-    const errEvent = mode === 'notices' ? 'CLIENTIFY_EXTENSION_NOTICE_ERROR' : 'CLIENTIFY_EXTENSION_ERROR';
+    const errEvent = resolveErrorEventForMode(mode);
     findLoggedInGstTab().then(async (gstTab) => {
       if (!gstTab?.id) {
         const msg = 'No logged-in GST Portal tab found. Log into GST Portal Dashboard first, then click Sync!';
         await savePopupStatus('error', msg);
-        await notifyClientify(clientifyTabId, { type: errEvent, error: msg });
+        await notifyClientify(clientifyTabId, { type: errEvent, fallbackInput, error: msg });
         sendResponse({ ok: false, error: msg });
         return;
       }
       sendResponse({ ok: true });
       if (mode === 'notices') {
         await runNoticeOrderExtraction(gstTab.id, clientifyTabId, fallbackInput);
+      } else if (mode === 'turnover') {
+        await runGstTurnoverExtraction(gstTab.id, clientifyTabId, fallbackInput);
       } else {
         await runFullGstExtraction(gstTab.id, clientifyTabId, fallbackInput);
       }
@@ -8872,3 +10146,438 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.runtime.onStartup.addListener(() => {
   injectIntoOpenClientifyTabs().catch(() => {});
 });
+
+async function runGstTurnoverExtraction(gstTabId, originClientifyTabId, fallbackInput = {}) {
+  if (activeSyncInProgress) return;
+  activeSyncInProgress = true;
+  const targetFy = String(fallbackInput?.targetFy || '').trim();
+  const normFy = (raw) => {
+    const m = String(raw || '').trim().match(/^(20\d{2})\s*[-–/]\s*(20\d{2}|\d{2})$/);
+    if (!m) return '';
+    return `${m[1]}-${m[2].slice(-2)}`;
+  };
+  const reqFyNorm = normFy(targetFy);
+  const progress = async (stageMessage) => {
+    await savePopupStatus('running', stageMessage);
+    await notifyClientify(originClientifyTabId, {
+      type: 'CLIENTIFY_EXTENSION_TURNOVER_PROGRESS',
+      fallbackInput,
+      stageMessage,
+    });
+  };
+  try {
+    await progress(`Fetching ${reqFyNorm ? `FY ${reqFyNorm}` : 'Eligible FY'} Turnover from GST Dashboard...`);
+    if (/^https:\/\/(?:return|reg)\.gst\.gov\.in|\/litserv\//i.test(String((await chrome.tabs.get(gstTabId).catch(() => null))?.url || ''))) {
+      await clickDashboardLinkStepByStep(gstTabId, 20000);
+      await sleep(1200);
+    }
+
+    const dashExtract = await execMain(
+      gstTabId,
+      async (requestedFy) => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const normFyLocal = (raw) => {
+          const m = String(raw || '').trim().match(/^(20\d{2})\s*[-–/]\s*(20\d{2}|\d{2})$/);
+          return m ? `${m[1]}-${m[2].slice(-2)}` : '';
+        };
+        const getAtToken = () => {
+          try {
+            if (typeof window.$ === 'function') {
+              return window.$().getConstant?.('at') || window.jQuery?.fn?.getConstant?.('at') || '';
+            }
+          } catch {}
+          return '';
+        };
+        const callJson = async (path, method = 'GET') => {
+          try {
+            const at = getAtToken();
+            const headers = {
+              Accept: 'application/json, text/plain, */*',
+              'X-Requested-With': 'XMLHttpRequest',
+              ...(method === 'POST' ? { 'Content-Type': 'application/json;charset=UTF-8' } : {}),
+            };
+            if (at) headers.at = at;
+            const resp = await fetch(path, {
+              method,
+              credentials: 'include',
+              headers,
+              ...(method === 'POST' ? { body: '{}' } : {}),
+            });
+            if (resp.ok && (resp.headers.get('content-type') || '').includes('json')) {
+              return await resp.json();
+            }
+          } catch {}
+          return null;
+        };
+
+        const detail = await callJson('/services/auth/profile/detail', 'POST');
+        const aatoRecords = [];
+        const aatoLines = [];
+
+        const collectAatoObj = (rootVal, srcLabel, defaultFyHint = '') => {
+          const visited = new Set();
+          const walk = (val, depth, inheritedFy) => {
+            if (!val || depth > 5) return;
+            if (typeof val === 'string') {
+              const clean = val.replace(/\s+/g, ' ').trim();
+              if (clean && clean.length <= 320 && /Annual\s*Aggregate|Aggregate\s*Turnover|AATO|\b[25]\s*Cr/i.test(clean)) {
+                if (!aatoLines.includes(clean)) aatoLines.push(clean);
+              }
+              return;
+            }
+            if (Array.isArray(val)) {
+              if (val.length <= 45) val.forEach((it) => walk(it, depth + 1, inheritedFy));
+              return;
+            }
+            if (typeof val === 'object') {
+              if (visited.has(val)) return;
+              visited.add(val);
+              const fyRaw = val.fy || val.finYr || val.finYear || val.financialYear || val.year || inheritedFy || '';
+              const amtRaw =
+                val.aato ??
+                val.turnover ??
+                val.aggTurnover ??
+                val.aggreTurnover ??
+                val.aggTurnOver ??
+                val.sysCompTurnOver ??
+                val.tpUpdTurnOver ??
+                val.declaredTurnover ??
+                val.computedTurnover ??
+                val.amount;
+              const slabRaw = val.aggreTurnOver || val.turnoverSlab || val.aatoSlab || val.slab || val.turnoverText || '';
+              const ex5 = typeof val.exceeds5Cr === 'boolean' ? val.exceeds5Cr : undefined;
+              if ((amtRaw !== undefined && amtRaw !== null && amtRaw !== '') || slabRaw || typeof ex5 === 'boolean') {
+                aatoRecords.push({
+                  fy: String(fyRaw || ''),
+                  aato: amtRaw,
+                  slab: String(slabRaw || ''),
+                  ...(typeof ex5 === 'boolean' ? { exceeds5Cr: ex5 } : {}),
+                  source: srcLabel,
+                });
+              }
+              for (const [k, v] of Object.entries(val)) {
+                if (!k || k.startsWith('$') || /note|help|example/i.test(k)) continue;
+                const kFy = /^(20\d{2}-\d{2})$/.test(k) ? k : inheritedFy;
+                try {
+                  if ((typeof v === 'number' || typeof v === 'string') && /aato|turn[oO]ver|prevFy|curFy/i.test(k)) {
+                    const sVal = String(v).trim();
+                    if (sVal && !aatoLines.includes(`${k}${kFy ? ` (${kFy})` : ''}: ${sVal}`)) {
+                      aatoLines.push(`${k}${kFy ? ` (${kFy})` : ''}: ${sVal}`);
+                    }
+                  } else {
+                    walk(v, depth + 1, kFy);
+                  }
+                } catch {}
+              }
+            }
+          };
+          walk(rootVal, 0, defaultFyHint);
+        };
+
+        for (const p of ['/services/auth/api/get/aato', '/services/auth/api/dashboard/aato']) {
+          const aRes = await callJson(p, 'GET');
+          if (aRes) collectAatoObj(aRes, 'GST AATO API');
+        }
+
+        if (window.angular) {
+          document.querySelectorAll('[ng-controller], [data-ng-controller], .content-pane').forEach((el) => {
+            try {
+              const sc = window.angular.element(el).scope();
+              for (const k of ['aato', 'aggreTurnOver', 'turnover', 'turnoverData', 'aatoDtls', 'prevFyTurnover', 'curFyTurnover']) {
+                if (sc?.[k]) collectAatoObj(sc[k], 'GST Dashboard Scope');
+              }
+            } catch {}
+          });
+        }
+
+        const harvestDomLines = () => {
+          document.querySelectorAll('.card, .panel, .box, .alert, div, table tr').forEach((el) => {
+            if (el.children.length > 8) return;
+            const t = String(el.innerText || '').replace(/\s+/g, ' ').trim();
+            if (t && t.length <= 360 && /Annual\s*Aggregate\s*Turnover|Aggregate\s*Turnover|AATO|System\s*Computed|Taxpayer\s*Updated/i.test(t)) {
+              if (!aatoLines.includes(t)) aatoLines.push(t);
+            }
+            if (el.tagName === 'TR') {
+              const rowTxt = t;
+              if (/\b20\d{2}\s*[-–/]\s*(?:20)?\d{2}\b/.test(rowTxt) && /(?:Rs\.?|₹|Cr|Lakh|\d{1,3}(?:,\d{2,3})+)/i.test(rowTxt)) {
+                if (!aatoLines.includes(rowTxt)) aatoLines.push(rowTxt);
+              }
+            }
+          });
+        };
+        harvestDomLines();
+
+        // Check if Dashboard has an Annual Aggregate Turnover (AATO) view trigger/modal (strictly read-only)
+        try {
+          const aatoBtn = Array.from(document.querySelectorAll('a, button')).find((el) => {
+            const txt = String(el.textContent || '').replace(/\s+/g, ' ').trim();
+            const href = String(el.getAttribute('href') || '');
+            const ngc = String(el.getAttribute('ng-click') || el.getAttribute('data-ng-click') || '');
+            if (/save|submit|update|confirm|edit/i.test(txt) && !/aato|annual\s*aggregate/i.test(txt)) return false;
+            return (/annual\s*aggregate\s*turnover|view\s*(?:\/\s*update\s*)?aato|\baato\b/i.test(txt) || /aato/i.test(`${href} ${ngc}`));
+          });
+          if (aatoBtn) {
+            aatoBtn.click();
+            await wait(1600);
+            if (requestedFy) {
+              const modalFySel = Array.from(document.querySelectorAll('select')).find((s) =>
+                Array.from(s.options).some((o) => normFyLocal(o.textContent || o.value))
+              );
+              if (modalFySel) {
+                const matchIdx = Array.from(modalFySel.options).findIndex(
+                  (o) => normFyLocal(o.textContent || o.value) === requestedFy
+                );
+                if (matchIdx >= 0) {
+                  modalFySel.selectedIndex = matchIdx;
+                  modalFySel.dispatchEvent(new Event('change', { bubbles: true }));
+                  if (window.angular) {
+                    try {
+                      window.angular.element(modalFySel).triggerHandler('change');
+                      const sc = window.angular.element(modalFySel).scope();
+                      if (sc && !sc.$$phase && !sc.$root?.$$phase) sc.$apply();
+                    } catch {}
+                  }
+                  await wait(1000);
+                }
+              }
+            }
+            harvestDomLines();
+            if (window.angular) {
+              document.querySelectorAll('.modal, .modal-content, [ng-controller], [data-ng-controller]').forEach((el) => {
+                try {
+                  const sc = window.angular.element(el).scope();
+                  for (const k of ['aato', 'aggreTurnOver', 'turnover', 'turnoverData', 'aatoDtls', 'finYrList']) {
+                    if (sc?.[k]) collectAatoObj(sc[k], 'GST AATO Modal', requestedFy);
+                  }
+                } catch {}
+              });
+            }
+          }
+        } catch {}
+
+        return {
+          viewUser: detail || null,
+          bodyText: document.body?.innerText || '',
+          aatoText: aatoLines.join('\n'),
+          aatoRecords,
+        };
+      },
+      [reqFyNorm]
+    );
+
+    const optInTextLines = [];
+    const optInRecords = [...(dashExtract?.aatoRecords || [])];
+    const isCompTaxpayer = /composition/i.test(String(dashExtract?.viewUser?.dty || ''));
+
+    if (!isCompTaxpayer) {
+      await progress(`Checking GST Opt-in Turnover details for ${reqFyNorm ? `FY ${reqFyNorm}` : 'selected FY'}...`);
+      const optInOpened = await navigateViaServicesMenu(gstTabId, {
+        subMenuPattern: /^\s*returns\s*$/i,
+        itemPattern: /opt[-\s]*in\s+(?:for\s+)?quarterly\s+return/i,
+        hrefHint: 'optin',
+        timeoutMs: 18000,
+      }).catch(() => false);
+
+      if (optInOpened) {
+        await sleep(1400);
+        const optRes = await execMain(
+          gstTabId,
+          async (requestedFy, regDateArg, cancelDateArg) => {
+            const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+            const normFyLocal = (raw) => {
+              const m = String(raw || '').trim().match(/^(20\d{2})\s*[-–/]\s*(20\d{2}|\d{2})$/);
+              return m ? `${m[1]}-${m[2].slice(-2)}` : '';
+            };
+            const shiftFyLocal = (fyStr, delta) => {
+              const nf = normFyLocal(fyStr);
+              if (!nf) return '';
+              const y = parseInt(nf.slice(0, 4), 10) + delta;
+              return y >= 2017 ? `${y}-${String(y + 1).slice(-2)}` : '';
+            };
+
+            if (!window.__clientifyOptInHooked) {
+              window.__clientifyOptInHooked = true;
+              window.__clientifyOptInCaptures = [];
+              const pushCap = (d) => {
+                try { if (d && typeof d === 'object') window.__clientifyOptInCaptures.push(d); } catch {}
+              };
+              const oOpen = XMLHttpRequest.prototype.open;
+              XMLHttpRequest.prototype.open = function (_m, u) {
+                try { this.__cOptU = String(u || ''); } catch {}
+                return oOpen.apply(this, arguments);
+              };
+              const oSend = XMLHttpRequest.prototype.send;
+              XMLHttpRequest.prototype.send = function () {
+                this.addEventListener('load', () => {
+                  try {
+                    if (/getfydtls|optin|qrmp|pref|aato/i.test(this.__cOptU || '') && this.responseText?.trim().startsWith('{')) {
+                      pushCap(JSON.parse(this.responseText));
+                    }
+                  } catch {}
+                });
+                return oSend.apply(this, arguments);
+              };
+              const oFetch = window.fetch;
+              window.fetch = async function () {
+                const r = await oFetch.apply(this, arguments);
+                try {
+                  const u = typeof arguments[0] === 'string' ? arguments[0] : arguments[0]?.url || '';
+                  if (/getfydtls|optin|qrmp|pref|aato/i.test(u) && r.ok && (r.headers.get('content-type') || '').includes('json')) {
+                    r.clone().json().then(pushCap).catch(() => {});
+                  }
+                } catch {}
+                return r;
+              };
+            }
+
+            const lines = [];
+            const records = [];
+            const collectOptObj = (rootVal, fyCtx) => {
+              const seen = new Set();
+              const walk = (val, depth) => {
+                if (!val || depth > 5 || typeof val !== 'object') return;
+                if (Array.isArray(val)) {
+                  if (val.length <= 40) val.forEach((v) => walk(v, depth + 1));
+                  return;
+                }
+                if (seen.has(val)) return;
+                seen.add(val);
+                const fyVal = normFyLocal(val.fy || val.finYr || val.finYear || '') || '';
+                const amtRaw = val.aato ?? val.turnover ?? val.aggTurnover ?? val.aggTurnOver ?? val.amount;
+                const slabRaw = val.aggreTurnOver || val.turnoverSlab || val.aatoSlab || val.slab || '';
+                const ex5 = typeof val.exceeds5Cr === 'boolean' ? val.exceeds5Cr : undefined;
+                if ((amtRaw !== undefined && amtRaw !== null && amtRaw !== '') || slabRaw || typeof ex5 === 'boolean') {
+                  records.push({
+                    fy: fyVal || fyCtx || '',
+                    aato: amtRaw,
+                    slab: String(slabRaw || ''),
+                    ...(typeof ex5 === 'boolean' ? { exceeds5Cr: ex5 } : {}),
+                    source: 'GST Opt-In API',
+                  });
+                }
+                for (const [k, v] of Object.entries(val)) {
+                  if (!k || k.startsWith('$') || /quarters/i.test(k)) continue;
+                  try {
+                    if (typeof v === 'string' && /turnover|5\s*cr|2\s*cr|aato/i.test(`${k} ${v}`)) {
+                      lines.push(`[OPTIN_FY:${fyCtx || ''}] ${v.replace(/\s+/g, ' ').trim()}`);
+                    } else if (v && typeof v === 'object') {
+                      walk(v, depth + 1);
+                    }
+                  } catch {}
+                }
+              };
+              walk(rootVal, 0);
+            };
+
+            const collectScreenForFy = (fyCtx, capStartIdx) => {
+              document.querySelectorAll('.alert, .panel, .box, .card, p, div').forEach((el) => {
+                if (el.children.length > 5) return;
+                const t = String(el.innerText || '').replace(/\s+/g, ' ').trim();
+                if (t && t.length <= 360 && /Turnover|5\s*Cr|2\s*Cr|Aggregate|AATO/i.test(t)) {
+                  const tag = fyCtx ? `[OPTIN_FY:${fyCtx}] ` : '';
+                  const entry = `${tag}${t}`;
+                  if (!lines.includes(entry)) lines.push(entry);
+                }
+              });
+              const caps = (window.__clientifyOptInCaptures || []).slice(capStartIdx);
+              caps.forEach((c) => collectOptObj(c, fyCtx));
+            };
+
+            const fySel =
+              document.getElementById('finYr') ||
+              document.querySelector('select[data-ng-model*="fy" i], select[ng-model*="fy" i], select[data-ng-model*="yr" i], select[name*="fy" i], select[id*="fy" i], .content-pane select, form select');
+
+            if (fySel) {
+              const allOpts = Array.from(fySel.options)
+                .map((o, idx) => ({ idx, label: (o.textContent || '').trim(), fy: normFyLocal(o.textContent || o.value || '') }))
+                .filter((o) => Boolean(o.fy));
+
+              let targetOpts = [];
+              if (requestedFy) {
+                const nextFy = shiftFyLocal(requestedFy, 1);
+                targetOpts = allOpts.filter((o) => o.fy === requestedFy || (nextFy && o.fy === nextFy));
+              } else {
+                const regYr = String(regDateArg || '').match(/^(\d{4})/)?.[1];
+                const regStartFy = regYr ? parseInt(regYr, 10) - 1 : 2017;
+                const canYr = String(cancelDateArg || '').match(/^(\d{4})/)?.[1];
+                const maxYr = canYr ? parseInt(canYr, 10) + 1 : 2099;
+                targetOpts = allOpts.filter((o) => {
+                  const y = parseInt(o.fy.slice(0, 4), 10);
+                  return y >= Math.max(2020, regStartFy) && y <= maxYr;
+                });
+              }
+
+              for (const opt of targetOpts) {
+                try {
+                  const curSel =
+                    document.getElementById('finYr') ||
+                    document.querySelector('select[data-ng-model*="fy" i], select[ng-model*="fy" i], select[data-ng-model*="yr" i], select[name*="fy" i], select[id*="fy" i], .content-pane select, form select');
+                  if (!curSel) break;
+                  const capIdx = window.__clientifyOptInCaptures?.length || 0;
+                  curSel.selectedIndex = opt.idx;
+                  curSel.dispatchEvent(new Event('input', { bubbles: true }));
+                  curSel.dispatchEvent(new Event('change', { bubbles: true }));
+                  if (window.angular) {
+                    try {
+                      window.angular.element(curSel).triggerHandler('change');
+                      const sc = window.angular.element(curSel).scope();
+                      if (sc && !sc.$$phase && !sc.$root?.$$phase) sc.$apply();
+                    } catch {}
+                  }
+                  await wait(450);
+                  const btn =
+                    document.querySelector('button[type="submit"], button[data-ng-click*="search" i], button[ng-click*="search" i]') ||
+                    Array.from(document.querySelectorAll('button')).find((b) => /^\s*search\s*$/i.test(b.textContent || ''));
+                  if (btn) {
+                    btn.click();
+                    await wait(1400);
+                  }
+                  collectScreenForFy(opt.fy, capIdx);
+                } catch {}
+              }
+            } else {
+              collectScreenForFy(requestedFy || '', 0);
+            }
+            return { lines, records };
+          },
+          [reqFyNorm, fallbackInput?.regDate || '', fallbackInput?.cancelDate || '']
+        ).catch(() => ({ lines: [], records: [] }));
+
+        if (Array.isArray(optRes?.lines)) optInTextLines.push(...optRes.lines);
+        if (Array.isArray(optRes?.records)) optInRecords.push(...optRes.records);
+      }
+    }
+
+    const extracted = {
+      gstin: dashExtract?.viewUser?.gstin || fallbackInput?.gstin || '',
+      viewUser: dashExtract?.viewUser || null,
+      profileText: dashExtract?.bodyText || '',
+      aatoText: dashExtract?.aatoText || '',
+      aatoRecords: optInRecords,
+      preferenceText: optInTextLines.join('\n'),
+      ...(fallbackInput?._committedNewPassword ? { updatedPassword: fallbackInput._committedNewPassword } : {}),
+    };
+
+    const loggedOutCleanly = await logoutGstPortalProperly(gstTabId, progress, [], fallbackInput);
+    await savePopupStatus('completed', `${reqFyNorm ? `FY ${reqFyNorm}` : 'FY'} Turnover fetched & logged out cleanly!`);
+    await notifyClientify(originClientifyTabId, {
+      type: 'CLIENTIFY_EXTENSION_TURNOVER_RESULT',
+      extracted,
+      fallbackInput,
+    });
+    if (originClientifyTabId) {
+      await chrome.tabs.update(originClientifyTabId, { active: true }).catch(() => {});
+    }
+    await closePortalTabAfterTask(gstTabId, fallbackInput, loggedOutCleanly);
+  } catch (err) {
+    const msg = err?.message || 'Failed to fetch Turnover from GST Portal.';
+    await savePopupStatus('error', msg);
+    await notifyClientify(originClientifyTabId, {
+      type: 'CLIENTIFY_EXTENSION_TURNOVER_ERROR',
+      fallbackInput,
+      error: msg,
+    });
+  } finally {
+    activeSyncInProgress = false;
+  }
+}

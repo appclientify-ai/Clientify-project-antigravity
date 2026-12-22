@@ -10,6 +10,7 @@ import {
   getGoogleAccessToken,
   getGoogleAccountEmail,
   getGoogleVaultSettingsLocal,
+  getLastMailCheckedCursorLocal,
   hasGoogleScope,
   hasServerRefreshToken,
   loadGoogleVaultSettings,
@@ -30,7 +31,7 @@ import {
   syncLitigationEmailItem,
 } from '../../services/gstMailSyncService';
 import { getStatusLabel } from '../Compliance/GSTReturn/filinglogic/MonthlyFilingLogic';
-import { dedupeReturnChallanLogList, getQuarterMetaForMonth } from '../../shared/gstPortalParser';
+import { cleanDailyReturnFiledLogs, dedupeReturnChallanLogList, getQuarterMetaForMonth } from '../../shared/gstPortalParser';
 import { syncDeadlineToGoogleCalendar } from '../../services/googleCalendar';
 import { formatDate } from '../../dateUtils';
 import { toast } from 'sonner';
@@ -127,7 +128,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
   const [applyingLogId, setApplyingLogId] = useState<string | null>(null);
   const [calendarSyncingId, setCalendarSyncingId] = useState<string | null>(null);
   const [autoHideFiledChallans, setAutoHideFiledChallans] = useState<boolean>(
-    getGoogleVaultSettingsLocal().autoHideFiledChallans ?? true
+    getGoogleVaultSettingsLocal().autoHideFiledChallans ?? false
   );
   const [filingMaps, setFilingMaps] = useState<{
     monthly: Record<string, Record<string, any>>;
@@ -138,7 +139,9 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
     returnsUpdated: number;
     challansLogged: number;
     scannedAt?: string;
+    scanMode?: 'incremental' | 'full';
   } | null>(null);
+  const [mailCursorMs, setMailCursorMs] = useState<number>(() => getLastMailCheckedCursorLocal().timestamp);
 
   // Per-mail manual overrides (Client, Category, Target Status)
   const [overrides, setOverrides] = useState<
@@ -181,7 +184,11 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
       composition: compRes && typeof compRes === 'object' ? compRes : {},
     });
     if (Array.isArray(logs)) {
-      const cleanedLogs = dedupeReturnChallanLogList(logs.filter(Boolean));
+      const cleanedLogs = cleanDailyReturnFiledLogs(logs.filter(Boolean), Date.now(), {
+        monthlyExisting: monthlyRes,
+        quarterlyExisting: quarterlyRes,
+        compExisting: compRes,
+      });
       setRecentLogs(cleanedLogs);
       if (cleanedLogs.length < logs.filter(Boolean).length) {
         api.saveAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY, cleanedLogs).catch(() => {});
@@ -189,7 +196,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
     }
     const loadedVault = await loadGoogleVaultSettings();
     setVaultSettings(loadedVault);
-    setAutoHideFiledChallans(loadedVault.autoHideFiledChallans ?? true);
+    setAutoHideFiledChallans(loadedVault.autoHideFiledChallans ?? false);
     if (loadedVault.monitorLookbackDays) {
       setLookbackDays(loadedVault.monitorLookbackDays);
     }
@@ -204,7 +211,7 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
   }, []);
 
   const handleScanMailbox = useCallback(
-    async (silent = false) => {
+    async (silent = false, forceFullLookback = false) => {
       setIsScanning(true);
       try {
         const { cList, lList } =
@@ -219,24 +226,37 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
           includeAllMail,
           autoApplyReturns: vaultSettings.autoSyncReturnMails ?? true,
           includeProcessed: showProcessed,
+          forceFullLookback,
         });
 
-        setQueueItems(dedupeNoticeQueueItems(res.queueItems));
-        setRecentLogs(dedupeReturnChallanLogList(Array.isArray(res.recentLogs) ? res.recentLogs.filter(Boolean) : []));
         const [mMap, qMap, cMap] = await Promise.all([
           api.getAppData('clientify_monthly_filing_v3').catch(() => ({})),
           api.getAppData('clientify_quarterly_filing_v3').catch(() => ({})),
           api.getAppData('clientify_composition_filing_v3').catch(() => ({})),
         ]);
-        setFilingMaps({
+        const nextFilingMaps = {
           monthly: mMap && typeof mMap === 'object' ? mMap : {},
           quarterly: qMap && typeof qMap === 'object' ? qMap : {},
           composition: cMap && typeof cMap === 'object' ? cMap : {},
+        };
+        setFilingMaps(nextFilingMaps);
+        setQueueItems(dedupeNoticeQueueItems(res.queueItems));
+        const rawResLogs = Array.isArray(res.recentLogs) ? res.recentLogs.filter(Boolean) : [];
+        const cleanedResLogs = cleanDailyReturnFiledLogs(rawResLogs, Date.now(), {
+          monthlyExisting: nextFilingMaps.monthly,
+          quarterlyExisting: nextFilingMaps.quarterly,
+          compExisting: nextFilingMaps.composition,
         });
+        setRecentLogs(cleanedResLogs);
+        if (cleanedResLogs.length < rawResLogs.length) {
+          api.saveAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY, cleanedResLogs).catch(() => {});
+        }
+        if (res.checkedToMs > 0) setMailCursorMs(res.checkedToMs);
         setScanSummary({
           returnsUpdated: res.returnsUpdated,
           challansLogged: res.challansLogged,
           scannedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          scanMode: res.scanMode,
         });
 
         queryClient.invalidateQueries();
@@ -246,8 +266,9 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
           const litPart = res.litUpdated > 0 ? `, ${res.litUpdated} Notice/Appeal Update(s)` : '';
           const regPart = res.regUpdated > 0 ? `, ${res.regUpdated} Reg Update(s)` : '';
           const gstr10Part = res.gstr10Created > 0 ? `, ${res.gstr10Created} GSTR-10 Work Task(s)` : '';
+          const modeLabel = res.scanMode === 'incremental' ? 'Incremental scan' : `Full ${lookbackDays}d scan`;
           toast.success(
-            `Scan complete: ${pendingCnt} Pending Review, ${res.returnsUpdated} Return(s), ${res.challansLogged} Challan(s)${litPart}${regPart}${gstr10Part} auto-synced.`
+            `${modeLabel} complete: ${pendingCnt} Pending Review, ${res.returnsUpdated} Return(s), ${res.challansLogged} Challan(s)${litPart}${regPart}${gstr10Part} auto-synced.`
           );
         } else if (res.returnsUpdated > 0 || res.challansLogged > 0 || res.regUpdated > 0 || res.gstr10Created > 0 || res.litUpdated > 0) {
           toast.success(
@@ -278,11 +299,21 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
     let cancelled = false;
     loadBaseData().then(async ({ cList, lList }) => {
       if (cancelled) return;
+      const loadedSettings = await loadGoogleVaultSettings().catch(() => getGoogleVaultSettingsLocal());
+      if (cancelled) return;
+      const latestCursor = Math.max(
+        getLastMailCheckedCursorLocal().timestamp,
+        Number(loadedSettings.lastMailCheckedAt || 0)
+      );
+      if (latestCursor > 0) setMailCursorMs(latestCursor);
+
       if (!getGoogleAccessToken()) {
         await ensureFreshGoogleSlot('primary').catch(() => null);
       }
       if (cancelled) return;
-      if (getGoogleAccessToken() && hasGoogleScope('gmail.readonly')) {
+      // Avoid redundant Gmail hit if App-Open Watcher already checked < 2 minutes ago
+      const recentlyChecked = latestCursor > 0 && Date.now() - latestCursor < 120_000;
+      if (!recentlyChecked && getGoogleAccessToken() && hasGoogleScope('gmail.readonly')) {
         scanGstMailboxAndSyncReturns({
           clients: cList,
           litigation: lList,
@@ -290,14 +321,37 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
           includeAllMail,
           autoApplyReturns: getGoogleVaultSettingsLocal().autoSyncReturnMails ?? true,
         })
-          .then(res => {
+          .then(async res => {
             if (cancelled) return;
+            const [mMap, qMap, cMap] = await Promise.all([
+              api.getAppData('clientify_monthly_filing_v3').catch(() => ({})),
+              api.getAppData('clientify_quarterly_filing_v3').catch(() => ({})),
+              api.getAppData('clientify_composition_filing_v3').catch(() => ({})),
+            ]);
+            if (cancelled) return;
+            const nextFilingMaps = {
+              monthly: mMap && typeof mMap === 'object' ? mMap : {},
+              quarterly: qMap && typeof qMap === 'object' ? qMap : {},
+              composition: cMap && typeof cMap === 'object' ? cMap : {},
+            };
+            setFilingMaps(nextFilingMaps);
             setQueueItems(dedupeNoticeQueueItems(res.queueItems));
-            setRecentLogs(dedupeReturnChallanLogList(Array.isArray(res.recentLogs) ? res.recentLogs.filter(Boolean) : []));
+            const rawResLogs = Array.isArray(res.recentLogs) ? res.recentLogs.filter(Boolean) : [];
+            const cleanedResLogs = cleanDailyReturnFiledLogs(rawResLogs, Date.now(), {
+              monthlyExisting: nextFilingMaps.monthly,
+              quarterlyExisting: nextFilingMaps.quarterly,
+              compExisting: nextFilingMaps.composition,
+            });
+            setRecentLogs(cleanedResLogs);
+            if (cleanedResLogs.length < rawResLogs.length) {
+              api.saveAppData(CHALLAN_AND_RETURN_MAIL_LOG_KEY, cleanedResLogs).catch(() => {});
+            }
+            if (res.checkedToMs > 0) setMailCursorMs(res.checkedToMs);
             setScanSummary({
               returnsUpdated: res.returnsUpdated,
               challansLogged: res.challansLogged,
               scannedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              scanMode: res.scanMode,
             });
             if (res.returnsUpdated > 0 || res.challansLogged > 0) {
               toast.success(
@@ -751,6 +805,14 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                     ? 'Refreshing Gmail Session...'
                     : 'Gmail Inbox Permission Required'}
               </span>
+              {mailCursorMs > 0 && (
+                <span
+                  className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300"
+                  title="Next scan checks strictly from this timestamp onwards until current time"
+                >
+                  Synced till: {new Date(mailCursorMs).toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                </span>
+              )}
               {vaultSettings.lastWebhookSyncAt && (
                 <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300">
                   24x7 Cloud Watch: {new Date(vaultSettings.lastWebhookSyncAt).toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
@@ -813,12 +875,25 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
             <button
               type="button"
               disabled={isScanning}
-              onClick={() => handleScanMailbox(false)}
+              onClick={() => handleScanMailbox(false, false)}
               className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition-all flex items-center gap-2 cursor-pointer disabled:opacity-60"
+              title="Check mails from last synced timestamp up to now"
             >
               <FaIcon className={`fas ${isScanning ? 'fa-circle-notch fa-spin' : 'fa-sync-alt'}`} />
-              <span>{isScanning ? 'Scanning Gmail...' : 'Auto Scan Gmail'}</span>
+              <span>{isScanning ? 'Scanning Gmail...' : mailCursorMs > 0 ? 'Check New Mails' : 'Auto Scan Gmail'}</span>
             </button>
+
+            {mailCursorMs > 0 && (
+              <button
+                type="button"
+                disabled={isScanning}
+                onClick={() => handleScanMailbox(false, true)}
+                className="h-10 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
+                title={`Force full scan across Last ${lookbackDays} Days`}
+              >
+                Full {lookbackDays}d
+              </button>
+            )}
 
             {onViewChange && (
               <button
@@ -946,19 +1021,23 @@ export const NoticeMailInbox: React.FC<NoticeMailInboxProps> = ({ onViewChange }
                   <option value="REG_EVENTS">Registration / Cancel ({returnTypeCounts.REG_EVENTS})</option>
                 </select>
                 <label
-                  className="h-9 px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center gap-2 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
-                  title="Automatically hide Challan Paid rows once GSTR-3B / CMP-08 is Filed for that period"
-                >
-                  <input
-                    type="checkbox"
-                    checked={autoHideFiledChallans}
-                    onChange={e => handleToggleAutoHideFiledChallans(e.target.checked)}
-                    className="rounded border-slate-300 text-emerald-600"
-                  />
-                  <span>
-                    Hide Filed Challans{hiddenFiledChallanCount > 0 ? ` (${hiddenFiledChallanCount})` : ''}
-                  </span>
-                </label>
+                  className={`h-9 px-3 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 cursor-pointer ${
+                autoHideFiledChallans
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+              }`}
+              title="Paid Challans stay visible cleanly while Return Filed entries auto-clean daily; check to hide Paid Challans once return is filed"
+            >
+              <input
+                type="checkbox"
+                checked={autoHideFiledChallans}
+                onChange={e => handleToggleAutoHideFiledChallans(e.target.checked)}
+                className="rounded border-slate-300 text-emerald-600"
+              />
+              <span>
+                Hide Filed Challans{hiddenFiledChallanCount > 0 ? ` (${hiddenFiledChallanCount})` : ''}
+              </span>
+            </label>
                 {recentLogs.length > 0 && (
                   <button
                     type="button"

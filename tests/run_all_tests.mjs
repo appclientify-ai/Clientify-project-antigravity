@@ -16,17 +16,27 @@ import {
   addMonthsToIsoDate,
   buildGstMailSemanticKey,
   buildGstr10CancellationWorkTask,
+  buildIncrementalGmailDateFilter,
   buildLitigationEmailMergedRecord,
   buildReturnLogSemanticKey,
+  cleanDailyReturnFiledLogs,
+  computeGstr9EnrollmentPlan,
   dedupeReturnChallanLogList,
+  evaluateFyTurnoverApplicability,
   extractGstEmailPeriod,
+  formatInrTurnoverCompact,
+  getClientEligibleTurnoverFys,
+  makeGstr9FyConfigKey,
   mergeContiguousHistory,
   normalizeGstFinancialYear,
   parseGstEmailMessage,
   parseGstJurisdiction,
+  parseGstTurnoverFromPortalText,
   parseLitigationDocumentText,
+  resolveFyTurnoverEligibility,
   resolveGstRegistrationSyncUpsert,
   resolveLitigationEmailSyncPlan,
+  shouldRunAppOpenMailWatch,
 } from '../shared/gstPortalParser.js';
 import {
   buildGoogleAppsScriptSource,
@@ -48,7 +58,9 @@ import { mapReturnFilingDetails, parseLitigationPdf } from '../backend/src/contr
 import {
   ayToFy,
   buildItPdfPasswordCandidates,
+  extractAadhaarLinkStatus,
   inferItCategoryFromPan,
+  inferNatureAndEmploymentFromItr,
   parseItAuditFormText,
   parseItFiledFormsMultiFy,
   parseItFiledReturnsMultiAy,
@@ -2050,8 +2062,9 @@ assert.ok(
   syncModalSrc.includes('previousNoticeDriveId') &&
   syncModalSrc.includes('driveArchivedCount') &&
   litDocVaultSrc.includes('handleSyncActiveDocToDrive') &&
-  dashboardSrc.includes('runBackgroundWatch'),
-  'Notice Sync modal, Document viewer, and Dashboard must support Drive Notice/Order archiving and background Gmail watch'
+  dashboardSrc.includes('runAppOpenWatch') &&
+  dashboardSrc.includes('shouldRunAppOpenMailWatch'),
+  'Notice Sync modal, Document viewer, and Dashboard must support Drive Notice/Order archiving and app-open incremental Gmail watch'
 );
 
 // 21) 24x7 Google Apps Script 10-min webhook: Return/Challan auto-update + Notice/Order manual review queue
@@ -3177,8 +3190,16 @@ assert.ok(
 assert.ok(
   itReturnSrc.includes('Upload ITR Copy (Manual PDF)') &&
   itReturnSrc.includes('Upload Computation (PDF / Excel)') &&
+  itReturnSrc.includes('Replace ITR Copy (Manual PDF)') &&
+  itReturnSrc.includes('Remove ITR Copy') &&
+  itReturnSrc.includes('Replace Computation (PDF / Excel)') &&
+  itReturnSrc.includes('Remove Computation') &&
+  !itReturnSrc.includes('title="Replace ITR PDF"') &&
+  !itReturnSrc.includes('title="Remove ITR PDF"') &&
+  !itReturnSrc.includes('title="Replace Computation"') &&
+  !itReturnSrc.includes('title="Remove Computation"') &&
   !itReturnSrc.includes("if (getGoogleDriveAccessToken() && hasGoogleDriveScope('drive.file'))"),
-  'ITRReturn 3-dot menu must expose manual ITR & Computation uploads with server-hydrated Drive archival'
+  'ITRReturn must keep ITR/Computation Replace & Remove inside 3-dot menu cleanly without direct inline row buttons'
 );
 assert.ok(
   itMailSyncSrc.includes('archiveItDocToGoogleVault') &&
@@ -5418,6 +5439,993 @@ assert.equal(batchNotice54?.createAppealOnDemand, false, 'Must not queue duplica
 assert.ok(
   /relief in appeal/i.test(String(batchNotice54?.record.remarks || '')),
   'Same-batch shifted Notice must include Relief in Appeal in remarks'
+);
+
+// 55. Slow non-hanging Income Tax e-Portal Login + GSTIN Search Auto-Type across Extension & UI
+const bgSrc55 = fs.readFileSync(path.join(rootDir, 'chrome-extension/background.js'), 'utf8');
+const contentSrc55 = fs.readFileSync(path.join(rootDir, 'chrome-extension/content_clientify.js'), 'utf8');
+const extSyncSrc55 = fs.readFileSync(path.join(rootDir, 'services/extensionPasswordSync.ts'), 'utf8');
+assert.ok(
+  bgSrc55.includes('scheduleDebouncedScan') &&
+    bgSrc55.includes('__clyPortalAutoFilling') &&
+    bgSrc55.includes('__clyItFillInProgress') &&
+    bgSrc55.includes('activeItFillTabKeys') &&
+    bgSrc55.includes('waitSpinnersClear') &&
+    bgSrc55.includes('typeSlowly') &&
+    bgSrc55.includes('waitEnabledContinueBtn') &&
+    bgSrc55.includes('__clyItPwdContinueClickedVer') &&
+    bgSrc55.includes('logoutItPortalProperly') &&
+    bgSrc55.includes('findUncheckedSecureBox'),
+  'Income Tax login must pause MutationObserver during autofill, wait for Angular spinners, type slowly char-by-char, toggle Secure Access checkbox wrapper, and prevent duplicate concurrent fills'
+);
+assert.ok(
+  bgSrc55.includes("const GST_SEARCH_TP_URL = 'https://services.gst.gov.in/services/searchtp'") &&
+    bgSrc55.includes("message.action === 'OPEN_GST_SEARCH'") &&
+    bgSrc55.includes('fillGstSearchTaxpayerCleanly') &&
+    bgSrc55.includes("document.getElementById('for_gstin')") &&
+    bgSrc55.includes("document.getElementById('fo-captcha')"),
+  'Extension background must support OPEN_GST_SEARCH to open searchtp, auto-type GSTIN into #for_gstin, and focus CAPTCHA'
+);
+assert.ok(
+  contentSrc55.includes('CLIENTIFY_EXTENSION_OPEN_GST_SEARCH') &&
+    contentSrc55.includes('CLIENTIFY_EXTENSION_GST_SEARCH_ACK') &&
+    extSyncSrc55.includes('export function openGstSearchTaxpayerPage'),
+  'Content bridge & extensionPasswordSync must expose openGstSearchTaxpayerPage with ACK + fallback'
+);
+for (const relFile of [
+  'components/GSTDetailModal.tsx',
+  'components/LitigationDetailModal.tsx',
+  'components/GSTReturnFetchModal.tsx',
+  'pages/ClientHub/GstMasterPortfolio.tsx',
+  'pages/Clientform/GSTClientFormModal.tsx',
+  'pages/Miscellaneous/GSTRegistration.tsx',
+  'pages/Compliance/AnnualReturns/GSTR4.tsx',
+  'pages/Compliance/AnnualReturns/GSTR9_9C.tsx',
+  'pages/Compliance/GSTReturn/CompositionFiling.tsx',
+  'pages/Compliance/GSTReturn/MonthlyFiling.tsx',
+  'pages/Compliance/GSTReturn/QuarterlyFiling.tsx',
+  'pages/Compliance/ITAudit/TAXAudit.tsx',
+]) {
+  const fTxt = fs.readFileSync(path.join(rootDir, relFile), 'utf8');
+  assert.ok(
+    fTxt.includes('openGstSearchTaxpayerPage') && !fTxt.includes("window.open('https://services.gst.gov.in/services/searchtp'"),
+    `${relFile} must route GSTIN Search through shared openGstSearchTaxpayerPage helper`
+  );
+}
+
+// 56. Add New Income Tax Client Modal must expose direct IT Portal Profile Fetch (Profile Only + Auto-Apply)
+const itFormSrc56 = fs.readFileSync(path.join(rootDir, 'pages/Clientform/ITClientFormModal.tsx'), 'utf8');
+const itAutoFetchSrc56 = fs.readFileSync(path.join(rootDir, 'components/ITAutoFetchPanel.tsx'), 'utf8');
+assert.ok(
+  itFormSrc56.includes('Fetch Profile (IT Portal)') &&
+    itFormSrc56.includes('Fetch Profile') &&
+    itFormSrc56.includes('defaultMode={autoFetchMode}') &&
+    itFormSrc56.includes('autoStartProfileFetchKey={profileFetchTriggerKey}'),
+  'Add New IT Client modal must render direct Fetch Profile (IT Portal) buttons and wire portal mode into ITAutoFetchPanel'
+);
+assert.ok(
+  itAutoFetchSrc56.includes('Fetch Profile Only (Portal)') &&
+    itAutoFetchSrc56.includes("stepMode: isProfileOnly ? 'profile' : 'all'") &&
+    itAutoFetchSrc56.includes('autoApplyOnExtResultRef'),
+  'ITAutoFetchPanel must support Profile-Only portal fetch and auto-apply extracted profile to form'
+);
+
+// 57. IT Portal Profile Extraction: Legal Name (First/Middle/Last), Father's Name (curly/straight), Aadhaar Link Status, Bank Details & Latest ITR Form
+const aadhaarYes57 = extractAadhaarLinkStatus('PAN ABCDE1234F | Link Aadhaar Status: Linked | Aadhaar Number: XXXX XXXX 7890');
+assert.equal(aadhaarYes57.aadhaarLinked, true);
+assert.equal(aadhaarYes57.aadhaarStatus, 'Linked');
+assert.equal(aadhaarYes57.aadhaarNumber, 'XXXX XXXX 7890');
+
+const aadhaarNo57 = extractAadhaarLinkStatus('Link Aadhaar Status: Not Linked | Link Aadhaar to keep PAN operative');
+assert.equal(aadhaarNo57.aadhaarLinked, false);
+assert.equal(aadhaarNo57.aadhaarStatus, 'Not Linked');
+
+const parsedProfileText57 = parseItrDocumentText(
+  `Personal Details\nFirst Name\nEdit\nNARENDRA\nMiddle Name\nKUMAR\nLast Name\nSRIVASTAVA\nFather’s Name\nEdit\nMAHENDRA PRASAD SRIVASTAVA\nDate of Birth: 15/08/1982\nLink Aadhaar Status\nLinked\nAadhaar Number: XXXX XXXX 4321\nValidated Bank Accounts\nHDFC BANK LTD\nAccount Number: XXXXXXXX5678\nIFSC Code: HDFC0001234\nNominated for Refund`
+);
+assert.equal(parsedProfileText57.legalName, 'NARENDRA KUMAR SRIVASTAVA', 'Must join First/Middle/Last Name cleanly even with Edit label noise');
+assert.equal(parsedProfileText57.fatherName, 'MAHENDRA PRASAD SRIVASTAVA', 'Must extract Father Name even with curly apostrophe & Edit noise');
+assert.equal(parsedProfileText57.aadhaarLinked, true);
+assert.equal(parsedProfileText57.aadhaarStatus, 'Linked');
+assert.equal(parsedProfileText57.aadhaarNumber, 'XXXX XXXX 4321');
+assert.equal(parsedProfileText57.bankDetails?.bankName, 'HDFC BANK LTD', 'Must ignore Validated Bank Accounts header and pick real Bank Name');
+assert.equal(parsedProfileText57.bankDetails?.accountNo, 'XXXXXXXX5678', 'Must extract masked Bank Account Number');
+assert.equal(parsedProfileText57.bankDetails?.ifsc, 'HDFC0001234', 'Must extract Bank IFSC');
+
+let normRes57 = null;
+await normalizeItSyncPayload(
+  {
+    body: {
+      extracted: {
+        pan: 'ABCDE1234F',
+        profileText: `First Name: RAJESH\nMiddle Name: -\nLast Name: VERMA\nFather’s Name\nSURESH CHANDRA VERMA\nDate of Birth: 10/05/1985\nLink Aadhaar Status: Linked\nAadhaar: XXXX XXXX 9012`,
+        bankText: `Added Bank Accounts\nSTATE BANK OF INDIA\nAccount No: XXXXXXX8910\nIFSC: SBIN0004567\nNominated for Refund`,
+        filedReturns: [
+          { assessmentYear: '2025-26', itrForm: 'ITR-3', acknowledgementNo: '451234567890123', filingDate: '2025-07-28' },
+        ],
+      },
+      fallbackInput: { pan: 'ABCDE1234F' },
+    },
+  },
+  {
+    status: () => ({
+      json: (d) => {
+        normRes57 = d;
+        return d;
+      },
+    }),
+  }
+);
+assert.equal(normRes57?.data?.profile?.legalName, 'RAJESH VERMA', 'Backend normalizer must build clean Legal Name ignoring placeholder hyphen');
+assert.equal(normRes57?.data?.profile?.fatherName, 'SURESH CHANDRA VERMA');
+assert.equal(normRes57?.data?.profile?.aadhaarLinked, true);
+assert.equal(normRes57?.data?.profile?.aadhaarStatus, 'Linked');
+assert.equal(normRes57?.data?.profile?.aadhaarNumber, 'XXXX XXXX 9012');
+assert.equal(normRes57?.data?.profile?.itrForm, 'ITR-3', 'Profile summary must record latest ITR Form Type from View Filed Returns');
+assert.equal(normRes57?.data?.profile?.bankDetails?.bankName, 'STATE BANK OF INDIA');
+assert.equal(normRes57?.data?.profile?.bankDetails?.accountNo, 'XXXXXXX8910');
+assert.equal(normRes57?.data?.profile?.bankDetails?.ifsc, 'SBIN0004567');
+
+const bgSrc57 = fs.readFileSync(path.join(rootDir, 'chrome-extension/background.js'), 'utf8');
+const itDetailSrc57 = fs.readFileSync(path.join(rootDir, 'components/ITDetailModal.tsx'), 'utf8');
+const itPortfolioSrc57 = fs.readFileSync(path.join(rootDir, 'pages/ClientHub/ItMasterPortfolio.tsx'), 'utf8');
+assert.ok(
+  bgSrc57.includes('if (stepsCfg.returns || stepsCfg.profile)') &&
+    bgSrc57.includes('if (stepsCfg.returns) {') &&
+    bgSrc57.includes('aadhaarStatus') &&
+    bgSrc57.includes('bankText'),
+  'Extension must run lightweight View Filed Returns summary for ITR Form Type even in Profile-Only mode and capture Aadhaar + Bank'
+);
+assert.ok(
+  itDetailSrc57.includes('Aadhaar-PAN Link') &&
+    itDetailSrc57.includes('Primary Refund Bank') &&
+    itPortfolioSrc57.includes('ITR Form') &&
+    !itPortfolioSrc57.includes('Aadhaar Linked') &&
+    !itPortfolioSrc57.includes('🏦 '),
+  'ITDetailModal must render Aadhaar link status & Bank summary, while ItMasterPortfolio stays clean without Bank/Aadhaar badges under Name/ITR Form'
+);
+
+// 58. Standalone Name label, Aadhaar-vs-Bank guard, Filed ITR JSON Father Name extraction & ITR -> Nature of Income + Employment Sector auto-selection
+const parsedStandaloneName58 = parseItrDocumentText(
+  `Personal Details\nName\nABHAY KESHARWANI\nPAN\nABCDE1234F\nLink Aadhaar Status\nLinked\nAadhaar\nXXXXXXXX6568\nMy Bank Account`
+);
+assert.equal(parsedStandaloneName58.legalName, 'ABHAY KESHARWANI', 'Must extract Legal Name after standalone "Name" line');
+assert.equal(parsedStandaloneName58.aadhaarLinked, true);
+assert.equal(parsedStandaloneName58.aadhaarNumber, 'XXXXXXXX6568');
+assert.equal(parsedStandaloneName58.bankDetails, undefined, 'Must NOT confuse My Profile Aadhaar XXXXXXXX6568 with Bank Account');
+
+assert.deepEqual(inferNatureAndEmploymentFromItr('ITR-3', '', 'Individual'), {
+  natureOfWork: 'Business/Profession',
+  employmentType: 'N/A',
+});
+assert.deepEqual(inferNatureAndEmploymentFromItr('ITR-4', '', 'Individual'), {
+  natureOfWork: 'Business/Profession',
+  employmentType: 'N/A',
+});
+assert.deepEqual(inferNatureAndEmploymentFromItr('ITR-2', '', 'Individual'), {
+  natureOfWork: 'Capital Gains',
+  employmentType: 'N/A',
+});
+assert.deepEqual(inferNatureAndEmploymentFromItr('ITR-1', 'Central Govt Pension', 'Individual'), {
+  natureOfWork: 'Salaried',
+  employmentType: 'Pensioner',
+});
+assert.deepEqual(inferNatureAndEmploymentFromItr('ITR-1', '', 'Individual'), {
+  natureOfWork: 'Salaried',
+  employmentType: 'Private',
+});
+
+let normRes58 = null;
+await normalizeItSyncPayload(
+  {
+    body: {
+      extracted: {
+        pan: 'ABCDE1234F',
+        profileText: `My Profile\nName\nABHAY KESHARWANI\nLink Aadhaar Status\nLinked\nAadhaar Number\nXXXXXXXX6568`,
+        aadhaarStatus: 'Linked',
+        aadhaarNumber: 'XXXXXXXX6568',
+        bankDetails: { bankName: '', accountNo: 'XXXXXXXX6568', ifsc: '' },
+        filedReturns: [{ assessmentYear: '2025-26', itrForm: 'ITR-3' }],
+        filedItrJsonText: JSON.stringify({
+          ITR: {
+            ITR3: {
+              PartA_GEN1: {
+                PersonalInfo: {
+                  AssesseeName: { FirstName: 'ABHAY', SurNameOrOrgName: 'KESHARWANI' },
+                  PAN: 'ABCDE1234F',
+                  FatherName: 'RAMESH CHANDRA KESHARWANI',
+                },
+              },
+              Refund: {
+                BankAccountDtls: {
+                  AddtnlBankDetails: [
+                    { IFSCCode: 'SBIN0001234', BankName: 'STATE BANK OF INDIA', BankAccountNo: '30123456789' },
+                  ],
+                },
+              },
+            },
+          },
+        }),
+      },
+      fallbackInput: { pan: 'ABCDE1234F' },
+    },
+  },
+  {
+    status: () => ({
+      json: (d) => {
+        normRes58 = d;
+        return d;
+      },
+    }),
+  }
+);
+assert.equal(normRes58?.data?.profile?.legalName, 'ABHAY KESHARWANI');
+assert.equal(normRes58?.data?.profile?.fatherName, 'RAMESH CHANDRA KESHARWANI', 'Must recover Father Name from filed ITR JSON when My Profile lacks it');
+assert.equal(normRes58?.data?.profile?.bankDetails?.ifsc, 'SBIN0001234', 'Must drop fake Aadhaar bankDetails and fall back to ITR JSON BankAccountDtls');
+assert.equal(normRes58?.data?.profile?.bankDetails?.accountNo, '30123456789');
+assert.equal(normRes58?.data?.profile?.natureOfWork, 'Business/Profession');
+assert.equal(normRes58?.data?.profile?.employmentType, 'N/A');
+
+const parsedDeclFather58 = parseItrDocumentText(
+  `Verification\nI, ABHAY KESHARWANI son/ daughter of RAMESH CHANDRA KESHARWANI solemnly declare that to the best of my knowledge\nFiling Date : Aug 4, 2026`
+);
+assert.equal(parsedDeclFather58.fatherName, 'RAMESH CHANDRA KESHARWANI', 'Must parse Verification "son/ daughter of ... solemnly declare" Father Name');
+assert.equal(parsedDeclFather58.filingDate, '2026-08-04', 'Must parse US/e-Portal month-first date "Aug 4, 2026"');
+
+const itrFormDoc58 = new jsPDF();
+itrFormDoc58.text('FORM ITR-3', 10, 15);
+itrFormDoc58.text('Name: ABHAY KESHARWANI', 10, 25);
+itrFormDoc58.text('PAN: DXHPK1579M', 10, 35);
+itrFormDoc58.text('I, ABHAY KESHARWANI son/ daughter of RAMESH CHANDRA KESHARWANI solemnly declare', 10, 45);
+const itrFormPdfB6458 = itrFormDoc58.output('datauristring');
+let normFormPdf58 = null;
+await normalizeItSyncPayload(
+  {
+    body: {
+      extracted: {
+        pan: 'DXHPK1579M',
+        profileText: `Name\nABHAY KESHARWANI`,
+        itrFormPdfBase64: itrFormPdfB6458,
+        itrFormPdfFileName: 'ITR3_Form.pdf',
+      },
+      fallbackInput: { pan: 'DXHPK1579M' },
+    },
+  },
+  {
+    status: () => ({
+      json: (d) => {
+        normFormPdf58 = d;
+        return d;
+      },
+    }),
+  }
+);
+assert.equal(normFormPdf58?.data?.profile?.fatherName, 'RAMESH CHANDRA KESHARWANI', 'Must recover Father Name from Download Form PDF fallback');
+
+const bgSrc58 = fs.readFileSync(path.join(rootDir, 'chrome-extension/background.js'), 'utf8');
+const itFormSrc58 = fs.readFileSync(path.join(rootDir, 'pages/Clientform/ITClientFormModal.tsx'), 'utf8');
+const itSyncModalSrc58 = fs.readFileSync(path.join(rootDir, 'components/ITPortalSyncModal.tsx'), 'utf8');
+const itAutoFetchSrc58 = fs.readFileSync(path.join(rootDir, 'components/ITAutoFetchPanel.tsx'), 'utf8');
+assert.ok(
+  bgSrc58.includes('captureItJsonDownload') &&
+    bgSrc58.includes('isOnBankPageCheck') &&
+    bgSrc58.includes('isOnFiledReturnsDom') &&
+    bgSrc58.includes('__clyItCapturedProfilePayloads') &&
+    bgSrc58.includes('formTargetsByAy') &&
+    bgSrc58.includes('itrFormPdfBase64'),
+  'Extension must capture Filed ITR JSON, Form PDF fallback, verify strict Bank & View Filed Returns DOM navigation, and capture passive XHR profile payloads'
+);
+assert.ok(
+  itFormSrc58.includes('inferNatureAndEmploymentFromItr') &&
+    itFormSrc58.includes('handleItrFormChange') &&
+    itSyncModalSrc58.includes('inferNatureAndEmploymentFromItr') &&
+    itAutoFetchSrc58.includes('employmentType') &&
+    !itFormSrc58.includes('<span>🔍</span>') &&
+    !itAutoFetchSrc58.includes('Profile + ITRs') &&
+    !itSyncModalSrc58.includes('Single Step (Open Tab)'),
+  'Frontend ITClientFormModal, ITPortalSyncModal, and ITAutoFetchPanel must auto-select Nature of Income & Employment Sector from ITR Form without duplicate Fetch buttons'
+);
+
+// 59. Action-gated Gmail Notice retention (never auto-remove before action) & daily Return Filed cleanup keeping Paid Challans
+const nowMs59 = Date.parse('2026-12-22T02:15:00+05:30');
+const cleanedLogs59 = cleanDailyReturnFiledLogs(
+  [
+    {
+      id: 'ret_yesterday',
+      mailId: 'm_ret_yest',
+      emailType: 'RETURN_FILED',
+      gstin: '09LAXMI1234F1Z5',
+      returnType: 'GSTR-3B',
+      periodLabel: 'November',
+      appliedToModule: 'Monthly GSTR-3B -> Filed',
+      syncedAt: '2026-12-21T18:30:00+05:30',
+    },
+    {
+      id: 'ret_today',
+      mailId: 'm_ret_today',
+      emailType: 'RETURN_FILED',
+      gstin: '09LAXMI1234F1Z5',
+      returnType: 'GSTR-1',
+      periodLabel: 'November',
+      appliedToModule: 'Monthly GSTR-1 -> Filed',
+      syncedAt: '2026-12-22T00:30:00+05:30',
+    },
+    {
+      id: 'chal_old',
+      mailId: 'm_chal_old',
+      emailType: 'CHALLAN_PAID',
+      gstin: '09LAXMI1234F1Z5',
+      returnType: 'Challan Paid',
+      cpin: '26120900112233',
+      periodLabel: 'November',
+      appliedToModule: 'Monthly Return -> Challan Paid',
+      syncedAt: '2026-12-10T11:00:00+05:30',
+    },
+  ],
+  nowMs59
+);
+assert.equal(cleanedLogs59.length, 2, 'Daily clean must remove previous-day RETURN_FILED entries once updated');
+assert.ok(!cleanedLogs59.some((l) => l.mailId === 'm_ret_yest'), 'Yesterday Return Filed log must be cleaned daily');
+assert.ok(cleanedLogs59.some((l) => l.mailId === 'm_ret_today'), 'Same-day Return Filed log must stay visible today');
+assert.ok(cleanedLogs59.some((l) => l.mailId === 'm_chal_old'), 'Paid Challan logs MUST be preserved across days');
+
+const retentionStore59 = [
+  {
+    _id: 'cli_ret_59',
+    name: 'client',
+    createdBy: 'u_ret_59',
+    data: { id: 'cli_ret_59', tradeName: 'SHREE TRADERS', gstProfile: { gstin: '09SHREE1234F1Z5' } },
+  },
+  {
+    _id: 'cfg_59',
+    name: 'app_data_clientify_google_vault_settings_v1',
+    createdBy: 'u_ret_59',
+    data: { autoSyncNewNotices: true },
+  },
+  {
+    _id: 'log_old_59',
+    name: 'app_data_clientify_gst_challan_return_mail_log_v1',
+    createdBy: 'u_ret_59',
+    data: [
+      {
+        id: 'old_r1',
+        mailId: 'm_old_r1',
+        emailType: 'RETURN_FILED',
+        gstin: '09SHREE1234F1Z5',
+        returnType: 'GSTR-1',
+        periodLabel: 'October',
+        appliedToModule: 'Monthly GSTR-1 -> Filed',
+        syncedAt: '2020-01-01T10:00:00.000Z',
+      },
+      {
+        id: 'old_ch1',
+        mailId: 'm_old_ch1',
+        emailType: 'CHALLAN_PAID',
+        gstin: '09SHREE1234F1Z5',
+        returnType: 'Challan Paid',
+        cpin: '20010100001111',
+        periodLabel: 'October',
+        appliedToModule: 'Monthly Return -> Challan Paid',
+        syncedAt: '2020-01-01T10:00:00.000Z',
+      },
+    ],
+  },
+];
+const retentionWebhookRes59 = await processWebhookMessagesForTenant({
+  itemsColl: makeCollectionMock(retentionStore59),
+  litColl: makeCollectionMock([]),
+  userMatches: ['u_ret_59'],
+  creatorId: 'u_ret_59',
+  creatorName: 'tester59',
+  messages: [
+    {
+      id: 'm_new_scn_59',
+      subject: 'Show Cause Notice in Form GST DRC-01 issued for FY 2023-24',
+      bodyText: 'Dear Taxpayer, GSTIN: 09SHREE1234F1Z5. SCN Ref No: ZD0912269998888 issued under Section 73 for FY 2023-24. Due date: 20/01/2027.',
+      internalDate: nowMs59,
+    },
+  ],
+});
+assert.equal(retentionWebhookRes59.queuedLitigationMails, 1, 'Fresh NEW_NOTICE must ALWAYS stay queued for user action even if autoSyncNewNotices was stored true');
+const queueAfter59 = retentionStore59.find((d) => d.name === `app_data_${CLOUD_MAIL_QUEUE_KEY}`);
+assert.equal(queueAfter59?.data?.[0]?.id, 'm_new_scn_59');
+const logAfter59 = retentionStore59.find((d) => d.name === 'app_data_clientify_gst_challan_return_mail_log_v1');
+assert.ok(!logAfter59?.data?.some((l) => l.mailId === 'm_old_r1'), 'Webhook must daily-clean old Return Filed log');
+assert.ok(logAfter59?.data?.some((l) => l.mailId === 'm_old_ch1'), 'Webhook must keep old Paid Challan log untouched');
+
+const syncSvcSrc59 = fs.readFileSync(path.join(rootDir, 'services/gstMailSyncService.ts'), 'utf8');
+const gwsSrc59 = fs.readFileSync(path.join(rootDir, 'services/googleWorkspace.ts'), 'utf8');
+assert.ok(
+  syncSvcSrc59.includes('skipMarkProcessed: true') &&
+    syncSvcSrc59.includes('cleanDailyReturnFiledLogs') &&
+    syncSvcSrc59.includes('rawNoticeMsgsToPersist') &&
+    gwsSrc59.includes('autoHideFiledChallans: false'),
+  'gstMailSyncService must never auto-remove Notices before user action, persist unacted Notices, clean daily Return Filed logs, and keep Paid Challans visible'
+);
+
+// 60. Paid Challan Removed Immediately When Matching Return Filed Arrives
+console.log('Checking paid challan removal upon Return Filed email/status...');
+const novPeriodKey60 = '2025-26_November';
+const decPeriodKey60 = '2025-26_December';
+const todayMs60 = Date.UTC(2025, 11, 20, 6, 0, 0); // 20 Dec 2025 IST morning
+const oldDayMs60 = Date.UTC(2025, 11, 10, 6, 0, 0); // 10 Dec 2025 (10 days ago)
+
+const challanMixLogs60 = [
+  {
+    mailId: 'ch60-c1-nov',
+    emailType: 'CHALLAN_PAID',
+    clientId: 'c60_1',
+    gstin: '09AAAC6001A1Z5',
+    targetModule: 'monthly',
+    fy: '2025-26',
+    periodLabel: 'November',
+    periodKey: novPeriodKey60,
+    syncedAt: oldDayMs60,
+  },
+  {
+    mailId: 'ret60-c1-gstr1-nov',
+    emailType: 'RETURN_FILED',
+    returnType: 'GSTR-1',
+    clientId: 'c60_1',
+    gstin: '09AAAC6001A1Z5',
+    targetModule: 'monthly',
+    fy: '2025-26',
+    periodLabel: 'November',
+    periodKey: novPeriodKey60,
+    appliedToModule: 'monthly',
+    syncedAt: todayMs60,
+  },
+  {
+    mailId: 'ch60-c2-nov',
+    emailType: 'CHALLAN_PAID',
+    clientId: 'c60_2',
+    gstin: '09AAAC6002A1Z5',
+    targetModule: 'monthly',
+    fy: '2025-26',
+    periodLabel: 'November',
+    periodKey: novPeriodKey60,
+    syncedAt: oldDayMs60,
+  },
+  {
+    mailId: 'ret60-c2-3b-nov',
+    emailType: 'RETURN_FILED',
+    returnType: 'GSTR-3B',
+    clientId: 'c60_2',
+    gstin: '09AAAC6002A1Z5',
+    targetModule: 'monthly',
+    fy: '2025-26',
+    periodLabel: 'November',
+    periodKey: novPeriodKey60,
+    appliedToModule: 'monthly',
+    syncedAt: todayMs60,
+  },
+  {
+    mailId: 'ch60-c3-nov',
+    emailType: 'CHALLAN_PAID',
+    clientId: 'c60_3',
+    gstin: '09AAAC6003A1Z5',
+    cpin: '25120500003001',
+    targetModule: 'monthly',
+    fy: '2025-26',
+    periodLabel: 'November',
+    periodKey: novPeriodKey60,
+    syncedAt: oldDayMs60,
+  },
+  {
+    mailId: 'ch60-c3-dec',
+    emailType: 'CHALLAN_PAID',
+    clientId: 'c60_3',
+    gstin: '09AAAC6003A1Z5',
+    cpin: '25121000003002',
+    targetModule: 'monthly',
+    fy: '2025-26',
+    periodLabel: 'December',
+    periodKey: decPeriodKey60,
+    syncedAt: oldDayMs60,
+  },
+  {
+    mailId: 'ch60-c4-qrmp-nov',
+    emailType: 'CHALLAN_PAID',
+    clientId: 'c60_4',
+    gstin: '09AAAC6004A1Z5',
+    targetModule: 'quarterly',
+    fy: '2025-26',
+    periodLabel: 'November',
+    periodKey: decPeriodKey60,
+    syncedAt: oldDayMs60,
+  },
+  {
+    mailId: 'ch60-c5-cmp08-dec',
+    emailType: 'CHALLAN_PAID',
+    clientId: 'c60_5',
+    gstin: '09AAAC6005A1Z5',
+    targetModule: 'composition',
+    fy: '2025-26',
+    periodLabel: 'December',
+    periodKey: decPeriodKey60,
+    syncedAt: oldDayMs60,
+  },
+];
+
+const cleanedMix60 = cleanDailyReturnFiledLogs(challanMixLogs60, todayMs60, {
+  monthlyExisting: {
+    [novPeriodKey60]: {
+      c60_1: { r1: 'Filed', r3b: 'Pending' },
+      c60_2: { r3b: 'Filed' },
+      c60_3: { r3b: 'Filed' },
+    },
+    [decPeriodKey60]: {
+      c60_3: { r3b: 'Challan Paid' },
+    },
+  },
+  quarterlyExisting: {
+    [decPeriodKey60]: {
+      c60_4: { r3b: 'Filed' },
+    },
+  },
+  compExisting: {
+    [decPeriodKey60]: {
+      c60_5: { cmp08: 'Filed' },
+    },
+  },
+});
+
+const ids60 = new Set(cleanedMix60.map((x) => x.mailId));
+assert.strictEqual(ids60.has('ch60-c1-nov'), true, 'Unfiled Nov challan with only GSTR-1 filed must remain');
+assert.strictEqual(ids60.has('ret60-c1-gstr1-nov'), true, 'Today GSTR-1 RETURN_FILED stays for today');
+assert.strictEqual(ids60.has('ch60-c2-nov'), false, 'Nov challan must be removed when GSTR-3B RETURN_FILED arrives');
+assert.strictEqual(ids60.has('ret60-c2-3b-nov'), true, 'Today GSTR-3B RETURN_FILED stays for today');
+assert.strictEqual(ids60.has('ch60-c3-nov'), false, 'Old Nov challan must be removed when monthlyExisting r3b is Filed');
+assert.strictEqual(ids60.has('ch60-c3-dec'), true, 'Pending Dec challan for c3 must NOT be removed by Nov GSTR-3B Filed');
+assert.strictEqual(ids60.has('ch60-c4-qrmp-nov'), false, 'QRMP Nov challan must be removed when Q3 Dec GSTR-3B is Filed');
+assert.strictEqual(ids60.has('ch60-c5-cmp08-dec'), false, 'CMP-08 challan must be removed when cmp08 is Filed');
+
+const challanWebhookStore60 = new Map();
+const challanWebhookItemsColl60 = {
+  find(query = {}) {
+    if (query?.name === 'client') {
+      return {
+        async toArray() {
+          return [{
+            _id: 'c60_e2e',
+            name: 'client',
+            data: {
+              id: 'c60_e2e',
+              legalName: 'Challan Removal Traders',
+              tradeName: 'Challan Removal Traders',
+              regType: 'Regular',
+              filingFreq: 'Monthly',
+              gstProfile: { gstin: '09AAACH6099A1Z5' },
+            },
+          }];
+        },
+      };
+    }
+    return { async toArray() { return []; } };
+  },
+  async findOne(query = {}) {
+    const keyName = query?.name || query?._id || query?.key;
+    if (!keyName || !challanWebhookStore60.has(keyName)) return null;
+    return { _id: keyName, name: keyName, data: challanWebhookStore60.get(keyName) };
+  },
+  async insertOne(doc = {}) {
+    const keyName = doc?.name || doc?._id || doc?.key;
+    if (keyName) challanWebhookStore60.set(keyName, doc.data);
+    return { insertedId: keyName };
+  },
+  async findOneAndUpdate(filter = {}, update = {}) {
+    const keyName = filter?.name || filter?._id || filter?.key;
+    const prev = challanWebhookStore60.get(keyName);
+    let nextData = prev !== undefined ? prev : update?.$setOnInsert?.data;
+    const setObj = update?.$set || {};
+    if (Object.prototype.hasOwnProperty.call(setObj, 'data')) {
+      nextData = setObj.data;
+    } else {
+      nextData = nextData && typeof nextData === 'object' ? { ...nextData } : {};
+      for (const [pathKey, val] of Object.entries(setObj)) {
+        if (!pathKey.startsWith('data.')) continue;
+        const parts = pathKey.slice(5).split('.');
+        let cur = nextData;
+        for (let i = 0; i < parts.length - 1; i++) {
+          if (!cur[parts[i]] || typeof cur[parts[i]] !== 'object') cur[parts[i]] = {};
+          cur = cur[parts[i]];
+        }
+        cur[parts[parts.length - 1]] = val;
+      }
+    }
+    challanWebhookStore60.set(keyName, nextData);
+    return { value: { _id: keyName, name: keyName, data: nextData } };
+  },
+};
+
+await processWebhookMessagesForTenant({
+  itemsColl: challanWebhookItemsColl60,
+  userMatches: ['t_challan_ret_60'],
+  creatorId: 't_challan_ret_60',
+  creatorName: 'Test Admin',
+  messages: [{
+    id: 'msg-ch60-1',
+    from: 'noreply@gst.gov.in',
+    subject: 'GST PMT-06 Challan Payment Confirmation',
+    snippet: 'Challan paid for GSTIN 09AAACH6099A1Z5 for Tax Period November 2025-26 CPIN 25120900012345 Amount Rs. 4500',
+    bodyText: 'Dear Taxpayer, PMT-06 Challan paid for GSTIN 09AAACH6099A1Z5 Tax Period November FY 2025-26 CPIN 25120900012345 Amount Rs. 4500',
+    internalDate: String(Date.now() - 3 * 86400000),
+  }],
+});
+const logAfterChallan60 = challanWebhookStore60.get('app_data_clientify_gst_challan_return_mail_log_v1') || [];
+assert.ok(logAfterChallan60.some((x) => x.mailId === 'msg-ch60-1' && x.emailType === 'CHALLAN_PAID'), 'Step 1: CHALLAN_PAID logged');
+
+await processWebhookMessagesForTenant({
+  itemsColl: challanWebhookItemsColl60,
+  userMatches: ['t_challan_ret_60'],
+  creatorId: 't_challan_ret_60',
+  creatorName: 'Test Admin',
+  messages: [{
+    id: 'msg-ret60-g1',
+    from: 'noreply@gst.gov.in',
+    subject: 'GSTR-1 Successfully Filed for November 2025-26',
+    snippet: 'Your GSTR-1 for GSTIN 09AAACH6099A1Z5 Return Period November 2025-26 has been successfully filed. ARN: AA0912250001234',
+    bodyText: 'Your GSTR-1 for GSTIN 09AAACH6099A1Z5 Return Period November 2025-26 has been successfully filed. ARN: AA0912250001234',
+    internalDate: String(Date.now() - 2 * 86400000),
+  }],
+});
+const logAfterG1_60 = challanWebhookStore60.get('app_data_clientify_gst_challan_return_mail_log_v1') || [];
+assert.ok(logAfterG1_60.some((x) => x.mailId === 'msg-ch60-1' && x.emailType === 'CHALLAN_PAID'), 'Step 2: GSTR-1 filed must keep pending GSTR-3B CHALLAN_PAID');
+
+await processWebhookMessagesForTenant({
+  itemsColl: challanWebhookItemsColl60,
+  userMatches: ['t_challan_ret_60'],
+  creatorId: 't_challan_ret_60',
+  creatorName: 'Test Admin',
+  messages: [{
+    id: 'msg-ret60-3b',
+    from: 'noreply@gst.gov.in',
+    subject: 'GSTR-3B Successfully Filed for November 2025-26',
+    snippet: 'Your GSTR-3B for GSTIN 09AAACH6099A1Z5 Return Period November 2025-26 has been successfully filed. ARN: AA0912250005678',
+    bodyText: 'Your GSTR-3B for GSTIN 09AAACH6099A1Z5 Return Period November 2025-26 has been successfully filed. ARN: AA0912250005678',
+    internalDate: String(Date.now()),
+  }],
+});
+const logAfter3B_60 = challanWebhookStore60.get('app_data_clientify_gst_challan_return_mail_log_v1') || [];
+assert.strictEqual(logAfter3B_60.some((x) => x.mailId === 'msg-ch60-1'), false, 'Step 3: GSTR-3B RETURN_FILED must automatically remove matching CHALLAN_PAID');
+assert.ok(logAfter3B_60.some((x) => x.mailId === 'msg-ret60-3b' && x.emailType === 'RETURN_FILED'), 'Step 3: Today GSTR-3B RETURN_FILED remains visible');
+
+// 61. App-Open Incremental Gmail Cursor & Idle-Sleep Watcher
+console.log('Checking app-open incremental Gmail cursor & idle watcher cadence...');
+const baseCursorMs61 = Date.UTC(2026, 11, 22, 10, 0, 0);
+const firstEverFilter61 = buildIncrementalGmailDateFilter({
+  lookbackDays: 45,
+  lastCheckedAtMs: 0,
+  nowMs: baseCursorMs61,
+});
+assert.strictEqual(firstEverFilter61.mode, 'full', 'First run uses lookback window');
+assert.strictEqual(firstEverFilter61.dateExpr, 'newer_than:45d');
+
+const nextDayOpenMs61 = baseCursorMs61 + 14 * 3600 * 1000; // opened 14 hrs later
+const incFilter61 = buildIncrementalGmailDateFilter({
+  lookbackDays: 45,
+  lastCheckedAtMs: baseCursorMs61,
+  lastCheckedEmail: 'office@gmail.com',
+  activeEmail: 'office@gmail.com',
+  nowMs: nextDayOpenMs61,
+  overlapSeconds: 120,
+});
+assert.strictEqual(incFilter61.mode, 'incremental', 'Subsequent run uses incremental cursor');
+assert.strictEqual(
+  incFilter61.dateExpr,
+  `after:${Math.floor((baseCursorMs61 - 120_000) / 1000)}`,
+  'Incremental query searches strictly from last checked timestamp minus 120s overlap'
+);
+
+const switchedEmailFilter61 = buildIncrementalGmailDateFilter({
+  lookbackDays: 30,
+  lastCheckedAtMs: baseCursorMs61,
+  lastCheckedEmail: 'old@gmail.com',
+  activeEmail: 'new@gmail.com',
+  nowMs: nextDayOpenMs61,
+});
+assert.strictEqual(switchedEmailFilter61.mode, 'full', 'Mailbox switch falls back to full lookback');
+assert.strictEqual(switchedEmailFilter61.dateExpr, 'newer_than:30d');
+
+const forcedFullFilter61 = buildIncrementalGmailDateFilter({
+  lookbackDays: 90,
+  lastCheckedAtMs: baseCursorMs61,
+  lastCheckedEmail: 'office@gmail.com',
+  activeEmail: 'office@gmail.com',
+  forceFullLookback: true,
+  nowMs: nextDayOpenMs61,
+});
+assert.strictEqual(forcedFullFilter61.mode, 'full');
+assert.strictEqual(forcedFullFilter61.dateExpr, 'newer_than:90d');
+
+// App-Open watcher schedule checks
+assert.strictEqual(
+  shouldRunAppOpenMailWatch({
+    autoWatchEnabled: true,
+    isVisible: false,
+    isIdle: false,
+    sessionCatchupDone: false,
+    nowMs: nextDayOpenMs61,
+    lastCheckedAtMs: baseCursorMs61,
+  }),
+  false,
+  'Hidden/closed tab must NEVER hit Gmail or server'
+);
+assert.strictEqual(
+  shouldRunAppOpenMailWatch({
+    autoWatchEnabled: true,
+    isVisible: true,
+    isIdle: true,
+    sessionCatchupDone: true,
+    nowMs: nextDayOpenMs61,
+    lastCheckedAtMs: baseCursorMs61,
+  }),
+  false,
+  'Idle session must pause background polling so Render can sleep'
+);
+assert.strictEqual(
+  shouldRunAppOpenMailWatch({
+    autoWatchEnabled: true,
+    isVisible: true,
+    isIdle: false,
+    sessionCatchupDone: false,
+    nowMs: baseCursorMs61 + 3 * 60 * 1000, // reopened 3 mins later
+    lastCheckedAtMs: baseCursorMs61,
+  }),
+  true,
+  'Reopening app after closing immediately catches up from lastCheckedAtMs'
+);
+assert.strictEqual(
+  shouldRunAppOpenMailWatch({
+    autoWatchEnabled: true,
+    isVisible: true,
+    isIdle: false,
+    sessionCatchupDone: true,
+    nowMs: baseCursorMs61 + 5 * 60 * 1000, // only 5 mins elapsed while open
+    lastCheckedAtMs: baseCursorMs61,
+  }),
+  false,
+  'Open session must wait full 10 minutes between active polls'
+);
+assert.strictEqual(
+  shouldRunAppOpenMailWatch({
+    autoWatchEnabled: true,
+    isVisible: true,
+    isIdle: false,
+    sessionCatchupDone: true,
+    nowMs: baseCursorMs61 + 10 * 60 * 1000,
+    lastCheckedAtMs: baseCursorMs61,
+  }),
+  true,
+  'Open visible session polls every 10 minutes'
+);
+
+const generatedScript61 = buildGoogleAppsScriptSource({
+  webhookUrl: 'https://example.onrender.com/api/gst/mail-webhook',
+  webhookToken: 'tok_61_abcdef',
+});
+assert.ok(generatedScript61.includes('function disable24x7Triggers()'), 'Generated script exposes disable24x7Triggers helper');
+
+// 62. GSTR-9C N/A Persistence, FY Turnover Eligibility/Parsing, Profile Body Identity & App Sync Guards
+console.log('Checking GSTR-9C persistence, FY turnover fetch/eligibility & audit fixes...');
+assert.strictEqual(resolveFyTurnoverEligibility('2023-07-15', '', '2022-23'), false, 'Pre-registration FY must NOT fetch turnover');
+assert.strictEqual(resolveFyTurnoverEligibility('2023-07-15', '', '2023-24'), true, 'Registration year FY must be eligible');
+assert.strictEqual(resolveFyTurnoverEligibility('2023-07-15', '2024-02-01', '2024-25'), false, 'Cancelled before FY must NOT fetch turnover');
+assert.strictEqual(formatInrTurnoverCompact(18500000), '₹1.85 Cr');
+assert.strictEqual(formatInrTurnoverCompact(4250000), '₹42.50 L');
+
+const parsedTv62 = parseGstTurnoverFromPortalText(
+  [
+    'Annual Aggregate Turnover for FY 2022-23: Rs. 80,00,000',
+    'Annual Aggregate Turnover for FY 2023-24: Rs. 1,85,00,000',
+    'Annual Aggregate Turnover for FY 2024-25: Rs. 6.40 Cr',
+  ].join('\n'),
+  { regDate: '2023-07-15', targetFy: '2024-25' }
+);
+assert.strictEqual(Boolean(parsedTv62.fyTurnovers['2022-23']), false, 'Pre-registration FY 2022-23 turnover excluded cleanly');
+assert.strictEqual(parsedTv62.fyTurnovers['2023-24']?.amount, 18500000);
+assert.strictEqual(parsedTv62.fyTurnovers['2023-24']?.exceeds5Cr, false);
+assert.strictEqual(parsedTv62.fyTurnovers['2024-25']?.amount, 64000000);
+assert.strictEqual(parsedTv62.fyTurnovers['2024-25']?.exceeds5Cr, true);
+
+const normTv62 = normalizeGstLoginExtraction(
+  {
+    gstin: '09AAACH6099A1Z5',
+    viewUser: {
+      gstin: '09AAACH6099A1Z5',
+      lgnm: 'Turnover Test Proprietor',
+      tradeNam: 'Turnover Test Traders',
+      rgdt: '15/07/2023',
+      ctb: 'Proprietorship',
+    },
+    aatoText: 'Annual Aggregate Turnover for FY 2022-23: Rs. 50,00,000\nAnnual Aggregate Turnover for FY 2024-25: Rs. 3,20,00,000',
+  },
+  { targetFy: '2024-25' }
+);
+assert.strictEqual(Boolean(normTv62.fyTurnovers['2022-23']), false, 'Normalized sync skips pre-registration turnover');
+assert.strictEqual(normTv62.fyTurnovers['2024-25']?.amount, 32000000);
+assert.strictEqual(normTv62.annualTurnover, 32000000);
+
+const gstr9LogicSrc62 = fs.readFileSync(path.join(rootDir, 'pages/Compliance/AnnualReturns/GSTR9_9Clogic.tsx'), 'utf8');
+const gstr9PageSrc62 = fs.readFileSync(path.join(rootDir, 'pages/Compliance/AnnualReturns/GSTR9_9C.tsx'), 'utf8');
+const dueDateSrc62 = fs.readFileSync(path.join(rootDir, 'pages/Administration/DueDateSetting.tsx'), 'utf8');
+const statDeadlinesSrc62 = fs.readFileSync(path.join(rootDir, 'services/statutoryDeadlines.ts'), 'utf8');
+const reminderStoreSrc62 = fs.readFileSync(path.join(rootDir, 'services/reminderStore.ts'), 'utf8');
+const useModuleDataSrc62 = fs.readFileSync(path.join(rootDir, 'hooks/useModuleData.ts'), 'utf8');
+const appSrc62 = fs.readFileSync(path.join(rootDir, 'App.tsx'), 'utf8');
+const apiSrc62 = fs.readFileSync(path.join(rootDir, 'services/api.ts'), 'utf8');
+const gstDetailSrc62 = fs.readFileSync(path.join(rootDir, 'components/GSTDetailModal.tsx'), 'utf8');
+const itDetailSrc62 = fs.readFileSync(path.join(rootDir, 'components/ITDetailModal.tsx'), 'utf8');
+
+assert.ok(
+  gstr9LogicSrc62.includes('persistConfigPatch') &&
+  gstr9LogicSrc62.includes('api.patchAppData(STORAGE_KEY_CONFIG') &&
+  gstr9LogicSrc62.includes('makeGstr9FyConfigKey') &&
+  gstr9LogicSrc62.includes('pendingConfigWritesRef'),
+  'GSTR9_9Clogic must persist GSTR-9C N/A applicability to backend DB across new client additions'
+);
+assert.ok(
+  gstr9PageSrc62.includes('startFetchTurnoverForClient') &&
+  gstr9PageSrc62.includes('CLIENTIFY_EXTENSION_TURNOVER_RESULT') &&
+  gstr9PageSrc62.includes('Fetch T/O'),
+  'GSTR9_9C page must expose FY turnover fetch & threshold status controls'
+);
+assert.ok(
+  dueDateSrc62.includes('localStorage.setItem(STORAGE_KEY') &&
+  statDeadlinesSrc62.includes('customDatesOverride') &&
+  reminderStoreSrc62.includes('loadDismissedReminderKeysFromDb') &&
+  useModuleDataSrc62.includes('COMPLIANCE_STORAGE_KEY') &&
+  useModuleDataSrc62.includes('refetchOnWindowFocus: false') &&
+  appSrc62.includes('refetchOnWindowFocus: false') &&
+  apiSrc62.includes('fetchWithColdStartRetry'),
+  'Audit fixes must sync DueDates/Reminders with DB, prevent window-focus Render spikes, and retry Render cold starts'
+);
+assert.ok(
+  gstDetailSrc62.includes('Client Profile Identity') &&
+  itDetailSrc62.includes('Client Profile Identity'),
+  'GSTDetailModal & ITDetailModal must display Client Profile Identity inside the white profile body below the header'
+);
+
+// 63. GSTR-9 Auto-Enroll (> 2 Cr), View Profile Period-Targeted Turnover Fetch & Opt-In FY Preceding Mapping
+console.log('Checking GSTR-9 > 2 Cr auto-enroll & View Profile FY turnover fetch...');
+
+assert.deepStrictEqual(evaluateFyTurnoverApplicability(15000000), { exceeds2Cr: false, exceeds5Cr: false });
+assert.deepStrictEqual(evaluateFyTurnoverApplicability(25000000), { exceeds2Cr: true, exceeds5Cr: false });
+assert.deepStrictEqual(evaluateFyTurnoverApplicability(62000000), { exceeds2Cr: true, exceeds5Cr: true });
+assert.deepStrictEqual(evaluateFyTurnoverApplicability(undefined, 'Slab: Rs. 2 Cr. to 5 Cr.'), {
+  exceeds2Cr: true,
+  exceeds5Cr: false,
+});
+assert.deepStrictEqual(evaluateFyTurnoverApplicability(undefined, 'Slab: Rs. 1.5 Cr. to 5 Cr.'), {
+  exceeds5Cr: false,
+});
+assert.deepStrictEqual(evaluateFyTurnoverApplicability(undefined, 'Slab: Above Rs. 5 Cr.'), {
+  exceeds2Cr: true,
+  exceeds5Cr: true,
+});
+
+const optInPrecedingTv63 = parseGstTurnoverFromPortalText(
+  '[OPTIN_FY:2024-25] Aggregate Annual Turnover in preceding financial year is above Rs. 5 Cr',
+  {
+    regDate: '2020-04-01',
+    targetFy: '2023-24',
+    aatoRecords: [{ aggreTurnOver: 'Slab: Rs. 0 to 1.5 Cr.', isFallbackProfileSlab: true }],
+  }
+);
+assert.strictEqual(optInPrecedingTv63.fyTurnovers['2023-24']?.exceeds2Cr, true, 'Preceding FY from Opt-In 2024-25 must map to 2023-24');
+assert.strictEqual(optInPrecedingTv63.fyTurnovers['2023-24']?.exceeds5Cr, true);
+assert.strictEqual(Boolean(optInPrecedingTv63.fyTurnovers['2021-22']), false, 'Profile fallback slab must NOT overwrite historical targetFy');
+
+const historicalFallbackGuard63 = normalizeGstLoginExtraction(
+  {
+    gstin: '09AAACH6099A1Z5',
+    viewUser: {
+      gstin: '09AAACH6099A1Z5',
+      lgnm: 'Historical Guard User',
+      tradeNam: 'Historical Guard Enterprises',
+      rgdt: '01/04/2018',
+      ctb: 'Proprietorship',
+      aggreTurnOver: 'Slab: Above Rs. 5 Cr.',
+    },
+    aatoText: '',
+  },
+  { targetFy: '2019-20' }
+);
+assert.strictEqual(
+  Boolean(historicalFallbackGuard63.fyTurnovers['2019-20']),
+  false,
+  'Current profile slab must NOT contaminate explicitly requested old FY 2019-20'
+);
+
+const enrollClientMid63 = {
+  id: 'cli_9_auto_mid',
+  status: 'Active',
+  gstProfile: {
+    gstin: '09ABCDE1234F1Z5',
+    regDate: '2021-06-01',
+    regType: 'Regular',
+    filingFreq: 'Monthly',
+    fyTurnovers: {
+      '2024-25': { fy: '2024-25', amount: 32000000, slab: '₹3.20 Cr', exceeds2Cr: true, exceeds5Cr: false },
+      '2023-24': { fy: '2023-24', amount: 15000000, slab: '₹1.50 Cr', exceeds2Cr: false, exceeds5Cr: false },
+      '2020-21': { fy: '2020-21', amount: 45000000, slab: '₹4.50 Cr', exceeds2Cr: true, exceeds5Cr: false }, // pre-reg
+    },
+  },
+};
+
+const planMid63 = computeGstr9EnrollmentPlan(enrollClientMid63, {}, {}, { updateAllEligibleConfig: true });
+assert.deepStrictEqual(planMid63.autoAddedFys, ['2024-25'], 'Only eligible FY > 2 Cr must auto-add into GSTR-9 watchlist');
+assert.deepStrictEqual(planMid63.watchlistPatch['2024-25'], ['cli_9_auto_mid']);
+assert.strictEqual(planMid63.watchlistPatch['2023-24'], undefined, '<= 2 Cr FY must NOT auto-add into GSTR-9');
+assert.strictEqual(planMid63.watchlistPatch['2020-21'], undefined, 'Pre-reg FY must NOT auto-add into GSTR-9');
+assert.strictEqual(
+  planMid63.configPatch[makeGstr9FyConfigKey('2024-25', 'cli_9_auto_mid')]?.gstr9cApplicable,
+  false,
+  '2 Cr - 5 Cr must auto-add GSTR-9 while keeping GSTR-9C as N/A'
+);
+assert.strictEqual(
+  planMid63.configPatch[makeGstr9FyConfigKey('2024-25', 'cli_9_auto_mid')]?.gstr9Applicable,
+  true
+);
+assert.strictEqual(
+  planMid63.configPatch[makeGstr9FyConfigKey('2023-24', 'cli_9_auto_mid')]?.gstr9Applicable,
+  false
+);
+
+const planManualRemoval63 = computeGstr9EnrollmentPlan(
+  enrollClientMid63,
+  {},
+  { [makeGstr9FyConfigKey('2024-25', 'cli_9_auto_mid')]: { gstr9cApplicable: false, excludedFromAutoAdd: true } },
+  { respectManualRemoval: true }
+);
+assert.deepStrictEqual(planManualRemoval63.autoAddedFys, [], 'Manually deleted client must not re-enroll automatically');
+
+const planExplicitOverride63 = computeGstr9EnrollmentPlan(
+  enrollClientMid63,
+  {},
+  { [makeGstr9FyConfigKey('2024-25', 'cli_9_auto_mid')]: { gstr9cApplicable: false, excludedFromAutoAdd: true } },
+  { respectManualRemoval: false }
+);
+assert.deepStrictEqual(planExplicitOverride63.autoAddedFys, ['2024-25'], 'Explicit Fetch Turnover > 2 Cr re-enrolls cleanly');
+
+const compClient63 = {
+  id: 'cli_comp_only',
+  status: 'Active',
+  gstProfile: {
+    gstin: '09COMP1234F1Z5',
+    regDate: '2021-04-01',
+    regType: 'Composition',
+    filingFreq: 'Quarterly',
+    fyTurnovers: { '2024-25': { fy: '2024-25', amount: 25000000, exceeds2Cr: true } },
+  },
+};
+const planComp63 = computeGstr9EnrollmentPlan(compClient63, {}, {});
+assert.deepStrictEqual(planComp63.autoAddedFys, [], 'Composition-only clients file GSTR-4, not GSTR-9');
+
+const eligFys63 = getClientEligibleTurnoverFys(enrollClientMid63, new Date('2026-12-22T00:00:00Z'));
+assert.ok(eligFys63.includes('2024-25') && eligFys63.includes('2021-22') && !eligFys63.includes('2020-21'));
+
+const gstFormSrc63 = fs.readFileSync(path.join(rootDir, 'pages/Clientform/GSTClientFormModal.tsx'), 'utf8');
+const extBgSrc63 = fs.readFileSync(path.join(rootDir, 'chrome-extension/background.js'), 'utf8');
+const gstr9AutoSrc63 = fs.readFileSync(path.join(rootDir, 'services/gstr9AutoEnroll.ts'), 'utf8');
+
+assert.ok(
+  gstDetailSrc62.includes('selectedTurnoverFy') &&
+  gstDetailSrc62.includes('handleFetchTurnoverForSelectedFy') &&
+  gstDetailSrc62.includes('applyPortalTurnoverExtractionToClient'),
+  'View Profile (GSTDetailModal) must have FY selector + Fetch Turnover button'
+);
+assert.ok(
+  gstr9PageSrc62.includes('autoEnrollAbove2CrForSelectedYear') &&
+  gstr9PageSrc62.includes('applyPortalTurnoverExtractionToClient'),
+  'GSTR9_9C page must auto-enroll > 2 Cr clients and use shared applyPortalTurnoverExtractionToClient'
+);
+assert.ok(
+  gstFormSrc63.includes('syncClientTurnoverToGstr9') &&
+  gstr9AutoSrc63.includes('syncClientTurnoverToGstr9') &&
+  extBgSrc63.includes('runGstTurnoverExtraction') &&
+  extBgSrc63.includes('requestedFy'),
+  'Client Form & Chrome Extension must support FY-targeted turnover fetch & GSTR-9 > 2 Cr auto-enrollment'
 );
 
 console.log('ALL_CLIENTIFY_TESTS_PASSED');

@@ -17,6 +17,7 @@ import {
   hasServerRefreshToken,
   hydrateGoogleSessionsFromServer,
   loadGoogleVaultSettings,
+  resetLastMailCheckedCursor,
   saveGoogleOAuthClientSecret,
   saveGoogleVaultSettings,
 } from '../services/googleWorkspace';
@@ -658,13 +659,33 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
               />
             </label>
             <label className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 cursor-pointer">
-              <div>
-                <div className="text-xs font-bold text-slate-900 dark:text-white">
-                  Auto-Watch Gmail Inbox in Background (Har 10 Min Jab App Open Rahe)
+              <div className="space-y-1">
+                <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
+                  <span>App-Open Only Incremental Gmail &amp; Socket Watcher (Har 10 Min Sirf Jab App Open Ho)</span>
+                  {Number(settings.lastMailCheckedAt || 0) > 0 && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300">
+                      Last Check: {new Date(Number(settings.lastMailCheckedAt)).toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                  )}
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  App open hote hi aur har 10 min me Gmail check karke naye Return/Challan auto-update karega aur naye Notice/Order mail aane par alert dega.
+                  Jab app band ya idle rahegi to zero hits honge (server aaram se sleep ho jayega). App open karte hi last check timestamp se abhi tak ke naye mails scan honge, aur app khule rehne par har 10 min me sirf naye mails check karega.
                 </div>
+                {Number(settings.lastMailCheckedAt || 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={e => {
+                      e.preventDefault();
+                      resetLastMailCheckedCursor().then(() => {
+                        setSettings(prev => ({ ...prev, lastMailCheckedAt: 0, lastMailCheckedEmail: '' }));
+                        toast.info('Mail scan cursor reset — next scan will check full lookback window.');
+                      });
+                    }}
+                    className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                  >
+                    Reset Cursor (Agli baar full {settings.monitorLookbackDays || 45} days scan karein)
+                  </button>
+                )}
               </div>
               <input
                 type="checkbox"
@@ -674,14 +695,14 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
               />
             </label>
 
-            {/* 24x7 Cloud Apps Script Watcher (Runs Every 10 Min Even When App & Laptop Are Closed) */}
+            {/* 24x7 Cloud Apps Script Watcher (Optional — Disable for App-Open Only / Free Render Sleep) */}
             <div className="p-4 rounded-2xl bg-gradient-to-br from-slate-900 to-indigo-950 text-white border border-indigo-500/30 space-y-3 shadow-sm">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="space-y-0.5">
                   <div className="flex items-center gap-2 flex-wrap">
                     <Clock className="h-4 w-4 text-emerald-400" />
                     <span className="text-xs font-black tracking-wide uppercase">
-                      24×7 Cloud Gmail Watcher (Every 10 Min — App Band Hone Par Bhi)
+                      Optional: 24×7 Cloud Gmail Watcher (App Band Hone Par Bhi Server Hit Karega)
                     </span>
                     {settings.lastWebhookSyncAt ? (
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
@@ -757,7 +778,7 @@ export const GoogleVaultSettingsPanel: React.FC<GoogleVaultSettingsPanelProps> =
                     <div>3. Function dropdown me <code className="text-emerald-300">installEvery10MinTrigger</code> select karke <strong>Run</strong> dabayein → Google Permissions (Gmail + Drive) <strong>Allow</strong> karein.</div>
                     <div>4. Done! Ab laptop/browser band hone par bhi har 10 min me automatic watch &amp; update chalega.</div>
                     <div className="pt-1 text-amber-300 font-semibold">
-                      Note: Agar pehle se purana Apps Script paste hai aur &ldquo;invited you to contribute to the following shared folder&rdquo; mail aa raha hai, to upar <strong>Refresh 10-Min Script</strong> dabakar naya script <code className="text-emerald-300">script.google.com</code> me paste &amp; Save (Ctrl+S) karein — invite mail hamesha ke liye band ho jayega.
+                      Render Free Hours Save Tip: Agar aap chahte hain ki app band hone par Render par koi 10-min background hit na ho (taaki 750 free hours pure mahine chalein), to script.google.com par <code>disable24x7Triggers()</code> run karke 24×7 trigger band rakhein — upar wala App-Open Incremental Watcher akela kaafi hai.
                     </div>
                   </div>
                 </div>

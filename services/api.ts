@@ -1,4 +1,5 @@
 import { API_BASE_URL } from '../constants.ts';
+import { toast } from 'sonner';
 import { 
   Client, LitigationCategory, LitigationRecord, InvoiceRecord, PaymentRecord, 
   InvoiceSettings, GSTRegistrationRecord, FoodLicenseRecord, 
@@ -135,11 +136,42 @@ class ApiService {
     }
   }
 
+  private lastWakeToastAt = 0;
+
+  private async fetchWithColdStartRetry(url: string, init: RequestInit, allowRetry = false): Promise<Response> {
+    const delays = allowRetry ? [3500, 5500] : [];
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+      try {
+        const res = await fetch(url, init);
+        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < delays.length) {
+          if (Date.now() - this.lastWakeToastAt > 15_000) {
+            this.lastWakeToastAt = Date.now();
+            toast.info('Cloud server wake ho raha hai, retry kar rahe hain...');
+          }
+          await new Promise(r => setTimeout(r, delays[attempt]));
+          continue;
+        }
+        return res;
+      } catch (err) {
+        if (attempt < delays.length) {
+          if (Date.now() - this.lastWakeToastAt > 15_000) {
+            this.lastWakeToastAt = Date.now();
+            toast.info('Cloud server wake ho raha hai, retry kar rahe hain...');
+          }
+          await new Promise(r => setTimeout(r, delays[attempt]));
+          continue;
+        }
+        throw err;
+      }
+    }
+    return fetch(url, init);
+  }
+
   async get(endpoint: string) {
     const headers: HeadersInit = this.token ? { 'Authorization': `Bearer ${this.token}` } : {};
     const url = this.getFullUrl(endpoint);
     try {
-      const res = await fetch(url, { method: 'GET', headers, cache: 'no-store' });
+      const res = await this.fetchWithColdStartRetry(url, { method: 'GET', headers, cache: 'no-store' }, true);
       return this.handleResponse(res);
     } catch (err: any) {
       throw new Error(`Connection Failed: Could not reach ${url}. Check VITE_BACKEND_URL.`);
@@ -153,12 +185,17 @@ class ApiService {
       ...(this.token ? { 'Authorization': `Bearer ${this.token}` } : {})
     };
     const url = this.getFullUrl(endpoint);
+    const isColdStartSafePost = /^\/?(?:api\/)?auth\/(?:login|register)\b/i.test(endpoint);
     try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(data),
-      });
+      const res = await this.fetchWithColdStartRetry(
+        url,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(data),
+        },
+        isColdStartSafePost
+      );
       return this.handleResponse(res);
     } catch (err: any) {
       throw new Error(`Connection Failed: Could not reach ${url}.`);

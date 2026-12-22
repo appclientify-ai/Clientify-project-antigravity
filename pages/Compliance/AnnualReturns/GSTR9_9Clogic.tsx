@@ -1,6 +1,8 @@
 import { socketService } from '../../../services/socket.ts';
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { api } from '../../../services/api';
+import { Client } from '../../../types';
+import { computeGstr9EnrollmentPlan, makeGstr9FyConfigKey } from '../../../shared/gstPortalParser';
 
 export interface GSTR9FilingStatus {
   remark?: string;
@@ -8,6 +10,16 @@ export interface GSTR9FilingStatus {
   gstr9c: boolean;
   gstr9Date?: string;
   gstr9cDate?: string;
+}
+
+export interface GSTR9ConfigEntry {
+  gstr9Applicable?: boolean;
+  gstr9cApplicable: boolean;
+  turnover?: number;
+  turnoverSlab?: string;
+  turnoverSource?: string;
+  turnoverUpdatedAt?: string;
+  excludedFromAutoAdd?: boolean;
 }
 
 const STORAGE_KEY_DATA = 'clientify_gstr9_filing_data_v2';
@@ -18,15 +30,24 @@ const STORAGE_KEY_DATES = 'clientify_gstr9_due_dates_v2';
 export const useGSTR9Logic = (
   selectedYear: string,
   initialWatchlist?: Record<string, string[]>,
-  initialConfig?: Record<string, { gstr9cApplicable: boolean }>,
+  initialConfig?: Record<string, GSTR9ConfigEntry>,
   initialFilingData?: Record<string, Record<string, GSTR9FilingStatus>>,
   initialDueDates?: Record<string, string>
 ) => {
   const [watchlist, setWatchlist] = useState<Record<string, string[]>>(initialWatchlist || {});
-  const [config, setConfig] = useState<Record<string, { gstr9cApplicable: boolean }>>(initialConfig || {});
+  const [config, setConfig] = useState<Record<string, GSTR9ConfigEntry>>(() => {
+    try {
+      const localRaw = localStorage.getItem(STORAGE_KEY_CONFIG);
+      const localParsed = localRaw ? JSON.parse(localRaw) : {};
+      return { ...(localParsed || {}), ...(initialConfig || {}) };
+    } catch {
+      return initialConfig || {};
+    }
+  });
   const [filingData, setFilingData] = useState<Record<string, Record<string, GSTR9FilingStatus>>>(initialFilingData || {});
   const [dueDates, setDueDates] = useState<Record<string, string>>(initialDueDates || {});
   const [isDataLoaded, setIsDataLoaded] = useState(!!initialWatchlist || !!initialFilingData);
+  const pendingConfigWritesRef = useRef<Record<string, GSTR9ConfigEntry>>({});
 
   const initialWatchlistStr = JSON.stringify(initialWatchlist);
   const initialConfigStr = JSON.stringify(initialConfig);
@@ -35,7 +56,15 @@ export const useGSTR9Logic = (
 
   useEffect(() => {
     if (initialWatchlist) setWatchlist(initialWatchlist);
-    if (initialConfig) setConfig(initialConfig);
+    if (initialConfig) {
+      setConfig(prev => {
+        const merged = { ...prev, ...initialConfig, ...pendingConfigWritesRef.current };
+        try {
+          localStorage.setItem(STORAGE_KEY_CONFIG, JSON.stringify(merged));
+        } catch {}
+        return merged;
+      });
+    }
     if (initialFilingData) setFilingData(initialFilingData);
     if (initialDueDates) setDueDates(initialDueDates);
     if (initialWatchlist || initialFilingData) setIsDataLoaded(true);
@@ -52,7 +81,15 @@ export const useGSTR9Logic = (
           api.getAppData(STORAGE_KEY_DATES)
         ]);
         if (w) setWatchlist(w);
-        if (c) setConfig(c);
+        if (c) {
+          setConfig(prev => {
+            const merged = { ...prev, ...c, ...pendingConfigWritesRef.current };
+            try {
+              localStorage.setItem(STORAGE_KEY_CONFIG, JSON.stringify(merged));
+            } catch {}
+            return merged;
+          });
+        }
         if (f) setFilingData(f);
         if (d) setDueDates(d);
       } catch (err) {
@@ -67,13 +104,21 @@ export const useGSTR9Logic = (
     return () => window.removeEventListener('clientify_db_change', syncHandler);
   }, [initialWatchlist, initialFilingData]);
 
-  const updateFilingData = (newData: Record<string, Record<string, GSTR9FilingStatus>>) => {
-    setFilingData(newData);
-  };
-
-  const updateConfig = (newConfig: Record<string, { gstr9cApplicable: boolean }>) => {
-    setConfig(newConfig);
-  };
+  const persistConfigPatch = useCallback((entries: Record<string, GSTR9ConfigEntry>) => {
+    pendingConfigWritesRef.current = { ...pendingConfigWritesRef.current, ...entries };
+    setConfig(prev => {
+      const next = { ...prev, ...entries };
+      try {
+        localStorage.setItem(STORAGE_KEY_CONFIG, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+    const patchPayload: Record<string, any> = {};
+    Object.entries(entries).forEach(([k, v]) => {
+      patchPayload[`data.${k}`] = v;
+    });
+    api.patchAppData(STORAGE_KEY_CONFIG, patchPayload).catch(console.error);
+  }, []);
 
   const toggleStatus = useCallback((clientId: string, type: 'gstr9' | 'gstr9c') => {
     const yearData = filingData[selectedYear] || {};
@@ -102,37 +147,146 @@ export const useGSTR9Logic = (
     return (filingData[selectedYear] || {})[clientId] || { gstr9: false, gstr9c: false };
   }, [filingData, selectedYear]);
 
-  const addToWatchlist = (clientId: string, is9CApplicable: boolean) => {
-    setWatchlist(prev => {
-      const current = prev[selectedYear] || [];
-      if (current.includes(clientId)) return prev;
-      const next = { ...prev, [selectedYear]: [...current, clientId] };
-      api.patchAppData(STORAGE_KEY_WATCHLIST, { [`data.${selectedYear}`]: next[selectedYear] })
-        .catch(console.error);
-      return next;
-    });
-    updateConfig({ ...config, [clientId]: { gstr9cApplicable: is9CApplicable } });
-  };
+  const getConfigEntry = useCallback(
+    (clientId: string): GSTR9ConfigEntry | undefined => {
+      const fyKey = makeGstr9FyConfigKey(selectedYear, clientId);
+      return config[fyKey] ?? config[clientId];
+    },
+    [config, selectedYear]
+  );
 
-  const update9CApplicability = (clientId: string, isApplicable: boolean) => {
-    updateConfig({ ...config, [clientId]: { gstr9cApplicable: isApplicable } });
-  };
+  const addToWatchlist = useCallback(
+    (clientId: string, is9CApplicableFlag: boolean, turnoverMeta?: Omit<GSTR9ConfigEntry, 'gstr9cApplicable'>) => {
+      setWatchlist(prev => {
+        const current = prev[selectedYear] || [];
+        if (current.includes(clientId)) return prev;
+        const nextList = [...current, clientId];
+        const next = { ...prev, [selectedYear]: nextList };
+        api.patchAppData(STORAGE_KEY_WATCHLIST, { [`data.${selectedYear}`]: nextList })
+          .catch(console.error);
+        return next;
+      });
+      const prevEntry = config[makeGstr9FyConfigKey(selectedYear, clientId)] || config[clientId] || { gstr9cApplicable: true };
+      const entry: GSTR9ConfigEntry = {
+        ...prevEntry,
+        ...(turnoverMeta || {}),
+        gstr9Applicable: turnoverMeta?.gstr9Applicable ?? true,
+        gstr9cApplicable: is9CApplicableFlag,
+        excludedFromAutoAdd: false,
+      };
+      persistConfigPatch({
+        [makeGstr9FyConfigKey(selectedYear, clientId)]: entry,
+        [clientId]: entry,
+      });
+    },
+    [selectedYear, config, persistConfigPatch]
+  );
+
+  const update9CApplicability = useCallback(
+    (clientId: string, isApplicable: boolean, turnoverMeta?: Omit<GSTR9ConfigEntry, 'gstr9cApplicable'>) => {
+      const prevEntry = config[makeGstr9FyConfigKey(selectedYear, clientId)] || config[clientId] || { gstr9cApplicable: true };
+      const entry: GSTR9ConfigEntry = {
+        ...prevEntry,
+        ...(turnoverMeta || {}),
+        gstr9cApplicable: isApplicable,
+      };
+      persistConfigPatch({
+        [makeGstr9FyConfigKey(selectedYear, clientId)]: entry,
+        [clientId]: entry,
+      });
+    },
+    [selectedYear, config, persistConfigPatch]
+  );
+
+  const updateTurnoverConfig = useCallback(
+    (clientId: string, turnoverMeta: Omit<GSTR9ConfigEntry, 'gstr9cApplicable'>, autoSet9C?: boolean) => {
+      const prevEntry = config[makeGstr9FyConfigKey(selectedYear, clientId)] || config[clientId] || { gstr9cApplicable: true };
+      const nextApplicable =
+        typeof autoSet9C === 'boolean'
+          ? autoSet9C
+          : typeof turnoverMeta.turnover === 'number'
+            ? turnoverMeta.turnover > 50000000
+            : prevEntry.gstr9cApplicable;
+      const entry: GSTR9ConfigEntry = {
+        ...prevEntry,
+        ...turnoverMeta,
+        gstr9cApplicable: nextApplicable,
+      };
+      persistConfigPatch({
+        [makeGstr9FyConfigKey(selectedYear, clientId)]: entry,
+        [clientId]: entry,
+      });
+    },
+    [selectedYear, config, persistConfigPatch]
+  );
 
   const removeFromWatchlist = (clientId: string) => {
+    const affectedYears: string[] = [];
     setWatchlist(prev => {
       const next: Record<string, string[]> = {};
       Object.keys(prev).forEach(year => {
+        if ((prev[year] || []).includes(clientId)) affectedYears.push(year);
         next[year] = prev[year].filter(id => id !== clientId);
       });
       api.patchAppData(STORAGE_KEY_WATCHLIST, { "data": next })
         .catch(console.error);
       return next;
     });
+    const targets = affectedYears.length > 0 ? affectedYears : [selectedYear];
+    const exclusionPatch: Record<string, GSTR9ConfigEntry> = {};
+    targets.forEach(yr => {
+      const fyKey = makeGstr9FyConfigKey(yr, clientId);
+      const prevEntry = config[fyKey] || { gstr9cApplicable: true };
+      exclusionPatch[fyKey] = {
+        ...prevEntry,
+        excludedFromAutoAdd: true,
+      };
+    });
+    persistConfigPatch(exclusionPatch);
   };
 
-  const is9CApplicable = useCallback((clientId: string) => {
-    return config[clientId]?.gstr9cApplicable ?? true;
-  }, [config]);
+  const autoEnrollAbove2CrForSelectedYear = useCallback(
+    (clients: Client[]): number => {
+      if (!isDataLoaded || !Array.isArray(clients) || clients.length === 0) return 0;
+      const addedIds: string[] = [];
+      let mergedWatchlistForYear = [...(watchlist[selectedYear] || [])];
+      const mergedConfigPatch: Record<string, GSTR9ConfigEntry> = {};
+
+      for (const client of clients) {
+        const plan = computeGstr9EnrollmentPlan(
+          client,
+          { [selectedYear]: mergedWatchlistForYear },
+          { ...config, ...mergedConfigPatch },
+          { targetFys: [selectedYear], respectManualRemoval: true }
+        );
+        if (plan.watchlistPatch[selectedYear]) {
+          mergedWatchlistForYear = plan.watchlistPatch[selectedYear];
+          addedIds.push(client.id);
+        }
+        Object.assign(mergedConfigPatch, plan.configPatch);
+      }
+
+      if (addedIds.length > 0) {
+        setWatchlist(prev => ({ ...prev, [selectedYear]: mergedWatchlistForYear }));
+        api.patchAppData(STORAGE_KEY_WATCHLIST, { [`data.${selectedYear}`]: mergedWatchlistForYear })
+          .catch(console.error);
+      }
+      if (Object.keys(mergedConfigPatch).length > 0) {
+        persistConfigPatch(mergedConfigPatch);
+      }
+      return addedIds.length;
+    },
+    [isDataLoaded, watchlist, config, selectedYear, persistConfigPatch]
+  );
+
+  const is9CApplicable = useCallback(
+    (clientId: string) => {
+      const fyEntry = config[makeGstr9FyConfigKey(selectedYear, clientId)];
+      if (fyEntry !== undefined) return fyEntry.gstr9cApplicable;
+      return config[clientId]?.gstr9cApplicable ?? true;
+    },
+    [config, selectedYear]
+  );
 
   const hasFilingInYear = useCallback((clientId: string, year: string) => {
     const data = filingData[year]?.[clientId];
@@ -196,7 +350,8 @@ export const useGSTR9Logic = (
 
   return { 
     getStatus, toggleStatus, setAnnualStatuses, updateRemark, watchlist, addToWatchlist, 
-    update9CApplicability, removeFromWatchlist, hasFilingInYear, 
-    is9CApplicable, updateDueDate, getDueDate, filingData, isDataLoaded 
+    update9CApplicability, updateTurnoverConfig, getConfigEntry, removeFromWatchlist, 
+    autoEnrollAbove2CrForSelectedYear, hasFilingInYear, is9CApplicable, updateDueDate, 
+    getDueDate, filingData, isDataLoaded 
   };
 };

@@ -27,9 +27,9 @@ import { registerExtensionPortalListeners } from './services/extensionPasswordSy
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 0,
+      staleTime: 60_000,
       gcTime: 1000 * 60 * 60 * 24, // 24 hours
-      refetchOnWindowFocus: true,
+      refetchOnWindowFocus: false,
       retry: 1,
     },
   },

@@ -46,7 +46,10 @@ export function getStatutoryFinancialYears(referenceDate: Date = new Date()): st
 const MONTHS = ['April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December', 'January', 'February', 'March'];
 const QUARTERS = ['Q1 (Apr-Jun)', 'Q2 (Jul-Sep)', 'Q3 (Oct-Dec)', 'Q4 (Jan-Mar)'];
 
-export function getAllStatutoryDeadlines(includePast = false): StatutoryDeadlineItem[] {
+export function getAllStatutoryDeadlines(
+  includePast = false,
+  customDatesOverride?: Record<string, string> | null
+): StatutoryDeadlineItem[] {
   let savedData: Record<string, string> = {};
   try {
     const raw = localStorage.getItem(COMPLIANCE_STORAGE_KEY);
@@ -55,6 +58,12 @@ export function getAllStatutoryDeadlines(includePast = false): StatutoryDeadline
     }
   } catch (e) {
     console.error('Error parsing compliance dates from localStorage:', e);
+  }
+  if (customDatesOverride && typeof customDatesOverride === 'object') {
+    savedData = { ...savedData, ...customDatesOverride };
+    try {
+      localStorage.setItem(COMPLIANCE_STORAGE_KEY, JSON.stringify(savedData));
+    } catch {}
   }
 
   const itemsMap: Map<string, StatutoryDeadlineItem> = new Map();

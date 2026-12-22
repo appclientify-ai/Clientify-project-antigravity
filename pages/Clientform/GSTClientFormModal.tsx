@@ -17,6 +17,9 @@ import { api } from '../../services/api.ts';
 import { GSTPortalDeepSyncPanel, DeepSyncApplyPayload } from '../../components/GSTPortalDeepSyncPanel';
 import { GSTInteractiveLoginSyncBox } from '../../components/GSTInteractiveLoginSyncBox';
 import { archiveCertificateToGoogleVault, getGoogleDriveAccessToken } from '../../services/googleWorkspace';
+import { openGstSearchTaxpayerPage } from '../../services/extensionPasswordSync';
+import { formatInrTurnoverCompact, resolveFyTurnoverEligibility } from '../../shared/gstPortalParser';
+import { syncClientTurnoverToGstr9 } from '../../services/gstr9AutoEnroll';
 import { toast } from 'sonner';
 
 interface GSTClientFormModalProps {
@@ -98,7 +101,18 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
 
   const saveMutation = useMutation({
     mutationFn: (clientData: Partial<Client>) => api.saveClient(clientData),
-    onSuccess: (saved) => {
+    onSuccess: async (saved) => {
+      if (saved?.gstProfile?.fyTurnovers && Object.keys(saved.gstProfile.fyTurnovers).length > 0) {
+        try {
+          const syncRes = await syncClientTurnoverToGstr9(saved, { respectManualRemoval: true });
+          if (syncRes.autoAddedFys.length > 0) {
+            toast.info(
+              `Auto-added to GSTR-9 (> ₹2 Cr Turnover) for FY ${syncRes.autoAddedFys.join(', ')}.`
+            );
+          }
+          queryClient.invalidateQueries({ queryKey: ['gstr9_filing_page_data'] });
+        } catch {}
+      }
       queryClient.invalidateQueries({ queryKey: ['clients'] });
       queryClient.invalidateQueries({ queryKey: ['gst_clients'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard_summary'] });
@@ -381,6 +395,7 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
           sector: mapped.sector || prevProfile.sector || '',
           range: mapped.range || prevProfile.range || '',
           jurisdictionType: mapped.jurisdictionType || prevProfile.jurisdictionType || 'State',
+          aggregateTurnoverSlab: mapped.aggregateTurnoverSlab || prevProfile.aggregateTurnoverSlab || '',
           stakeholders: curStakeholders,
         }
       };
@@ -545,6 +560,21 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
         ? sync.filingHistory
         : prevProfile.filingHistory || prev.filingHistory || [];
 
+      const effRegForTurnover = sync.regDate || prevProfile.regDate || '';
+      const effCancelForTurnover = sync.cancelDate || prevProfile.cancelDate || '';
+      const incomingFyTurnovers: Record<string, any> = {};
+      if (sync.fyTurnovers && typeof sync.fyTurnovers === 'object') {
+        Object.entries(sync.fyTurnovers).forEach(([fyKey, tv]) => {
+          if (tv && resolveFyTurnoverEligibility(effRegForTurnover, effCancelForTurnover, fyKey)) {
+            incomingFyTurnovers[fyKey] = tv;
+          }
+        });
+      }
+      const mergedFyTurnovers =
+        Object.keys(incomingFyTurnovers).length > 0 || prevProfile.fyTurnovers
+          ? { ...(prevProfile.fyTurnovers || {}), ...incomingFyTurnovers }
+          : undefined;
+
       const nextBank = sync.bankDetails
         ? {
             bankName: sync.bankDetails.bankName || prev.bankDetails?.bankName || '',
@@ -584,6 +614,8 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
           doi: nextDoi || prevProfile.doi,
           filingHistory: nextHistory,
           filingRangeSummary: sync.filingRangeSummary || prevProfile.filingRangeSummary,
+          aggregateTurnoverSlab: sync.aggregateTurnoverSlab || prevProfile.aggregateTurnoverSlab,
+          fyTurnovers: mergedFyTurnovers,
           stakeholders: mergedStakeholders,
           gstCertificate: sync.gstCertificate ?? prevProfile.gstCertificate,
           gstCertificateName: sync.gstCertificateName ?? prevProfile.gstCertificateName,
@@ -1413,9 +1445,7 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
              <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <h2 className="text-sm sm:text-base md:text-lg font-bold tracking-tight text-white truncate">
-                    {initialData 
-                      ? (formData.tradeName || formData.legalName || 'Edit GST Client Profile') 
-                      : 'Add New GST Client'}
+                    {initialData ? 'Edit GST Client Profile' : 'Add New GST Client'}
                   </h2>
                   {initialData && (
                     <div className="flex items-center gap-1.5 flex-wrap">
@@ -1434,8 +1464,8 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
                 </div>
                 <div className="flex items-center gap-2 mt-0.5 text-xs text-indigo-300 font-medium truncate">
                   {initialData ? (
-                    <span className="font-mono text-[11px] text-slate-400">
-                      {formData.gstProfile?.gstin ? `GSTIN: ${formData.gstProfile.gstin}` : 'No GSTIN'} • {formData.legalName || '---'}
+                    <span className="text-[11px] text-slate-400">
+                      {formData.gstProfile?.gstin ? `GSTIN: ${formData.gstProfile.gstin}` : 'GST Registration'} • Edit Trade / Legal Name &amp; credentials below
                     </span>
                   ) : (
                     <span>{isDataLinked ? `✨ Auto-filled from ${linkedClientName}` : 'Enter GST details, owner info, and portal credentials'}</span>
@@ -1768,14 +1798,13 @@ const GSTClientFormModal: React.FC<GSTClientFormModalProps> = ({
                     {gstLookupError && (
                       <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-xs text-rose-600 dark:text-rose-400 flex flex-wrap items-center justify-between gap-2">
                         <span>⚠️ {gstLookupError}</span>
-                        <a
-                          href="https://services.gst.gov.in/services/searchtp"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-[11px] font-semibold underline hover:text-rose-700 dark:hover:text-rose-300 shrink-0"
+                        <button
+                          type="button"
+                          onClick={() => openGstSearchTaxpayerPage(formData.gstProfile?.gstin)}
+                          className="text-[11px] font-semibold underline hover:text-rose-700 dark:hover:text-rose-300 shrink-0 cursor-pointer"
                         >
                           Open GST Portal ↗
-                        </a>
+                        </button>
                       </div>
                     )}
 

@@ -38,7 +38,6 @@ const parseCSVLine = (line: string): string[] => {
 
 const ITPortfolioContent: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [openWithAutoFetch, setOpenWithAutoFetch] = useState(false);
   const [isPortalSyncOpen, setIsPortalSyncOpen] = useState(false);
   const [portalSyncMode, setPortalSyncMode] = useState<'profile' | 'itr' | 'all'>('profile');
   const [search, setSearch] = useState('');
@@ -139,8 +138,8 @@ const ITPortfolioContent: React.FC = () => {
 
   const handleExportCSV = () => {
     const headers = [
-      "Legal Name", "Trade Name", "Mobile", "Email", "Address", "PAN", 
-      "Portal User ID", "Portal Password", "Father Name", "DOB", 
+      "Legal Name", "Trade Name", "Mobile", "Email", "Address", "PAN",
+      "Portal User ID", "Portal Password", "Father Name", "DOB",
       "Category", "Nature of Work", "Status"
     ];
 
@@ -158,10 +157,10 @@ const ITPortfolioContent: React.FC = () => {
 
   const handleDownloadTemplate = () => {
     const headers = [
-      "Legal Name", "Trade Name", "Mobile", "Email", "Address", "PAN", 
-      "Portal User ID", "Portal Password", "Father Name", "DOB (YYYY-MM-DD)", 
-      "Category (Individual/HUF/Firm/Company/AOP/BOI)", 
-      "Nature of Work (Salaried/Business/Profession/House Property/Capital Gain/Others)", 
+      "Legal Name", "Trade Name", "Mobile", "Email", "Address", "PAN",
+      "Portal User ID", "Portal Password", "Father Name", "DOB (YYYY-MM-DD)",
+      "Category (Individual/HUF/Firm/Company/AOP/BOI)",
+      "Nature of Work (Salaried/Business/Profession/House Property/Capital Gain/Others)",
       "Status (Active/Inactive)"
     ];
 
@@ -196,7 +195,7 @@ const ITPortfolioContent: React.FC = () => {
 
       const lines = text.split(/\r?\n/).filter(line => line.trim().length > 0);
       const rows = lines.slice(1);
-      
+
       setIsImporting(true);
       const clientsToImport: Partial<Client>[] = [];
       const seenFilePans = new Set<string>();
@@ -206,7 +205,7 @@ const ITPortfolioContent: React.FC = () => {
       for (const row of rows) {
         if (!row.trim()) continue;
         const values = parseCSVLine(row).map(v => v.replace(/^"|"$/g, '').trim());
-        
+
         try {
           const panVal = (values[5] || '').toUpperCase().trim();
           if (!panVal && !values[0]?.trim()) continue;
@@ -287,26 +286,26 @@ const ITPortfolioContent: React.FC = () => {
 
   return (
     <div className="w-full max-w-full min-w-0 flex flex-col h-full space-y-2 pb-1 overflow-hidden animate-in fade-in duration-300">
-      
+
       {/* Search and Action Toolbar - High Stacking Context (z-50) */}
       <div className="relative z-50 flex flex-wrap items-center justify-between gap-2 sm:gap-2.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl p-2 sm:p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-2xs shrink-0 w-full max-w-full min-w-0 transition-colors">
-        
+
         {/* Search input */}
         <div className="relative flex-1 min-w-[170px] sm:min-w-[220px] max-w-sm sm:max-w-md group">
-          <input 
+          <input
             ref={searchInputRef}
-            type="text" 
-            placeholder="Search IT Portfolio by PAN, Legal Name, Father's Name or Mobile..." 
-            value={search} 
+            type="text"
+            placeholder="Search IT Portfolio by PAN, Legal Name, Father's Name or Mobile..."
+            value={search}
             onChange={e => setSearch(e.target.value)}
-            className="w-full h-9 bg-slate-50/90 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 rounded-lg py-1.5 pl-9 pr-14 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all outline-none" 
+            className="w-full h-9 bg-slate-50/90 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 rounded-lg py-1.5 pl-9 pr-14 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all outline-none"
           />
           <svg className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 group-focus-within:text-indigo-600 dark:group-focus-within:text-indigo-400 transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
           </svg>
           <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
             {search ? (
-              <button 
+              <button
                 onClick={() => setSearch('')}
                 className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-0.5 rounded-full hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
               >
@@ -336,30 +335,28 @@ const ITPortfolioContent: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setIsFilterDropdownOpen(!isFilterDropdownOpen)}
-                  className={`h-9 px-3 rounded-lg border text-xs font-semibold tracking-wide transition-all flex items-center gap-2 cursor-pointer shadow-2xs active:scale-95 ${
-                    isFilterDropdownOpen
+                  className={`h-9 px-3 rounded-lg border text-xs font-semibold tracking-wide transition-all flex items-center gap-2 cursor-pointer shadow-2xs active:scale-95 ${isFilterDropdownOpen
                       ? 'bg-slate-900 text-white dark:bg-indigo-600 border-slate-900 dark:border-indigo-600 ring-2 ring-indigo-500/20'
                       : quickFilter !== 'All'
                         ? 'bg-indigo-50/90 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-200/80 dark:border-indigo-800/80 hover:bg-indigo-100/90'
                         : 'bg-white dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
-                  }`}
+                    }`}
                   title="Click to view all category counts and filters"
                 >
                   <span className={`h-2 w-2 rounded-full ${currentOption.dot} shrink-0`} />
                   <span>{currentOption.shortLabel}</span>
-                  <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold leading-none ${
-                    isFilterDropdownOpen
+                  <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold leading-none ${isFilterDropdownOpen
                       ? 'bg-white/20 text-white'
                       : quickFilter !== 'All'
                         ? 'bg-indigo-200/80 dark:bg-indigo-900 text-indigo-900 dark:text-indigo-100'
                         : 'bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-200'
-                  }`}>
+                    }`}>
                     {currentOption.count}
                   </span>
-                  <svg 
-                    className={`h-3.5 w-3.5 text-slate-400 transition-transform duration-200 ${isFilterDropdownOpen ? 'rotate-180 text-white' : ''}`} 
-                    fill="none" 
-                    viewBox="0 0 24 24" 
+                  <svg
+                    className={`h-3.5 w-3.5 text-slate-400 transition-transform duration-200 ${isFilterDropdownOpen ? 'rotate-180 text-white' : ''}`}
+                    fill="none"
+                    viewBox="0 0 24 24"
                     stroke="currentColor"
                   >
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
@@ -384,21 +381,19 @@ const ITPortfolioContent: React.FC = () => {
                               setQuickFilter(option.value);
                               setIsFilterDropdownOpen(false);
                             }}
-                            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                              isSelected
+                            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${isSelected
                                 ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-bold'
                                 : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
-                            }`}
+                              }`}
                           >
                             <div className="flex items-center gap-2">
                               <span className={`h-2 w-2 rounded-full ${option.dot} shrink-0`} />
                               <span>{option.label}</span>
                             </div>
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              isSelected
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${isSelected
                                 ? 'bg-indigo-200/80 dark:bg-indigo-900 text-indigo-900 dark:text-indigo-100'
                                 : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                            }`}>
+                              }`}>
                               {option.count}
                             </span>
                           </button>
@@ -414,23 +409,22 @@ const ITPortfolioContent: React.FC = () => {
 
         {/* Controls: View Control, Import / Export, Add Client */}
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0 ml-auto">
-          
+
           {/* Standardized View Control */}
-          <ViewControl 
-            viewMode={viewMode} 
-            onViewChange={setViewMode} 
+          <ViewControl
+            viewMode={viewMode}
+            onViewChange={setViewMode}
           />
 
           {/* Unified Import & Export under ONE Icon */}
           <div className="relative" ref={importExportMenuRef}>
-            <button 
+            <button
               type="button"
               onClick={() => setIsUtilityOpen(!isUtilityOpen)}
-              className={`h-9 px-2.5 rounded-lg border text-xs font-medium transition-all flex items-center gap-1.5 shadow-2xs cursor-pointer active:scale-95 ${
-                isUtilityOpen 
-                  ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm' 
+              className={`h-9 px-2.5 rounded-lg border text-xs font-medium transition-all flex items-center gap-1.5 shadow-2xs cursor-pointer active:scale-95 ${isUtilityOpen
+                  ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
                   : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-50 dark:hover:bg-slate-750'
-              }`}
+                }`}
               title="Import & Export Portfolio Data"
             >
               {isImporting ? (
@@ -445,11 +439,11 @@ const ITPortfolioContent: React.FC = () => {
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
               </svg>
             </button>
-            
+
             {isUtilityOpen && (
               <div className="absolute right-0 mt-2 w-64 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl z-[100] p-1.5 animate-in zoom-in-95 origin-top-right">
                 {/* 1. Import CSV */}
-                <button 
+                <button
                   type="button"
                   onClick={() => {
                     setIsUtilityOpen(false);
@@ -457,7 +451,7 @@ const ITPortfolioContent: React.FC = () => {
                       fileInputRef.current.value = '';
                       fileInputRef.current.click();
                     }
-                  }} 
+                  }}
                   disabled={isImporting}
                   className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/40 rounded-lg transition-all text-left group cursor-pointer"
                 >
@@ -473,12 +467,12 @@ const ITPortfolioContent: React.FC = () => {
                 </button>
 
                 {/* 2. Export CSV */}
-                <button 
+                <button
                   type="button"
                   onClick={() => {
                     setIsUtilityOpen(false);
                     handleExportCSV();
-                  }} 
+                  }}
                   className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/40 rounded-lg transition-all text-left group cursor-pointer"
                 >
                   <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 group-hover:bg-white dark:group-hover:bg-slate-800 shadow-2xs">
@@ -493,12 +487,12 @@ const ITPortfolioContent: React.FC = () => {
                 </button>
 
                 {/* 3. Download CSV Template */}
-                <button 
+                <button
                   type="button"
                   onClick={() => {
                     setIsUtilityOpen(false);
                     handleDownloadTemplate();
-                  }} 
+                  }}
                   className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 rounded-lg transition-all text-left group cursor-pointer border-t border-slate-100 dark:border-slate-800 mt-1 pt-2"
                 >
                   <div className="h-8 w-8 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-400 group-hover:bg-white dark:group-hover:bg-slate-750 shadow-2xs">
@@ -543,27 +537,12 @@ const ITPortfolioContent: React.FC = () => {
             <span>ITR Fetch (Ext)</span>
           </button>
 
-          {/* Auto-Fetch IT Client Button */}
+          {/* Add IT Client Button */}
           <button
             type="button"
             onClick={() => {
-              setOpenWithAutoFetch(true);
               setIsModalOpen(true);
             }}
-            className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 h-9 rounded-lg shadow-sm transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 whitespace-nowrap"
-            title="Auto-Fetch IT Client from ITR-V PDF, e-Portal JSON, or Gmail"
-          >
-            <span>⚡</span>
-            <span>Auto-Fetch Client</span>
-          </button>
-
-          {/* Add IT Client Button */}
-          <button 
-            type="button"
-            onClick={() => {
-              setOpenWithAutoFetch(false);
-              setIsModalOpen(true);
-            }} 
             className="bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white text-xs font-semibold px-3.5 h-9 rounded-lg shadow-sm transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
           >
             <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 4v16m8-8H4" /></svg>
@@ -574,7 +553,7 @@ const ITPortfolioContent: React.FC = () => {
 
       {/* Main Table / Grid Container */}
       <div className="relative z-10 flex-1 min-h-0 w-full max-w-full min-w-0 bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-2xs overflow-hidden flex flex-col transition-colors">
-        <ItMasterPortfolio 
+        <ItMasterPortfolio
           clients={clients}
           externalSearch={search}
           quickFilter={quickFilter}
@@ -583,14 +562,12 @@ const ITPortfolioContent: React.FC = () => {
         />
       </div>
 
-      <ITClientFormModal 
-        isOpen={isModalOpen} 
+      <ITClientFormModal
+        isOpen={isModalOpen}
         onClose={() => {
           setIsModalOpen(false);
-          setOpenWithAutoFetch(false);
-        }} 
-        onSave={() => handleRefresh()} 
-        initialAutoFetchOpen={openWithAutoFetch}
+        }}
+        onSave={() => handleRefresh()}
       />
 
       <ITPortalSyncModal

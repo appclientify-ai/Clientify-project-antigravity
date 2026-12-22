@@ -21,13 +21,13 @@
     if (!hasLiveRuntime()) return;
     try {
       document.documentElement.dataset.clientifyExtVersion = '1.0.0';
-      document.documentElement.dataset.clientifyExtBuild = '2026-12-17c';
+      document.documentElement.dataset.clientifyExtBuild = '2026-12-22f';
     } catch {}
     window.postMessage(
       {
         type: 'CLIENTIFY_EXTENSION_READY',
         version: '1.0.0',
-        bridgeBuild: '2026-12-17c',
+        bridgeBuild: '2026-12-22f',
       },
       '*'
     );
@@ -37,8 +37,14 @@
     if (action === 'OPEN_GST_NOTICE_LOGIN' || action === 'START_GST_NOTICE_TAB_SYNC' || action === 'GET_LAST_NOTICE_EXTRACTION') {
       return 'CLIENTIFY_EXTENSION_NOTICE_ERROR';
     }
+    if (action === 'OPEN_GST_TURNOVER_LOGIN' || action === 'START_GST_TURNOVER_TAB_SYNC') {
+      return 'CLIENTIFY_EXTENSION_TURNOVER_ERROR';
+    }
     if (action === 'OPEN_IT_LOGIN' || action === 'START_IT_TAB_SYNC' || action === 'GET_LAST_IT_EXTRACTION') {
       return 'CLIENTIFY_EXTENSION_IT_ERROR';
+    }
+    if (action === 'OPEN_GST_SEARCH') {
+      return 'CLIENTIFY_EXTENSION_GST_SEARCH_ERROR';
     }
     return 'CLIENTIFY_EXTENSION_ERROR';
   };
@@ -129,6 +135,22 @@
         return;
       }
 
+      if (msg.type === 'CLIENTIFY_EXTENSION_OPEN_TURNOVER_LOGIN') {
+        safeSendMessage({
+          action: 'OPEN_GST_TURNOVER_LOGIN',
+          payload: msg.payload || {},
+        });
+        return;
+      }
+
+      if (msg.type === 'CLIENTIFY_EXTENSION_START_TURNOVER_SYNC') {
+        safeSendMessage({
+          action: 'START_GST_TURNOVER_TAB_SYNC',
+          payload: msg.payload || {},
+        });
+        return;
+      }
+
       if (msg.type === 'CLIENTIFY_EXTENSION_OPEN_NOTICE_LOGIN') {
         safeSendMessage(
           {
@@ -200,6 +222,38 @@
             );
           }
         });
+        return;
+      }
+
+      if (msg.type === 'CLIENTIFY_EXTENSION_OPEN_GST_SEARCH') {
+        safeSendMessage(
+          {
+            action: 'OPEN_GST_SEARCH',
+            payload: msg.payload || {},
+          },
+          (resp, err) => {
+            if (!err && resp?.ok) {
+              window.postMessage(
+                {
+                  type: 'CLIENTIFY_EXTENSION_GST_SEARCH_ACK',
+                  ok: true,
+                  requestId: msg.requestId || '',
+                  tabId: resp.tabId || null,
+                },
+                '*'
+              );
+            } else {
+              window.postMessage(
+                {
+                  type: 'CLIENTIFY_EXTENSION_GST_SEARCH_ERROR',
+                  requestId: msg.requestId || '',
+                  error: err || resp?.error || 'Could not open GST Taxpayer Search tab.',
+                },
+                '*'
+              );
+            }
+          }
+        );
         return;
       }
 
@@ -280,6 +334,9 @@
         message.type === 'CLIENTIFY_EXTENSION_NOTICE_TAB_OPENED' ||
         message.type === 'CLIENTIFY_EXTENSION_NOTICE_RESULT' ||
         message.type === 'CLIENTIFY_EXTENSION_NOTICE_ERROR' ||
+        message.type === 'CLIENTIFY_EXTENSION_TURNOVER_PROGRESS' ||
+        message.type === 'CLIENTIFY_EXTENSION_TURNOVER_RESULT' ||
+        message.type === 'CLIENTIFY_EXTENSION_TURNOVER_ERROR' ||
         message.type === 'CLIENTIFY_EXTENSION_IT_PROGRESS' ||
         message.type === 'CLIENTIFY_EXTENSION_IT_RESULT' ||
         message.type === 'CLIENTIFY_EXTENSION_IT_ERROR'

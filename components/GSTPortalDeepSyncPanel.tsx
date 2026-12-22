@@ -46,6 +46,8 @@ export interface DeepSyncApplyPayload {
   stakeholders?: Stakeholder[];
   filingHistory?: GSTFilingHistoryEntry[];
   filingRangeSummary?: string;
+  fyTurnovers?: Record<string, { fy: string; amount?: number; slab?: string; exceeds5Cr?: boolean; source?: string; fetchedAt?: string }>;
+  aggregateTurnoverSlab?: string;
   gstCertificate?: string;
   gstCertificateName?: string;
   gstCertificateDriveId?: string;

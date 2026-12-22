@@ -14,6 +14,9 @@ export interface ParsedItDocumentData {
   tradeName: string;
   fatherName: string;
   dob: string;
+  aadhaarLinked?: boolean;
+  aadhaarStatus?: string;
+  aadhaarNumber?: string;
   mobile: string;
   email: string;
   address: string;
@@ -25,6 +28,7 @@ export interface ParsedItDocumentData {
   filedStatus: boolean;
   refundStatus: string;
   natureOfWork: NatureOfWork | string;
+  employmentType?: string;
   bankDetails?: BankDetails;
   filedReturns?: ParsedMultiAyReturnRow[];
 }
@@ -82,11 +86,21 @@ export function parseItFiledFormsMultiFy(rawText: string): ParsedMultiFyFormRow[
 export function stripItHtmlToText(raw: string): string;
 export function buildItPdfPasswordCandidates(pan?: string, dob?: string): string[];
 export function inferItCategoryFromPan(pan: string): string;
+export function inferNatureAndEmploymentFromItr(
+  itrForm?: string,
+  contextText?: string,
+  category?: string
+): { natureOfWork: string; employmentType: string };
 export function normalizeItDateToISO(rawDate: string): string;
 export function normalizeAssessmentYear(rawAy: string): string;
 export function extractPan(rawText: string): string;
 export function extractItrForm(rawText: string): string;
 export function extractAssessmentYear(rawText: string): string;
+export function extractAadhaarLinkStatus(rawText: string): {
+  aadhaarLinked?: boolean;
+  aadhaarStatus: string;
+  aadhaarNumber: string;
+};
 export function parseItrDocumentText(rawText: string): ParsedItDocumentData;
 export function parseItFiledReturnsMultiAy(rawText: string): ParsedMultiAyReturnRow[];
 export function parseItPrefillOrItrJson(jsonObj: any): ParsedItDocumentData;

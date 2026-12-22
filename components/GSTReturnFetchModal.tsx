@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Client, GstReturnLookupResult } from '../types';
 import { api } from '../services/api';
+import { openGstSearchTaxpayerPage } from '../services/extensionPasswordSync';
 import { toast } from 'sonner';
 
 export type ReturnFetchMode = 'monthly' | 'quarterly' | 'composition' | 'gstr4' | 'gstr9';
@@ -271,14 +272,13 @@ export const GSTReturnFetchModal: React.FC<GSTReturnFetchModalProps> = ({
           {error && (
             <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-xs text-rose-600 dark:text-rose-400 flex flex-wrap items-center justify-between gap-2">
               <span>⚠️ {error}</span>
-              <a
-                href="https://services.gst.gov.in/services/searchtp"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[11px] font-semibold underline shrink-0"
+              <button
+                type="button"
+                onClick={() => openGstSearchTaxpayerPage(client?.gstProfile?.gstin)}
+                className="text-[11px] font-semibold underline shrink-0 cursor-pointer"
               >
                 Open GST Portal ↗
-              </a>
+              </button>
             </div>
           )}
 

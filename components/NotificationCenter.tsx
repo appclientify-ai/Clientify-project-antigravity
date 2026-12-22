@@ -364,9 +364,15 @@ export const NotificationCenter: React.FC<{
     window.addEventListener('clientify_show_toast_banner', handleShowToast);
     window.addEventListener('clientify_show_whatsapp_banner', handleShowToast);
     
-    // Initial scan and setup periodic scan
-    scanDeadlines();
-    const interval = setInterval(scanDeadlines, 1000 * 60 * 15); // every 15 mins
+    // Initial scan and setup periodic scan (only when tab is visible/active so Render can sleep cleanly)
+    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+      scanDeadlines();
+    }
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        scanDeadlines();
+      }
+    }, 1000 * 60 * 15); // every 15 mins only when tab active
 
     const handleDbChange = () => {
       scanDeadlines();

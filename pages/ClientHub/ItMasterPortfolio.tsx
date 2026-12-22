@@ -415,9 +415,16 @@ const ItMasterPortfolio: React.FC<ItMasterPortfolioProps> = ({
                     </div>
 
                     <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
-                      <span className="text-slate-500 dark:text-slate-400 font-medium">ITR / Work</span>
+                      <span className="text-slate-500 dark:text-slate-400 font-medium">Father Name</span>
+                      <span className="font-medium text-slate-700 dark:text-slate-300 truncate max-w-[140px]">
+                        {client.itProfile?.fatherName || '---'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-500 dark:text-slate-400 font-medium">ITR Form</span>
                       <span className="font-semibold text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-750 px-2 py-0.5 rounded border border-slate-200/70 dark:border-slate-700/70 text-[11px]">
-                        {client.itProfile?.itrFiled || 'ITR'} ({client.itProfile?.natureOfWork || 'Salaried'})
+                        {client.itProfile?.itrFiled || '---'}
                       </span>
                     </div>
 
@@ -614,7 +621,9 @@ const ItMasterPortfolio: React.FC<ItMasterPortfolioProps> = ({
                             {client.tradeName}
                           </p>
                         )}
-                        <span className="text-[10px] text-indigo-600 dark:text-indigo-400 font-medium block mt-0.5">{client.itProfile?.category || 'Individual'}</span>
+                        <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                          <span className="text-[10px] text-indigo-600 dark:text-indigo-400 font-medium">{client.itProfile?.category || 'Individual'}</span>
+                        </div>
                       </td>
 
                       {/* PAN No. */}
@@ -657,8 +666,8 @@ const ItMasterPortfolio: React.FC<ItMasterPortfolioProps> = ({
 
                       {/* ITR Form */}
                       <td className="px-3 py-2.5 whitespace-nowrap min-w-[100px]">
-                        <span className="px-2 py-0.5 rounded-md text-[11px] font-medium tracking-tight bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                          {client.itProfile?.itrFiled || 'ITR'}
+                        <span className="inline-block w-fit px-2 py-0.5 rounded-md text-[11px] font-medium tracking-tight bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                          {client.itProfile?.itrFiled || '---'}
                         </span>
                       </td>
 

@@ -32,6 +32,8 @@ interface ITAutoFetchPanelProps {
   username?: string;
   password?: string;
   clients?: Client[];
+  defaultMode?: 'file' | 'gmail' | 'portal';
+  autoStartProfileFetchKey?: number;
   onApply: (payload: ItAutoFetchApplyPayload) => void;
   onClose?: () => void;
 }
@@ -42,10 +44,16 @@ export const ITAutoFetchPanel: React.FC<ITAutoFetchPanelProps> = ({
   username = '',
   password = '',
   clients = [],
+  defaultMode = 'file',
+  autoStartProfileFetchKey = 0,
   onApply,
   onClose,
 }) => {
-  const [activeMode, setActiveMode] = useState<'file' | 'gmail' | 'portal'>('file');
+  const [activeMode, setActiveMode] = useState<'file' | 'gmail' | 'portal'>(defaultMode);
+  const autoApplyOnExtResultRef = useRef(false);
+  const onApplyRef = useRef(onApply);
+  onApplyRef.current = onApply;
+  const lastAutoTriggerKeyRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const portalHtmlInputRef = useRef<HTMLInputElement>(null);
 
@@ -97,11 +105,16 @@ export const ITAutoFetchPanel: React.FC<ITAutoFetchPanelProps> = ({
               tradeName: '',
               fatherName: d.profile?.fatherName || '',
               dob: d.profile?.dob || '',
+              aadhaarLinked: d.profile?.aadhaarLinked,
+              aadhaarStatus: d.profile?.aadhaarStatus || '',
+              aadhaarNumber: d.profile?.aadhaarNumber || '',
               mobile: d.profile?.mobile || '',
               email: d.profile?.email || '',
               address: d.profile?.address || '',
               category: d.profile?.category || 'Individual',
               itrForm: d.profile?.itrForm || d.filedReturns?.[0]?.itrForm || '',
+              natureOfWork: d.profile?.natureOfWork || '',
+              employmentType: d.profile?.employmentType || '',
               assessmentYear: d.filedReturns?.[0]?.assessmentYear || '',
               acknowledgementNo: d.filedReturns?.[0]?.acknowledgementNo || '',
               filingDate: d.filedReturns?.[0]?.filingDate || '',
@@ -117,6 +130,10 @@ export const ITAutoFetchPanel: React.FC<ITAutoFetchPanelProps> = ({
           toast.success(
             `Fetched IT Profile${d.filedReturns?.length ? ` + ${d.filedReturns.length} Filed AY(s)` : ''} via Extension!`
           );
+          if (autoApplyOnExtResultRef.current && (payload.parsed.legalName || payload.parsed.pan || payload.parsed.mobile || payload.parsed.email)) {
+            autoApplyOnExtResultRef.current = false;
+            onApplyRef.current(payload);
+          }
         } catch (err: any) {
           toast.error(err?.message || 'Failed to parse extension IT extraction.');
         } finally {
@@ -129,12 +146,23 @@ export const ITAutoFetchPanel: React.FC<ITAutoFetchPanelProps> = ({
     return () => window.removeEventListener('message', onMessage);
   }, [cleanPan, dob]);
 
-  const handleExtensionStepFetch = (modeType: 'open' | 'active') => {
+  const handleExtensionStepFetch = (
+    modeType: 'open' | 'active',
+    stepScope: 'profile' | 'all' = 'all',
+    autoApplyOnSuccess: boolean = false
+  ) => {
+    const autoLogout = localStorage.getItem('clientify_it_auto_logout') !== 'false';
+    const isProfileOnly = stepScope === 'profile';
+    autoApplyOnExtResultRef.current = autoApplyOnSuccess;
     setExtBusy(true);
     setExtStage(
       modeType === 'open'
-        ? 'Opening Income Tax Portal... Complete login/OTP; Extension will fetch Profile & Filed Returns automatically.'
-        : 'Scanning open logged-in Income Tax Portal tab step by step...'
+        ? isProfileOnly
+          ? 'Opening Income Tax Portal for Profile Only Fetch... Log in cleanly; Name, DOB, Father Name, Mobile, Email, Address & Bank will auto-fill.'
+          : 'Opening Income Tax Portal... Complete login/OTP; Extension will fetch Profile & Filed Returns automatically.'
+        : isProfileOnly
+          ? 'Fetching Profile & Bank Details from active logged-in IT Portal tab...'
+          : 'Scanning open logged-in Income Tax Portal tab step by step...'
     );
     window.postMessage(
       {
@@ -144,13 +172,30 @@ export const ITAutoFetchPanel: React.FC<ITAutoFetchPanelProps> = ({
           username: username || cleanPan,
           password: password || '',
           dob: dob || '',
-          stepMode: 'all',
-          autoLogoutAfterSync: localStorage.getItem('clientify_it_auto_logout') !== 'false',
+          stepMode: isProfileOnly ? 'profile' : 'all',
+          steps: isProfileOnly
+            ? { profile: true, returns: false, audit: false, logout: autoLogout }
+            : { profile: true, returns: true, audit: true, logout: autoLogout },
+          autoLogoutAfterSync: autoLogout,
         },
       },
       '*'
     );
   };
+
+  useEffect(() => {
+    setActiveMode(defaultMode);
+  }, [defaultMode]);
+
+  useEffect(() => {
+    if (autoStartProfileFetchKey > 0 && autoStartProfileFetchKey !== lastAutoTriggerKeyRef.current) {
+      lastAutoTriggerKeyRef.current = autoStartProfileFetchKey;
+      setActiveMode('portal');
+      if (cleanPan.length === 10) {
+        handleExtensionStepFetch('open', 'profile', true);
+      }
+    }
+  }, [autoStartProfileFetchKey, cleanPan]);
 
   const handleFileProcess = async (file: File, passOverride?: string) => {
     setLastFile(file);
@@ -323,19 +368,6 @@ export const ITAutoFetchPanel: React.FC<ITAutoFetchPanelProps> = ({
     toast.success(`Extracted fields${parsed.pan ? ` for PAN ${parsed.pan}` : ''}!`);
   };
 
-  const handleOpenItPortal = () => {
-    const idToCopy = username || cleanPan;
-    if (idToCopy) {
-      navigator.clipboard.writeText(idToCopy);
-      toast.success(
-        password
-          ? 'User ID / PAN copied! Password visible in field above — paste in IT Portal.'
-          : 'PAN / User ID copied to clipboard!'
-      );
-    }
-    window.open('https://eportal.incometax.gov.in/iec/foservices/#/login', '_blank');
-  };
-
   return (
     <div className="bg-indigo-50/60 dark:bg-indigo-950/25 border border-indigo-200 dark:border-indigo-800/70 rounded-2xl p-4 space-y-3 animate-in fade-in duration-200">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -503,38 +535,26 @@ export const ITAutoFetchPanel: React.FC<ITAutoFetchPanelProps> = ({
         <div className="bg-white dark:bg-slate-900 rounded-xl border border-indigo-100 dark:border-slate-800 p-3.5 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] text-slate-600 dark:text-slate-300">
-              IT Portal restricts public PAN lookups. Log in yourself, open <strong>My Profile</strong> or <strong>View Filed Returns</strong>, press <kbd className="px-1 bg-slate-100 dark:bg-slate-800 rounded">Ctrl+A</kbd> + <kbd className="px-1 bg-slate-100 dark:bg-slate-800 rounded">Ctrl+C</kbd> (or save HTML):
+              Log in to <strong>eportal.incometax.gov.in</strong> with Clientify Extension to auto-fetch Profile (Name, DOB, Father Name, Mobile, Email, Address &amp; Bank) — or copy-paste My Profile text below:
             </span>
             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => handleExtensionStepFetch('open')}
+                onClick={() => handleExtensionStepFetch('open', 'profile', true)}
                 disabled={extBusy}
                 className="h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer shrink-0 disabled:opacity-50"
+                title="Open IT Portal, auto-fill PAN/Password slowly & fetch Personal Profile + Bank Details only"
               >
-                ⚡ Step-by-Step Fetch (Ext)
+                👤 Fetch Profile Only (Portal)
               </button>
               <button
                 type="button"
-                onClick={() => handleExtensionStepFetch('active')}
+                onClick={() => handleExtensionStepFetch('active', 'profile', true)}
                 disabled={extBusy}
-                className="h-8 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer shrink-0 disabled:opacity-50"
+                className="h-8 px-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold cursor-pointer shrink-0 disabled:opacity-50"
+                title="Already logged in to eportal.incometax.gov.in? Click to extract Profile immediately"
               >
-                Sync Open Tab
-              </button>
-              <button
-                type="button"
-                onClick={handleOpenItPortal}
-                className="h-8 px-3 rounded-xl bg-slate-900 hover:bg-indigo-600 text-white text-xs font-bold cursor-pointer shrink-0"
-              >
-                Open IT Portal ↗
-              </button>
-              <button
-                type="button"
-                onClick={() => portalHtmlInputRef.current?.click()}
-                className="h-8 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800"
-              >
-                Upload HTML
+                Sync Open Tab (Profile)
               </button>
               <input
                 ref={portalHtmlInputRef}
@@ -561,7 +581,14 @@ export const ITAutoFetchPanel: React.FC<ITAutoFetchPanelProps> = ({
             placeholder="Paste copied My Profile or View Filed Returns table text here (Name, PAN, Father Name, DOB, Mobile, Email, Address, AYs & Ack Numbers)..."
             className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono outline-none focus:border-indigo-500"
           />
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => portalHtmlInputRef.current?.click()}
+              className="h-8 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              Upload Saved HTML
+            </button>
             <button
               type="button"
               onClick={handleParsePasted}
@@ -602,16 +629,20 @@ export const ITAutoFetchPanel: React.FC<ITAutoFetchPanelProps> = ({
               </span>
             </div>
             <div>
-              <span className="text-slate-400 text-[9px] uppercase font-bold block">DOB / Father</span>
+              <span className="text-slate-400 text-[9px] uppercase font-bold block">DOB / Father / Aadhaar</span>
               <span className="font-semibold text-slate-700 dark:text-slate-300 truncate block">
-                {previewResult.parsed.dob || '—'} {previewResult.parsed.fatherName ? `• ${previewResult.parsed.fatherName}` : ''}
+                {previewResult.parsed.dob || '—'}
+                {previewResult.parsed.fatherName ? ` • S/o ${previewResult.parsed.fatherName}` : ''}
+                {previewResult.parsed.aadhaarStatus ? ` • Aadhaar: ${previewResult.parsed.aadhaarStatus}` : ''}
               </span>
             </div>
             <div>
-              <span className="text-slate-400 text-[9px] uppercase font-bold block">ITR / Bank</span>
+              <span className="text-slate-400 text-[9px] uppercase font-bold block">ITR Form / Bank</span>
               <span className="font-semibold text-slate-700 dark:text-slate-300 truncate block">
                 {previewResult.parsed.itrForm || '—'}
-                {previewResult.parsed.bankDetails?.accountNo ? ` • A/C ${previewResult.parsed.bankDetails.accountNo.slice(-4)}` : ''}
+                {previewResult.parsed.bankDetails?.bankName || previewResult.parsed.bankDetails?.accountNo
+                  ? ` • ${[previewResult.parsed.bankDetails.bankName, previewResult.parsed.bankDetails.accountNo].filter(Boolean).join(' ')}`
+                  : ''}
               </span>
             </div>
           </div>

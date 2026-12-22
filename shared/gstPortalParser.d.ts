@@ -246,6 +246,17 @@ export function normalizeEmailSubjectForDedupe(subject?: string): string;
 export function buildGstMailSemanticKey(mail?: Record<string, any>, parsedInput?: ParsedGstEmail | null): string;
 export function buildReturnLogSemanticKey(log?: Record<string, any>): string;
 export function dedupeReturnChallanLogList<T extends Record<string, any>>(logs?: T[]): T[];
+export interface CleanDailyReturnFiledLogsOptions {
+  nowMs?: number;
+  monthlyExisting?: Record<string, any> | null;
+  quarterlyExisting?: Record<string, any> | null;
+  compExisting?: Record<string, any> | null;
+}
+export function cleanDailyReturnFiledLogs<T extends Record<string, any>>(
+  logs?: T[],
+  nowMsOrOpts?: number | CleanDailyReturnFiledLogsOptions,
+  extraOpts?: CleanDailyReturnFiledLogsOptions
+): T[];
 export function addMonthsToIsoDate(isoDate?: string, months?: number): string;
 export function resolveGstRegistrationSyncUpsert(
   existingList: any[],
@@ -295,4 +306,79 @@ export function buildLitigationEmailMergedRecord(params: {
   activeDocName?: string;
   cloudPatch?: Record<string, any>;
 }): any;
+export function buildIncrementalGmailDateFilter(options?: {
+  lookbackDays?: number;
+  lastCheckedAtMs?: number;
+  lastCheckedEmail?: string;
+  activeEmail?: string;
+  forceFullLookback?: boolean;
+  nowMs?: number;
+  overlapSeconds?: number;
+}): {
+  mode: 'incremental' | 'full';
+  dateExpr: string;
+  afterSeconds: number;
+  checkedFromMs: number;
+};
+export function shouldRunAppOpenMailWatch(options?: {
+  autoWatchEnabled?: boolean;
+  isVisible?: boolean;
+  isIdle?: boolean;
+  sessionCatchupDone?: boolean;
+  nowMs?: number;
+  lastCheckedAtMs?: number;
+  intervalMs?: number;
+  sessionMinGapMs?: number;
+}): boolean;
+export const GST_GSTR9_TURNOVER_THRESHOLD: number;
+export const GST_GSTR9C_TURNOVER_THRESHOLD: number;
+export interface GstFyTurnoverEntryParsed {
+  fy: string;
+  amount?: number;
+  slab?: string;
+  exceeds2Cr?: boolean;
+  exceeds5Cr?: boolean;
+  source?: string;
+  fetchedAt?: string;
+}
+export function normalizeGstFinancialYear(raw?: string): string;
+export function shiftIndianFy(fy?: string, deltaYears?: number): string;
+export function evaluateFyTurnoverApplicability(
+  amountOrEntry?: number | Partial<GstFyTurnoverEntryParsed>,
+  slabArg?: string
+): { exceeds2Cr?: boolean; exceeds5Cr?: boolean };
+export function resolveFyTurnoverEligibility(regDate?: string, cancelDate?: string, fy?: string): boolean;
+export function formatInrTurnoverCompact(amount?: number, slab?: string): string;
+export function parseGstTurnoverFromPortalText(
+  rawText?: string,
+  options?: {
+    regDate?: string;
+    cancelDate?: string;
+    targetFy?: string;
+    aatoRecords?: Array<Record<string, any>>;
+  }
+): {
+  fyTurnovers: Record<string, GstFyTurnoverEntryParsed>;
+  annualTurnover?: number;
+  turnoverSlab?: string;
+};
+export function makeGstr9FyConfigKey(fy?: string, clientId?: string): string;
+export function getDefaultPreviousIndianFy(nowDate?: Date): string;
+export function getClientEligibleTurnoverFys(client: any, nowDate?: Date): string[];
+export function isClientCompositionOnlyInFy(client: any, fy?: string): boolean;
+export function computeGstr9EnrollmentPlan(
+  client: any,
+  existingWatchlist?: Record<string, string[]>,
+  existingConfig?: Record<string, any>,
+  options?: {
+    targetFys?: string[];
+    respectManualRemoval?: boolean;
+    updateAllEligibleConfig?: boolean;
+  }
+): {
+  autoAddedFys: string[];
+  updatedFys: string[];
+  watchlistPatch: Record<string, string[]>;
+  configPatch: Record<string, any>;
+};
 

@@ -6,6 +6,7 @@ import {
   buildGstr10CancellationWorkTask,
   buildLitigationEmailMergedRecord,
   buildReturnLogSemanticKey,
+  cleanDailyReturnFiledLogs,
   dedupeReturnChallanLogList,
   getQuarterMetaForMonth,
   GST_FY_QUARTERS,
@@ -210,7 +211,11 @@ export async function processWebhookMessagesForTenant({
   ]);
 
   const processedSet = new Set(Array.isArray(processedRaw) ? processedRaw : []);
-  const prevLog = dedupeReturnChallanLogList(Array.isArray(existingLogRaw) ? existingLogRaw : []);
+  const prevLog = cleanDailyReturnFiledLogs(Array.isArray(existingLogRaw) ? existingLogRaw : [], Date.now(), {
+    monthlyExisting,
+    quarterlyExisting,
+    compExisting,
+  });
   const loggedMailIds = new Set(prevLog.map((x) => x?.mailId).filter(Boolean));
   const loggedSemanticKeys = new Set(prevLog.map((x) => buildReturnLogSemanticKey(x)));
   const prevQueueRaw = Array.isArray(existingQueueRaw) ? existingQueueRaw : [];
@@ -748,7 +753,8 @@ export async function processWebhookMessagesForTenant({
       const isAutoUpdateStage = ['REPLY_FILED', 'ORDER_PASSED', 'APPEAL_FILED', 'APPEAL_ADMITTED', 'HEARING_NOTICE'].includes(stage);
       const matchedLitCli = matchClientRecord(parsed, clients);
 
-      if (matchedLitCli && (isAutoUpdateStage || Boolean(vaultSettingsVal?.autoSyncNewNotices))) {
+      // Fresh NEW_NOTICE emails are never auto-removed without user review/action in Notice Mail Inbox
+      if (matchedLitCli && isAutoUpdateStage) {
         let litParsed = { ...(parsed.litigationData || {}) };
         const incomingAtts = Array.isArray(mail.attachments) ? mail.attachments : [];
         const pdfAtt =
@@ -970,8 +976,12 @@ export async function processWebhookMessagesForTenant({
   if (needGstr4) ops.push(patchAppDataVal(itemsColl, userMatches, creatorId, creatorName, 'clientify_gstr4_filing_v1', gstr4Patch));
   if (needGstr9) ops.push(patchAppDataVal(itemsColl, userMatches, creatorId, creatorName, 'clientify_gstr9_filing_data_v2', gstr9Patch));
 
-  if (newLogEntries.length > 0 || prevLog.length !== (Array.isArray(existingLogRaw) ? existingLogRaw.length : 0)) {
-    const combinedLog = dedupeReturnChallanLogList([...newLogEntries, ...prevLog]).slice(0, 250);
+  const combinedLog = cleanDailyReturnFiledLogs([...newLogEntries, ...prevLog], Date.now(), {
+    monthlyExisting,
+    quarterlyExisting,
+    compExisting,
+  }).slice(0, 500);
+  if (newLogEntries.length > 0 || combinedLog.length !== (Array.isArray(existingLogRaw) ? existingLogRaw.length : 0)) {
     ops.push(saveAppDataVal(itemsColl, userMatches, creatorId, creatorName, CHALLAN_RETURN_LOG_KEY, combinedLog));
   }
 
@@ -984,7 +994,7 @@ export async function processWebhookMessagesForTenant({
   if (newQueueEntries.length > 0 || prevQueue.length > 0) {
     const combinedQueue = [...newQueueEntries, ...prevQueue]
       .filter((q) => q && q.id && !processedSet.has(q.id))
-      .slice(0, 250);
+      .slice(0, 1000);
     if (newQueueEntries.length > 0 || combinedQueue.length !== prevQueue.length) {
       ops.push(saveAppDataVal(itemsColl, userMatches, creatorId, creatorName, CLOUD_MAIL_QUEUE_KEY, combinedQueue));
     }
@@ -1337,6 +1347,15 @@ function installEvery10MinTrigger() {
     .everyMinutes(10)
     .create();
   checkGstInboxEvery10Min();
+}
+
+function disable24x7Triggers() {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'checkGstInboxEvery10Min') {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
 }
 `;
 }

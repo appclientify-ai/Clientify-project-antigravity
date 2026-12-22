@@ -7,7 +7,7 @@ import { api } from '../services/api';
 import { saveSyncedItrReturnEntry } from '../services/itMailSyncService';
 import { archiveItDocToGoogleVault } from '../services/googleWorkspace';
 import { autoBillForReturnFiling } from '../services/returnBillingService';
-import { ayToFy, normalizeAssessmentYear } from '../shared/itPortalParser';
+import { ayToFy, inferNatureAndEmploymentFromItr, normalizeAssessmentYear } from '../shared/itPortalParser';
 import { fyToAy } from '../services/itShareHelper';
 import FaIcon from './FaIcon';
 
@@ -44,11 +44,16 @@ interface NormalizedItSyncState {
     legalName: string;
     fatherName: string;
     dob: string;
+    aadhaarLinked?: boolean;
+    aadhaarStatus?: string;
+    aadhaarNumber?: string;
     mobile: string;
     email: string;
     address: string;
     category: string;
     itrForm: string;
+    natureOfWork?: string;
+    employmentType?: string;
     bankDetails?: {
       bankName?: string;
       accountNo?: string;
@@ -201,6 +206,29 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
         payload.profile.itrForm || baseProfile.itrFiled || 'N/A'
       ) as ITProfile['itrFiled'];
 
+      const rawWork = String(payload.profile.natureOfWork || '').trim();
+      const mappedWork =
+        rawWork === 'Business' || rawWork === 'Profession' || rawWork === 'Business/Profession'
+          ? 'Business/Profession'
+          : rawWork === 'Capital Gain' || rawWork === 'Capital Gains'
+            ? 'Capital Gains'
+            : rawWork;
+      const inferredWork = inferNatureAndEmploymentFromItr(
+        resolvedItrFiled === 'N/A' ? '' : resolvedItrFiled,
+        '',
+        payload.profile.category || baseProfile.category
+      );
+
+      const resolvedAadhaarStatus = (
+        payload.profile.aadhaarStatus ||
+        (payload.profile.aadhaarLinked === true
+          ? 'Linked'
+          : payload.profile.aadhaarLinked === false
+            ? 'Not Linked'
+            : baseProfile.aadhaarStatus) ||
+        'Unknown'
+      ) as ITProfile['aadhaarStatus'];
+
       const mergedProfile: ITProfile = {
         ...baseProfile,
         pan: targetPan || baseProfile.pan || '',
@@ -208,8 +236,16 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
         password: latestUpdatedItPassRef.current || baseProfile.password || '',
         fatherName: payload.profile.fatherName || baseProfile.fatherName || '',
         dob: payload.profile.dob || baseProfile.dob || targetClient?.dob || '',
+        aadhaarLinked:
+          typeof payload.profile.aadhaarLinked === 'boolean'
+            ? payload.profile.aadhaarLinked
+            : baseProfile.aadhaarLinked,
+        aadhaarStatus: resolvedAadhaarStatus,
+        aadhaarNumber: payload.profile.aadhaarNumber || baseProfile.aadhaarNumber || '',
         category: (payload.profile.category || baseProfile.category || 'Individual') as any,
         itrFiled: resolvedItrFiled,
+        natureOfWork: (mappedWork || inferredWork.natureOfWork || baseProfile.natureOfWork || 'Salaried') as any,
+        employmentType: ((payload.profile.employmentType || inferredWork.employmentType || baseProfile.employmentType || 'Private') as any),
         lastSyncAt: new Date().toISOString(),
       };
 
@@ -533,11 +569,19 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
               legalName: d.profile?.legalName || selectedClient?.legalName || selectedClient?.tradeName || '',
               fatherName: d.profile?.fatherName || selectedClient?.itProfile?.fatherName || '',
               dob: d.profile?.dob || selectedClient?.itProfile?.dob || selectedClient?.dob || '',
+              aadhaarLinked:
+                typeof d.profile?.aadhaarLinked === 'boolean'
+                  ? d.profile.aadhaarLinked
+                  : selectedClient?.itProfile?.aadhaarLinked,
+              aadhaarStatus: d.profile?.aadhaarStatus || selectedClient?.itProfile?.aadhaarStatus || '',
+              aadhaarNumber: d.profile?.aadhaarNumber || selectedClient?.itProfile?.aadhaarNumber || '',
               mobile: d.profile?.mobile || selectedClient?.mobile || '',
               email: d.profile?.email || selectedClient?.email || '',
               address: d.profile?.address || selectedClient?.address || '',
               category: d.profile?.category || selectedClient?.itProfile?.category || 'Individual',
               itrForm: d.profile?.itrForm || selectedClient?.itProfile?.itrFiled || '',
+              natureOfWork: d.profile?.natureOfWork || '',
+              employmentType: d.profile?.employmentType || '',
               bankDetails: d.profile?.bankDetails || selectedClient?.bankDetails,
             },
             filedReturns: (Array.isArray(d.filedReturns) ? d.filedReturns : []).map((r: any) => ({
@@ -802,7 +846,7 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
           <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                2. Choose Dedicated Fetch Option or Step-by-Step Pipeline
+                2. Select Steps to Fetch
               </div>
               <div className="flex items-center gap-2 text-xs">
                 <label className="font-bold text-slate-500">Target FY / AY:</label>
@@ -817,45 +861,6 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
                   ))}
                 </select>
               </div>
-            </div>
-
-            {/* Dedicated Separate Fetch Buttons (Profile Details vs Filed ITR) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => handleOpenItLogin(false, 'profile')}
-                className="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-left transition-all cursor-pointer flex items-center justify-between gap-2"
-              >
-                <div>
-                  <div className="text-xs font-extrabold text-sky-800 dark:text-sky-200">
-                    👤 1. Fetch Client Details (Profile Only)
-                  </div>
-                  <div className="text-[11px] text-sky-700/80 dark:text-sky-300/80">
-                    Opens My Profile + Bank A/C → Fills Father Name, DOB, Mobile, Email, Address &amp; IFSC
-                  </div>
-                </div>
-                <span className="px-2.5 py-1 rounded-lg bg-sky-600 text-white text-[11px] font-bold shrink-0">
-                  Fetch Profile
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleOpenItLogin(false, 'returns')}
-                className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-left transition-all cursor-pointer flex items-center justify-between gap-2"
-              >
-                <div>
-                  <div className="text-xs font-extrabold text-emerald-800 dark:text-emerald-200">
-                    📄 2. Fetch Filed ITR Only (Set AY &amp; Mark Filed)
-                  </div>
-                  <div className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
-                    Opens View Filed Returns → Downloads ITR PDF, sets fetched AY &amp; marks Filed
-                  </div>
-                </div>
-                <span className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold shrink-0">
-                  Fetch ITR
-                </span>
-              </button>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
               <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-700 cursor-pointer">
@@ -966,39 +971,6 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
                 Load Last Sync
               </button>
             </div>
-
-            {/* Individual Single-Step Triggers on already-logged-in tab */}
-            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
-              <span className="font-bold text-slate-500">Single Step (Open Tab):</span>
-              <button
-                type="button"
-                onClick={() => handleSyncActiveTab('profile')}
-                className="px-3 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 font-semibold border border-indigo-200 dark:border-indigo-800 cursor-pointer"
-              >
-                1. Profile & Bank Only
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSyncActiveTab('returns')}
-                className="px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 font-semibold border border-emerald-200 dark:border-emerald-800 cursor-pointer"
-              >
-                2. Filed ITRs Only
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSyncActiveTab('audit')}
-                className="px-3 py-1.5 rounded-lg bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 hover:bg-purple-100 font-semibold border border-purple-200 dark:border-purple-800 cursor-pointer"
-              >
-                3. Audit 3CD & Balance Sheet Only
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSyncActiveTab('logout')}
-                className="px-3 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 hover:bg-rose-100 font-semibold border border-rose-200 dark:border-rose-800 cursor-pointer"
-              >
-                4. Clean Logout Only
-              </button>
-            </div>
           </div>
 
           {/* Progress / Error / Saved Banner */}
@@ -1106,6 +1078,92 @@ export const ITPortalSyncModal: React.FC<ITPortalSyncModalProps> = ({
                       setNormalized({ ...normalized, profile: { ...normalized.profile, email: e.target.value } })
                     }
                     className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 mt-1"
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-500 font-bold">ITR Form Filed</label>
+                  <input
+                    value={normalized.profile.itrForm || 'N/A'}
+                    onChange={(e) => {
+                      const nextForm = e.target.value;
+                      const inferred = inferNatureAndEmploymentFromItr(nextForm, '', normalized.profile.category);
+                      setNormalized({
+                        ...normalized,
+                        profile: {
+                          ...normalized.profile,
+                          itrForm: nextForm,
+                          natureOfWork: inferred.natureOfWork,
+                          employmentType: inferred.employmentType,
+                        },
+                      });
+                    }}
+                    className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold mt-1"
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-500 font-bold">Nature of Income</label>
+                  <select
+                    value={normalized.profile.natureOfWork || 'Salaried'}
+                    onChange={(e) =>
+                      setNormalized({
+                        ...normalized,
+                        profile: { ...normalized.profile, natureOfWork: e.target.value },
+                      })
+                    }
+                    className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold mt-1"
+                  >
+                    <option value="Salaried">Salaried</option>
+                    <option value="Business/Profession">Business/Profession</option>
+                    <option value="Capital Gains">Capital Gains</option>
+                    <option value="House Property">House Property</option>
+                    <option value="Other Sources">Other Sources</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-slate-500 font-bold">Employment Sector</label>
+                  <select
+                    value={normalized.profile.employmentType || 'Private'}
+                    onChange={(e) =>
+                      setNormalized({
+                        ...normalized,
+                        profile: { ...normalized.profile, employmentType: e.target.value },
+                      })
+                    }
+                    className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold mt-1"
+                  >
+                    <option value="Private">Private</option>
+                    <option value="Govt">Govt</option>
+                    <option value="PSU">PSU</option>
+                    <option value="Pensioner">Pensioner</option>
+                    <option value="N/A">N/A</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-slate-500 font-bold">Aadhaar-PAN Link Status</label>
+                  <input
+                    value={
+                      [normalized.profile.aadhaarStatus || 'Unknown', normalized.profile.aadhaarNumber]
+                        .filter(Boolean)
+                        .join(' • ')
+                    }
+                    readOnly
+                    className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold mt-1"
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-500 font-bold">Primary Refund Bank</label>
+                  <input
+                    value={
+                      [
+                        normalized.profile.bankDetails?.bankName,
+                        normalized.profile.bankDetails?.accountNo,
+                        normalized.profile.bankDetails?.ifsc,
+                      ]
+                        .filter(Boolean)
+                        .join(' • ') || '—'
+                    }
+                    readOnly
+                    className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono mt-1"
                   />
                 </div>
               </div>

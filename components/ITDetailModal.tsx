@@ -132,15 +132,13 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className="text-base sm:text-xl font-bold tracking-tight text-white truncate">{client.legalName || client.tradeName}</h2>
+                  <h2 className="text-base sm:text-xl font-bold tracking-tight text-white truncate">Income Tax Assessee Profile</h2>
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${client.status === 'Active' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
                     }`}>
                     {client.status}
                   </span>
                 </div>
-                {client.tradeName && client.tradeName !== client.legalName && (
-                  <p className="text-xs font-normal text-slate-400 mt-0.5 truncate">Trade Name: {client.tradeName}</p>
-                )}
+                <p className="text-xs font-normal text-slate-400 mt-0.5 truncate">Assessee identity, e-Filing credentials &amp; personal particulars below</p>
               </div>
             </div>
 
@@ -184,6 +182,27 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
                 <span className="px-2.5 py-1 rounded-xl bg-slate-800 text-slate-200 border border-slate-700 font-medium text-[11px] flex items-center gap-1.5">
                   <span className="text-[10px] font-bold uppercase text-slate-400">DOB:</span>
                   <span className="font-mono font-bold text-white">{formatDate(client.dob || itProf?.dob)}</span>
+                </span>
+              )}
+
+              {itProf?.itrFiled && itProf.itrFiled !== 'N/A' && (
+                <span className="px-2.5 py-1 rounded-xl bg-indigo-950/70 text-indigo-200 border border-indigo-700/70 font-bold text-[11px]">
+                  {itProf.itrFiled}
+                </span>
+              )}
+
+              {(itProf?.aadhaarStatus || typeof itProf?.aadhaarLinked === 'boolean') && (
+                <span
+                  className={`px-2.5 py-1 rounded-xl font-bold text-[11px] border ${
+                    itProf.aadhaarLinked === true || itProf.aadhaarStatus === 'Linked'
+                      ? 'bg-emerald-950/70 text-emerald-300 border-emerald-700/70'
+                      : itProf.aadhaarLinked === false || itProf.aadhaarStatus === 'Not Linked'
+                        ? 'bg-rose-950/70 text-rose-300 border-rose-700/70'
+                        : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  Aadhaar: {itProf.aadhaarStatus || (itProf.aadhaarLinked ? 'Linked' : 'Not Linked')}
+                  {itProf.aadhaarNumber ? ` (${itProf.aadhaarNumber})` : ''}
                 </span>
               )}
             </div>
@@ -257,6 +276,28 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
           {/* TAB 1: OVERVIEW & CREDENTIALS */}
           {activeTab === 'overview' && (
             <div className="space-y-4 sm:space-y-5 animate-in fade-in duration-200">
+              {/* Prominent Assessee Identity Banner inside Profile Body */}
+              <div className="bg-indigo-50/60 dark:bg-indigo-950/30 p-4 rounded-2xl border border-indigo-200/80 dark:border-indigo-800/60 shadow-xs">
+                <h3 className="text-[11px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300 mb-2">
+                  Client Profile Identity
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <p className="text-[10px] font-bold uppercase text-slate-400">Assessee / Legal Name</p>
+                    <p className="font-bold text-slate-900 dark:text-white text-base mt-0.5 break-words">{client.legalName || client.tradeName || '---'}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] font-bold uppercase text-slate-400">Trade / Business Name</p>
+                    <p className="font-semibold text-slate-800 dark:text-slate-100 text-sm mt-0.5 break-words">{client.tradeName || client.legalName || '---'}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] font-bold uppercase text-slate-400">PAN &amp; Category</p>
+                    <p className="font-mono font-bold text-indigo-600 dark:text-indigo-400 text-sm mt-0.5">
+                      {itProf?.pan || '---'} {itProf?.category ? `• ${itProf.category}` : ''}
+                    </p>
+                  </div>
+                </div>
+              </div>
 
               {/* Credentials Highlight Card */}
               <div className="bg-slate-50 dark:bg-slate-850 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
@@ -369,10 +410,37 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
                 </div>
               </div>
 
-              {/* Primary Contact Details */}
+              {/* Primary Contact & Complete Portal Snapshot */}
               <div className="bg-white dark:bg-slate-850 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Contact & Identity Information</h3>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Taxpayer Identity, Contact & Bank Summary</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3.5">
+                  <div>
+                    <p className="text-[10px] font-bold uppercase text-slate-400">Legal Name (PAN)</p>
+                    <p className="font-semibold text-slate-900 dark:text-slate-100 text-sm mt-0.5 truncate">{client.legalName || '---'}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] font-bold uppercase text-slate-400">Father&apos;s Name</p>
+                    <p className="font-semibold text-slate-900 dark:text-slate-100 text-sm mt-0.5 truncate">{itProf?.fatherName || '---'}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] font-bold uppercase text-slate-400">ITR Form Filed</p>
+                    <p className="font-bold text-indigo-600 dark:text-indigo-400 text-sm mt-0.5">{itProf?.itrFiled || '---'}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] font-bold uppercase text-slate-400">Aadhaar-PAN Link</p>
+                    <p
+                      className={`font-bold text-sm mt-0.5 ${
+                        itProf?.aadhaarLinked === true || itProf?.aadhaarStatus === 'Linked'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : itProf?.aadhaarLinked === false || itProf?.aadhaarStatus === 'Not Linked'
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {itProf?.aadhaarStatus || (itProf?.aadhaarLinked === true ? 'Linked' : itProf?.aadhaarLinked === false ? 'Not Linked' : '---')}
+                      {itProf?.aadhaarNumber ? ` (${itProf.aadhaarNumber})` : ''}
+                    </p>
+                  </div>
                   <div>
                     <p className="text-[10px] font-bold uppercase text-slate-400">Mobile Number</p>
                     <p className="font-mono font-semibold text-slate-900 dark:text-slate-100 text-sm mt-0.5">{client.mobile || '---'}</p>
@@ -385,9 +453,17 @@ const ITDetailModal: React.FC<ITDetailModalProps> = ({ isOpen, onClose, client, 
                     <p className="text-[10px] font-bold uppercase text-slate-400">DOB / Incorporation</p>
                     <p className="font-mono font-semibold text-slate-900 dark:text-slate-100 text-sm mt-0.5">{formatDate(client.dob || itProf?.dob) || '---'}</p>
                   </div>
-                  <div className="sm:col-span-2 md:col-span-1">
+                  <div>
+                    <p className="text-[10px] font-bold uppercase text-slate-400">Primary Refund Bank</p>
+                    <p className="font-semibold text-slate-800 dark:text-slate-200 text-xs mt-0.5 truncate" title={[client.bankDetails?.bankName, client.bankDetails?.accountNo, client.bankDetails?.ifsc].filter(Boolean).join(' • ')}>
+                      {client.bankDetails?.bankName || client.bankDetails?.accountNo || client.bankDetails?.ifsc
+                        ? `${client.bankDetails?.bankName || 'Bank'} • ${client.bankDetails?.accountNo || '—'}${client.bankDetails?.ifsc ? ` (${client.bankDetails.ifsc})` : ''}`
+                        : '---'}
+                    </p>
+                  </div>
+                  <div className="sm:col-span-2 md:col-span-4">
                     <p className="text-[10px] font-bold uppercase text-slate-400">Communication Address</p>
-                    <p className="font-medium text-slate-700 dark:text-slate-300 text-xs mt-0.5 line-clamp-2">{client.address || '---'}</p>
+                    <p className="font-medium text-slate-700 dark:text-slate-300 text-xs mt-0.5">{client.address || '---'}</p>
                   </div>
                 </div>
               </div>

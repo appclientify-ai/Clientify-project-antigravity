@@ -37,6 +37,7 @@ import {
   hasGoogleDriveScope,
 } from '../../../services/googleWorkspace';
 import { fyToAy, shareItDocument } from '../../../services/itShareHelper';
+import { openGstSearchTaxpayerPage } from '../../../services/extensionPasswordSync';
 import FaIcon from '../../../components/FaIcon';
 
 const TAXAudit: React.FC = () => {
@@ -657,7 +658,15 @@ const TAXAudit: React.FC = () => {
                       <div className="flex items-center gap-1.5">
                         <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 font-mono">{client.gstProfile?.gstin || client.itProfile?.pan || 'NO ID'}</span>
                         {(client.gstProfile?.gstin || client.itProfile?.pan) && (
-                          <button onClick={() => { navigator.clipboard.writeText(client.gstProfile?.gstin || client.itProfile?.pan || ''); toast.success('ID Copied!'); window.open(client.gstProfile?.gstin ? 'https://services.gst.gov.in/services/searchtp' : 'https://eportal.incometax.gov.in', '_blank'); }} className="p-0.5 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors inline-flex cursor-pointer" title="Search Taxpayer">
+                          <button
+                            onClick={() =>
+                              openGstSearchTaxpayerPage(client.gstProfile?.gstin || client.itProfile?.pan, {
+                                fallbackUrl: client.gstProfile?.gstin ? undefined : 'https://eportal.incometax.gov.in',
+                              })
+                            }
+                            className="p-0.5 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors inline-flex cursor-pointer"
+                            title="Search Taxpayer"
+                          >
                             <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
                           </button>
                         )}

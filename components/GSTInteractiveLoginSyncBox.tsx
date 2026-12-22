@@ -124,6 +124,8 @@ export const GSTInteractiveLoginSyncBox: React.FC<GSTInteractiveLoginSyncBoxProp
       stakeholders: Array.isArray(rawData.stakeholders) ? rawData.stakeholders : undefined,
       filingHistory: Array.isArray(rawData.filingHistory) ? rawData.filingHistory : undefined,
       filingRangeSummary,
+      fyTurnovers: rawData.fyTurnovers && typeof rawData.fyTurnovers === 'object' ? rawData.fyTurnovers : undefined,
+      aggregateTurnoverSlab: rawData.aggregateTurnoverSlab || undefined,
       gstCertificate: rawData.gstCertificate,
       gstCertificateName: rawData.gstCertificateName,
     };

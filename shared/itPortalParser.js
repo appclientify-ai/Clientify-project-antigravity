@@ -62,6 +62,55 @@ export function buildItPdfPasswordCandidates(pan, dob) {
   return Array.from(new Set(candidates));
 }
 
+export function inferNatureAndEmploymentFromItr(itrForm, contextText = '', category = '') {
+  const form = cleanText(itrForm).toUpperCase().replace(/^ITR(\d)$/, 'ITR-$1');
+  const txt = String(contextText || '').toLowerCase();
+  const cat = cleanText(category).toLowerCase();
+
+  if (form === 'ITR-3' || form === 'ITR-4' || form === 'ITR-5' || form === 'ITR-6') {
+    return { natureOfWork: 'Business/Profession', employmentType: 'N/A' };
+  }
+  if (form === 'ITR-7') {
+    return { natureOfWork: 'Other Sources', employmentType: 'N/A' };
+  }
+  if (form === 'ITR-2') {
+    const emp = /pension/i.test(txt)
+      ? 'Pensioner'
+      : /\b(?:govt|government|central\s*govt|state\s*govt)\b/i.test(txt)
+        ? 'Govt'
+        : /\bpsu\b|public\s*sector/i.test(txt)
+          ? 'PSU'
+          : /\bsalary|employer\b/i.test(txt)
+            ? 'Private'
+            : 'N/A';
+    return { natureOfWork: 'Capital Gains', employmentType: emp };
+  }
+  if (form === 'ITR-1') {
+    const emp = /pension/i.test(txt)
+      ? 'Pensioner'
+      : /\b(?:govt|government|central\s*govt|state\s*govt)\b/i.test(txt)
+        ? 'Govt'
+        : /\bpsu\b|public\s*sector/i.test(txt)
+          ? 'PSU'
+          : 'Private';
+    return { natureOfWork: 'Salaried', employmentType: emp };
+  }
+
+  if (cat === 'firm' || cat === 'company' || cat === 'llp') {
+    return { natureOfWork: 'Business/Profession', employmentType: 'N/A' };
+  }
+  if (cat === 'trust') {
+    return { natureOfWork: 'Other Sources', employmentType: 'N/A' };
+  }
+  if (/44ad|44ada|business|profession|proprietor/i.test(txt)) {
+    return { natureOfWork: 'Business/Profession', employmentType: 'N/A' };
+  }
+  if (/capital\s*gain/i.test(txt)) {
+    return { natureOfWork: 'Capital Gains', employmentType: 'N/A' };
+  }
+  return { natureOfWork: 'Salaried', employmentType: 'Private' };
+}
+
 export function inferItCategoryFromPan(pan) {
   const clean = cleanText(pan).toUpperCase();
   if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(clean)) return 'Individual';
@@ -111,6 +160,13 @@ export function normalizeItDateToISO(rawDate) {
     if (mm) return `${yyyy}-${mm}-${dd.padStart(2, '0')}`;
   }
 
+  const mdyWordMatch = s.match(/^([A-Za-z]+)[\s\-\/]+(\d{1,2})[\s,]+(\d{4})$/);
+  if (mdyWordMatch) {
+    const [, monStr, dd, yyyy] = mdyWordMatch;
+    const mm = monthNames[monStr.toLowerCase()];
+    if (mm) return `${yyyy}-${mm}-${dd.padStart(2, '0')}`;
+  }
+
   return '';
 }
 
@@ -149,6 +205,36 @@ export function extractAssessmentYear(rawText) {
   return '';
 }
 
+export function extractAadhaarLinkStatus(rawText) {
+  const text = normalizeMultiline(stripItHtmlToText(rawText || ''));
+  if (!text) return { aadhaarLinked: undefined, aadhaarStatus: '', aadhaarNumber: '' };
+
+  const numMatch =
+    text.match(/(?:Aadhaar(?:\s*No\.?|\s*Number)?|UID)\s*[:\-|\n]*\s*((?:[X*]{4}[\s-]?){1,2}\d{4}|\d{4}[\s-]?\d{4}[\s-]?\d{4})\b/i) ||
+    (/aadhaar|uidai/i.test(text) && !/ifsc|account\s*(?:no|number)/i.test(text)
+      ? text.match(/\b([X*]{4,8}[\s-]?\d{4})\b/)
+      : null);
+  const aadhaarNumber = numMatch ? cleanText(numMatch[1]).toUpperCase() : '';
+
+  const notLinkedRe =
+    /(?:link\s*aadhaar\s*status|pan[-\s]*aadhaar\s*link(?:\s*status)?|aadhaar\s*(?:link(?:ing)?\s*)?status)\s*[:\-|\n]*\s*(?:not\s+linked|pending|unlinked|inoperative)|pan\s+is\s+not\s+linked\s+(?:to|with)\s+aadhaar|link\s+aadhaar\s+to\s+keep\s+pan\s+operative/i;
+  if (notLinkedRe.test(text)) {
+    return { aadhaarLinked: false, aadhaarStatus: 'Not Linked', aadhaarNumber };
+  }
+
+  const linkedRe =
+    /(?:link\s*aadhaar\s*status|pan[-\s]*aadhaar\s*link(?:\s*status)?|aadhaar\s*(?:link(?:ing)?\s*)?status)\s*[:\-|\n]*\s*(?:already\s+)?linked\b|pan\s+is\s+(?:already\s+)?linked\s+(?:to|with)\s+aadhaar|aadhaar\s+seeded\s*(?::|-)?\s*(?:yes|linked)/i;
+  if (linkedRe.test(text)) {
+    return { aadhaarLinked: true, aadhaarStatus: 'Linked', aadhaarNumber };
+  }
+
+  if (aadhaarNumber && /aadhaar/i.test(text)) {
+    return { aadhaarLinked: true, aadhaarStatus: 'Linked', aadhaarNumber };
+  }
+
+  return { aadhaarLinked: undefined, aadhaarStatus: '', aadhaarNumber };
+}
+
 function captureField(text, regexList) {
   for (const re of regexList) {
     const m = text.match(re);
@@ -176,17 +262,37 @@ export function parseItrDocumentText(rawText) {
   ]);
 
   const rawName = captureField(text, [
-    /(?:Name\s+of\s+(?:the\s+)?Assessee|Assessee\s*Name|Taxpayer\s*Name|Full\s*Name)\s*[:\-|]\s*([^\n|]+)/i,
-    /^Name\s*[:\-|]\s*([^\n|]+)/im,
+    /(?:Name\s+as\s+per\s+PAN|Name\s+of\s+(?:the\s+)?Assessee|Assessee\s*Name|Taxpayer\s*Name|Full\s*Name)\s*[:\-|\n]+(?:Edit\s*[\n:]+)?([^\n|]{2,90})/i,
+    /(?:^|\n)\s*Name\s*(?:[:\-|]\s*|\n+\s*)(?:Edit\s*[\n:]+)?([A-Z][A-Za-z\s.&'-]{2,80}?)(?:\n|\||$)/i,
   ]);
-  const legalName = rawName
+  let legalName = rawName
     .replace(/\bPAN\s*[:\-]?.*$/i, '')
-    .replace(/\b(?:Status|Form|A\.?Y\.?)\b.*$/i, '')
+    .replace(/\b(?:Status|Form|A\.?Y\.?|Edit|Update|Save|Verify)\b.*$/i, '')
     .trim();
+  if (/^(?:first\s+name|middle\s+name|last\s+name|as\s+per\s+pan|personal\s+details|my\s+profile|not\s+available|na|-|--)$/i.test(legalName)) {
+    legalName = '';
+  }
+  if (!legalName) {
+    const fn = captureField(text, [/\bFirst\s+Name\s*[:\-|\n]+(?:Edit\s*[\n:]+)?([^\n|]{2,50})/i]);
+    const mn = captureField(text, [/\bMiddle\s+Name\s*[:\-|\n]+(?:Edit\s*[\n:]+)?([^\n|]{1,50})/i]);
+    const ln = captureField(text, [/\b(?:Last\s+Name|Surname)\s*[:\-|\n]+(?:Edit\s*[\n:]+)?([^\n|]{2,50})/i]);
+    const parts = [fn, mn, ln].filter(
+      (p) => p && !/^(?:NA|N\/A|Not\s+Available|Not\s+Applicable|-|--|Edit|Middle\s+Name|Last\s+Name)$/i.test(p)
+    );
+    if (parts.length > 0) legalName = parts.join(' ').trim();
+  }
 
-  const fatherName = captureField(text, [
-    /(?:Father(?:'s|s)?\s*Name|Son\s*\/\s*Daughter\s*(?:\/?\s*Wife)?\s*of|S\/O|D\/O|W\/O)\s*[:\-|]?\s*([^\n|]+)/i,
-  ]).replace(/\b(?:PAN|DOB|Date)\b.*$/i, '').trim();
+  const fatherNameRaw = captureField(text, [
+    /(?:Father(?:'s|’s|s)?\s*Name)\s*[:\-|\n]+(?:Edit\s*[\n:]+)?([^\n|]{2,85})/i,
+    /(?:Son\s*\/\s*Daughter(?:\s*\/\s*Wife)?\s+of|Daughter\s+of|Wife\s+of|S\/O|D\/O|W\/O)\s*[:\-|\s,]+([^\n|]{2,85}(?:\n(?!\s*(?:solemnly|do\s+hereby|declare|Place|Date|PAN)\b)[A-Za-z][^\n|]{1,45})?)/i,
+  ]);
+  const cleanFatherCandidate = fatherNameRaw
+    .replace(/\b(?:solemnly(?:\s+declare)?|do\s+hereby|resident\s+of|declare|having\s+PAN|PAN|DOB|Date|Gender|Aadhaar|Edit|Update)\b.*$/i, '')
+    .replace(/^[\s.,:-]+|[\s.,:-]+$/g, '')
+    .trim();
+  const fatherName = /^(?:Not\s+Available|Not\s+Applicable|NA|N\/A|-|--|Edit|Add|Gender|Date\s+of\s+Birth|of)$/i.test(cleanFatherCandidate)
+    ? ''
+    : cleanFatherCandidate;
 
   const dobRaw = captureField(text, [
     /(?:Date\s+of\s+(?:Birth|Incorporation|Formation)|D\.?O\.?B\.?)\s*[:\-|]?\s*(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}[\s\-][A-Za-z]{3,9}[\s\-]\d{4})/i,
@@ -194,8 +300,8 @@ export function parseItrDocumentText(rawText) {
   const dob = normalizeItDateToISO(dobRaw);
 
   const filingDateRaw = captureField(text, [
-    /(?:Date\s+of\s+(?:Submission|Filing|e-Filing)|Filed\s+On|Submitted\s+On|Verification\s+Date)\s*[:\-|]?\s*(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}[\s\-][A-Za-z]{3,9}[\s\-]\d{4})/i,
-    /(?:successfully\s+(?:filed|submitted|e-verified)|filed|e-verified)[^\n]{0,80}?\bon\s+(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}[\s\-][A-Za-z]{3,9}[\s\-]\d{4})/i,
+    /(?:Date\s+of\s+(?:Submission|Filing|e-Filing)|Filing\s+Date|Filed\s+On|Submitted\s+On|Verification\s+Date)\s*[:\-|]?\s*([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}[\s\-][A-Za-z]{3,9}[\s\-]\d{4})/i,
+    /(?:successfully\s+(?:filed|submitted|e-verified)|filed|e-verified)[^\n]{0,80}?\bon\s+([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}[\s\-][A-Za-z]{3,9}[\s\-]\d{4})/i,
   ]);
   const filingDate = normalizeItDateToISO(filingDateRaw);
 
@@ -211,11 +317,36 @@ export function parseItrDocumentText(rawText) {
     /(?:Address(?:\s+of\s+Assessee)?|Communication\s*Address|Residence\s*Address)\s*[:\-|]\s*([^\n]+(?:\n(?!(?:Status|Form|PAN|Mobile|Email|Bank|Ack|Assessment|Date)\b)[^\n]+){0,2})/i,
   ]);
 
-  const ifscMatch = text.match(/(?:IFSC(?:\s*Code)?)\s*[:\-|]?\s*([A-Z]{4}0[A-Z0-9]{6})\b/i);
-  const accMatch = text.match(/(?:Account\s*(?:No\.?|Number)|A\/c\s*No\.?)\s*[:\-|]?\s*(\d{9,20})\b/i);
-  const bankName = captureField(text, [
-    /(?:Bank\s*Name|Name\s+of\s+Bank)\s*[:\-|]\s*([^\n|]+)/i,
+  const ifscMatch = text.match(/(?:IFSC(?:\s*Code)?)\s*[:\-|\n]*\s*([A-Z]{4}0[A-Z0-9]{6})\b/i)
+    || text.match(/\b([A-Z]{4}0[A-Z0-9]{6})\b/i);
+  const aadhaarInfo = extractAadhaarLinkStatus(text);
+  const accMatch = text.match(/(?:Account\s*(?:No\.?|Number)|A\/c\s*(?:No\.?)?)\s*[:\-|\n]*\s*([0-9X*]{6,20})\b/i);
+  const rawAccVal = accMatch ? accMatch[1] : '';
+  const isAccAadhaarMatch =
+    !ifscMatch &&
+    Boolean(rawAccVal) &&
+    Boolean(aadhaarInfo.aadhaarNumber) &&
+    rawAccVal.replace(/[\s-]/g, '').toUpperCase() === aadhaarInfo.aadhaarNumber.replace(/[\s-]/g, '').toUpperCase();
+  const safeAccNo = isAccAadhaarMatch ? '' : rawAccVal;
+  const rawBankName = captureField(text, [
+    /(?:Bank\s*Name|Name\s+of\s+Bank)\s*[:\-|\n]+\s*([^\n|]{3,70})/i,
   ]);
+  const cleanedBankName =
+    rawBankName && !/^(?:Added|Validated|Removed|Failed|My|Primary|Account)\s+Bank/i.test(rawBankName)
+      ? rawBankName
+      : '';
+  const bankLineMatch = !cleanedBankName
+    ? text
+        .split('\n')
+        .map((l) => cleanText(l))
+        .find(
+          (l) =>
+            /\bBank\b/i.test(l) &&
+            l.length <= 65 &&
+            !/\b(?:Added|Validated|Removed|Failed|My|Update|Add|Validate|Primary|Nominated|Bank\s+Account|Bank\s+Details)\b/i.test(l)
+        ) || ''
+    : '';
+  const bankName = cleanedBankName || bankLineMatch;
 
   const lower = text.toLowerCase();
   let refundStatus = 'N/A';
@@ -228,15 +359,12 @@ export function parseItrDocumentText(rawText) {
     refundStatus = 'Pending';
   }
 
-  let natureOfWork = 'Business';
-  if (/salary|itr-1|sahaj/i.test(lower)) natureOfWork = 'Salaried';
-  else if (/capital\s*gain|itr-2/i.test(lower)) natureOfWork = 'Capital Gain';
-  else if (/44ad|44ada|itr-4|sugam/i.test(lower)) natureOfWork = 'Business';
+  const inferredWorkEnv = inferNatureAndEmploymentFromItr(itrForm, text, category);
 
-  const bankDetails = bankName || accMatch || ifscMatch
+  const bankDetails = bankName || safeAccNo || ifscMatch
     ? {
         bankName: bankName || '',
-        accountNo: accMatch ? accMatch[1] : '',
+        accountNo: safeAccNo,
         ifsc: ifscMatch ? ifscMatch[1].toUpperCase() : '',
       }
     : undefined;
@@ -247,6 +375,9 @@ export function parseItrDocumentText(rawText) {
     tradeName: '',
     fatherName,
     dob,
+    aadhaarLinked: aadhaarInfo.aadhaarLinked,
+    aadhaarStatus: aadhaarInfo.aadhaarStatus,
+    aadhaarNumber: aadhaarInfo.aadhaarNumber,
     mobile,
     email,
     address,
@@ -257,7 +388,8 @@ export function parseItrDocumentText(rawText) {
     filingDate,
     filedStatus: Boolean(acknowledgementNo || /ITR[-\s]?V|Acknowledgement|Successfully\s+(?:Filed|Submitted|e-Verified)|Processed\s+with/i.test(text)),
     refundStatus,
-    natureOfWork,
+    natureOfWork: inferredWorkEnv.natureOfWork,
+    employmentType: inferredWorkEnv.employmentType,
     bankDetails,
     filedReturns: parseItFiledReturnsMultiAy(text),
   };
@@ -302,8 +434,8 @@ export function parseItFiledReturnsMultiAy(rawText) {
       const acknowledgementNo = ackMatch ? ackMatch[1] : '';
 
       const dateMatch =
-        line.match(/(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}[\s\-][A-Za-z]{3,9}[\s\-]\d{4})/) ||
-        windowBlock.match(/(?:Filed\s+On|Date\s+of\s+Filing|Submitted\s+On|Verification\s+Date)[:\s|-]*(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}[\s\-][A-Za-z]{3,9}[\s\-]\d{4})/i);
+        line.match(/(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}[\s\-][A-Za-z]{3,9}[\s\-]\d{4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})/) ||
+        windowBlock.match(/(?:Filed\s+On|Date\s+of\s+Filing|Filing\s+Date|Submitted\s+On|Verification\s+Date)[:\s|-]*([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}[\s\-][A-Za-z]{3,9}[\s\-]\d{4})/i);
       const filingDate = dateMatch ? normalizeItDateToISO(dateMatch[1]) : '';
 
       const statusText = `${line} ${lines[i + 1] || ''}`;
@@ -404,9 +536,11 @@ export function parseItPrefillOrItrJson(jsonObj) {
     );
   }
 
-  const fatherName = cleanText(
-    findNestedValue(root, ['FatherName', 'fatherName', 'FathersName'])
+  const rawFatherFromJson = cleanText(
+    findNestedValue(root, ['FatherName', 'fatherName', 'FathersName', 'FthrName', 'father_name', 'Father_Name', 'FatherNameOfDeclarant']) ||
+      findNestedValue(root?.Verification || root, ['FatherName', 'fatherName'])
   );
+  const fatherName = /^(?:NA|N\/A|Not\s+Available|Not\s+Applicable|-|--)$/i.test(rawFatherFromJson) ? '' : rawFatherFromJson;
 
   const dobRaw = cleanText(
     findNestedValue(root, ['DOB', 'dob', 'DateOfBirth', 'DateOfIncorporation'])
@@ -464,9 +598,19 @@ export function parseItPrefillOrItrJson(jsonObj) {
     cleanText(findNestedValue(root, ['FilingDate', 'DateOfSubmission', 'OrigRetFiledDate']))
   );
 
-  const bankRaw = findNestedValue(root, ['BankAccountDtls', 'AddtnlBankDetails', 'PriBankDetails', 'BankDtls']);
+  const bankRaw = findNestedValue(root, ['AddtnlBankDetails', 'PriBankDetails', 'BankAccountDtls', 'BankDtls']);
+  const bankList = Array.isArray(bankRaw)
+    ? bankRaw
+    : Array.isArray(bankRaw?.AddtnlBankDetails)
+      ? bankRaw.AddtnlBankDetails
+      : bankRaw && typeof bankRaw === 'object'
+        ? [bankRaw]
+        : [];
+  const pickBank =
+    bankList.find((b) => String(b?.UseForRefund || '').toLowerCase() === 'true') ||
+    bankList.find((b) => b && (b.IFSCCode || b.ifsc || b.BankAccountNo || b.AccountNo || b.accountNo)) ||
+    bankList[0];
   let bankDetails;
-  const pickBank = Array.isArray(bankRaw) ? bankRaw[0] : bankRaw;
   if (pickBank && typeof pickBank === 'object') {
     const bName = cleanText(pickBank.BankName || pickBank.bankName);
     const bAcc = cleanText(pickBank.BankAccountNo || pickBank.AccountNo || pickBank.accountNo);
@@ -475,6 +619,8 @@ export function parseItPrefillOrItrJson(jsonObj) {
       bankDetails = { bankName: bName, accountNo: bAcc, ifsc: bIfsc };
     }
   }
+  const cat = inferItCategoryFromPan(pan);
+  const workEnv = inferNatureAndEmploymentFromItr(itrForm, '', cat);
 
   return {
     pan,
@@ -485,8 +631,10 @@ export function parseItPrefillOrItrJson(jsonObj) {
     mobile: /^\d{10}$/.test(mobile) ? mobile : '',
     email,
     address,
-    category: inferItCategoryFromPan(pan),
+    category: cat,
     itrForm: itrForm || '',
+    natureOfWork: workEnv.natureOfWork,
+    employmentType: workEnv.employmentType,
     assessmentYear,
     acknowledgementNo: ackNo,
     filingDate,

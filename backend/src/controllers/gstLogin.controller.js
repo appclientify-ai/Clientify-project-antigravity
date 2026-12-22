@@ -13,6 +13,7 @@ import {
   mergeContiguousHistory,
   normalizeGstDateToISO,
   parseGstJurisdiction,
+  parseGstTurnoverFromPortalText,
   parsePortalProfileText,
   parseReg06Text,
 } from '../../../shared/gstPortalParser.js';
@@ -312,6 +313,7 @@ function mergeStakeholderLists(...lists) {
 export function normalizeGstLoginExtraction(extracted = {}, fallbackInput = {}) {
   const reg06Parsed = extracted.reg06Text ? parseReg06Text(extracted.reg06Text) : null;
   const combinedPortalText = [
+    extracted.aatoText || '',
     extracted.profileText || '',
     extracted.bankText || '',
     extracted.preferenceText || '',
@@ -629,6 +631,16 @@ export function normalizeGstLoginExtraction(extracted = {}, fallbackInput = {}) 
     ? 'Quarterly'
     : (filingFreq || latestSegment?.filingFreq);
 
+  const turnoverParsed = parseGstTurnoverFromPortalText(combinedPortalText, {
+    regDate,
+    cancelDate,
+    targetFy: fallbackInput.targetFy && fallbackInput.targetFy !== 'ALL' ? fallbackInput.targetFy : '',
+    aatoRecords: [
+      ...(Array.isArray(extracted.aatoRecords) ? extracted.aatoRecords : []),
+      ...(scopeUser.aggreTurnOver ? [{ aggreTurnOver: scopeUser.aggreTurnOver, isFallbackProfileSlab: true }] : []),
+    ],
+  });
+
   return {
     gstin,
     pan,
@@ -652,6 +664,9 @@ export function normalizeGstLoginExtraction(extracted = {}, fallbackInput = {}) 
     bankDetails,
     stakeholders,
     filingHistory: combinedHistory,
+    fyTurnovers: turnoverParsed.fyTurnovers,
+    annualTurnover: turnoverParsed.annualTurnover,
+    aggregateTurnoverSlab: turnoverParsed.turnoverSlab || cleanText(scopeUser.aggreTurnOver || ''),
     gstCertificate: extracted.reg06PdfBase64 || undefined,
     gstCertificateName: extracted.reg06FileName || undefined,
     meta: {

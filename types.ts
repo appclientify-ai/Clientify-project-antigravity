@@ -62,6 +62,16 @@ export interface Stakeholder {
   designation?: string;
 }
 
+export interface GstFyTurnoverInfo {
+  fy: string;
+  amount?: number;
+  slab?: string;
+  exceeds2Cr?: boolean;
+  exceeds5Cr?: boolean;
+  source?: string;
+  fetchedAt?: string;
+}
+
 export interface GSTProfile {
   gstin: string;
   pan?: string;
@@ -103,11 +113,22 @@ export interface GSTProfile {
   dob?: string;
   doi?: string;
   filingHistory?: GSTFilingHistoryEntry[];
+  aggregateTurnoverSlab?: string;
+  fyTurnovers?: Record<string, GstFyTurnoverInfo>;
 }
 
 export type RefundStatus = 'Pending' | 'Processed' | 'Issued' | 'Adjusted' | 'Rejected' | 'N/A';
 
-export type NatureOfWork = 'Salaried' | 'Business' | 'Profession' | 'House Property' | 'Capital Gain' | 'Others';
+export type NatureOfWork =
+  | 'Salaried'
+  | 'Business'
+  | 'Profession'
+  | 'Business/Profession'
+  | 'House Property'
+  | 'Capital Gain'
+  | 'Capital Gains'
+  | 'Other Sources'
+  | 'Others';
 
 export interface ITProfile {
   pan: string;
@@ -117,10 +138,13 @@ export interface ITProfile {
   tracesPassword?: string;
   fatherName?: string;
   dob?: string;
+  aadhaarLinked?: boolean;
+  aadhaarStatus?: 'Linked' | 'Not Linked' | 'Pending' | 'Unknown';
+  aadhaarNumber?: string;
   natureOfWork?: NatureOfWork;
   employmentType?: string;
   businessName?: string;
-  itrFiled?: 'ITR-1' | 'ITR-2' | 'ITR-3' | 'ITR-4' | 'N/A';
+  itrFiled?: 'ITR-1' | 'ITR-2' | 'ITR-3' | 'ITR-4' | 'ITR-5' | 'ITR-6' | 'ITR-7' | 'N/A';
   advisoryWork?: {
     itrFiling: boolean;
     taxAudit: boolean;
@@ -465,6 +489,7 @@ export interface GstLookupMappedData {
   rawCentreJurisdiction?: string;
   jurisdictionType: JurisdictionType;
   einvoiceStatus?: string;
+  aggregateTurnoverSlab?: string;
   nba?: string[];
 }
 
@@ -527,6 +552,8 @@ export interface GoogleVaultSettings {
   autoDownloadMailPdfs?: boolean;
   autoBackgroundMailWatch?: boolean;
   autoHideFiledChallans?: boolean;
+  lastMailCheckedAt?: number;
+  lastMailCheckedEmail?: string;
   mailWebhookToken?: string;
   lastWebhookSyncAt?: string;
   lastWebhookSummary?: string;

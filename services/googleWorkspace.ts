@@ -1,6 +1,7 @@
 import firebaseConfig from '../firebase-applet-config.json';
 import { GoogleVaultSettings, LitigationCategory } from '../types';
 import { api } from './api';
+import { buildIncrementalGmailDateFilter } from '../shared/gstPortalParser';
 
 export const GOOGLE_CLIENT_ID =
   import.meta.env.VITE_GOOGLE_CLIENT_ID ||
@@ -23,6 +24,8 @@ export const GOOGLE_DRIVE_HAS_REFRESH_KEY = 'clientify_google_drive_has_refresh'
 
 export const SERVER_CLIENT_SECRET_CACHE_KEY = 'clientify_google_oauth_has_secret';
 export const GOOGLE_VAULT_SETTINGS_KEY = 'clientify_google_vault_settings_v1';
+export const LAST_MAIL_CHECKED_AT_KEY = 'clientify_gst_mail_last_checked_at_v1';
+export const LAST_MAIL_CHECKED_EMAIL_KEY = 'clientify_gst_mail_last_checked_email_v1';
 
 const SLOT_KEYS = {
   primary: {
@@ -79,7 +82,9 @@ export const DEFAULT_GOOGLE_VAULT_SETTINGS: GoogleVaultSettings = {
   autoSyncNewNotices: false,
   autoDownloadMailPdfs: true,
   autoBackgroundMailWatch: true,
-  autoHideFiledChallans: true,
+  autoHideFiledChallans: false,
+  lastMailCheckedAt: 0,
+  lastMailCheckedEmail: '',
 };
 
 const autoRefreshTimers: Partial<Record<GoogleAuthSlot, number>> = {};
@@ -702,13 +707,81 @@ export async function connectGoogleDriveAccount(
   return connectGoogleWithScopes(DRIVE_VAULT_SCOPES, 'consent', hint, 'drive');
 }
 
+export function getLastMailCheckedCursorLocal(): { timestamp: number; email: string } {
+  try {
+    const rawTs = Number(localStorage.getItem(LAST_MAIL_CHECKED_AT_KEY) || 0);
+    const rawEmail = String(localStorage.getItem(LAST_MAIL_CHECKED_EMAIL_KEY) || '').trim().toLowerCase();
+    if (Number.isFinite(rawTs) && rawTs > 0) {
+      return { timestamp: rawTs, email: rawEmail };
+    }
+    const rawSettings = localStorage.getItem(GOOGLE_VAULT_SETTINGS_KEY);
+    if (rawSettings) {
+      const parsed = JSON.parse(rawSettings);
+      const ts = Number(parsed?.lastMailCheckedAt || 0);
+      const email = String(parsed?.lastMailCheckedEmail || parsed?.monitoredEmail || parsed?.connectedEmail || '')
+        .trim()
+        .toLowerCase();
+      if (Number.isFinite(ts) && ts > 0) return { timestamp: ts, email };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { timestamp: 0, email: '' };
+}
+
+export async function saveLastMailCheckedCursor(
+  timestampMs: number,
+  email = '',
+  syncRemote = true
+): Promise<void> {
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return;
+  const cleanEmail = String(email || getSlotAccountEmail('primary') || '').trim().toLowerCase();
+  const prev = getLastMailCheckedCursorLocal();
+  const sameMail = !prev.email || !cleanEmail || prev.email === cleanEmail;
+  const nextTs = sameMail ? Math.max(prev.timestamp || 0, Math.floor(timestampMs)) : Math.floor(timestampMs);
+
+  try {
+    localStorage.setItem(LAST_MAIL_CHECKED_AT_KEY, String(nextTs));
+    if (cleanEmail) localStorage.setItem(LAST_MAIL_CHECKED_EMAIL_KEY, cleanEmail);
+    const currentSettings = getGoogleVaultSettingsLocal();
+    const updatedSettings: GoogleVaultSettings = {
+      ...currentSettings,
+      lastMailCheckedAt: nextTs,
+      lastMailCheckedEmail: cleanEmail || currentSettings.lastMailCheckedEmail || '',
+    };
+    localStorage.setItem(GOOGLE_VAULT_SETTINGS_KEY, JSON.stringify(updatedSettings));
+    if (syncRemote && api.hasToken() && (!sameMail || nextTs > (prev.timestamp || 0))) {
+      await api.saveAppData(GOOGLE_VAULT_SETTINGS_KEY, updatedSettings);
+    }
+  } catch {
+    // keep local cursor even if remote save fails transiently
+  }
+}
+
+export async function resetLastMailCheckedCursor(): Promise<void> {
+  try {
+    localStorage.removeItem(LAST_MAIL_CHECKED_AT_KEY);
+    localStorage.removeItem(LAST_MAIL_CHECKED_EMAIL_KEY);
+    await saveGoogleVaultSettings({ lastMailCheckedAt: 0, lastMailCheckedEmail: '' });
+  } catch {
+    // ignore
+  }
+}
+
 export function getGoogleVaultSettingsLocal(): GoogleVaultSettings {
   try {
     const raw = localStorage.getItem(GOOGLE_VAULT_SETTINGS_KEY);
     const primaryEmail = getSlotAccountEmail('primary') || '';
     const driveSlotEmail = getSlotAccountEmail('drive') || '';
+    const rawCursorTs = Number(localStorage.getItem(LAST_MAIL_CHECKED_AT_KEY) || 0);
+    const rawCursorEmail = String(localStorage.getItem(LAST_MAIL_CHECKED_EMAIL_KEY) || '').trim().toLowerCase();
     if (raw) {
       const parsed = JSON.parse(raw);
+      const settingsTs = Number(parsed.lastMailCheckedAt || 0);
+      const effectiveTs = Math.max(
+        Number.isFinite(rawCursorTs) ? rawCursorTs : 0,
+        Number.isFinite(settingsTs) ? settingsTs : 0
+      );
       return {
         ...DEFAULT_GOOGLE_VAULT_SETTINGS,
         ...parsed,
@@ -717,6 +790,8 @@ export function getGoogleVaultSettingsLocal(): GoogleVaultSettings {
         archiveEmail: parsed.archiveEmail || parsed.driveEmail || driveSlotEmail || primaryEmail,
         connectedEmail: primaryEmail || parsed.connectedEmail || '',
         monitoredEmail: parsed.monitoredEmail || primaryEmail || '',
+        lastMailCheckedAt: effectiveTs,
+        lastMailCheckedEmail: rawCursorEmail || parsed.lastMailCheckedEmail || '',
       };
     }
     return {
@@ -726,6 +801,8 @@ export function getGoogleVaultSettingsLocal(): GoogleVaultSettings {
       archiveEmail: driveSlotEmail || primaryEmail,
       connectedEmail: primaryEmail,
       monitoredEmail: primaryEmail,
+      lastMailCheckedAt: Number.isFinite(rawCursorTs) ? rawCursorTs : 0,
+      lastMailCheckedEmail: rawCursorEmail,
     };
   } catch {
     return { ...DEFAULT_GOOGLE_VAULT_SETTINGS };
@@ -739,6 +816,15 @@ export async function loadGoogleVaultSettings(): Promise<GoogleVaultSettings> {
     if (remote && typeof remote === 'object') {
       const primaryEmail = getSlotAccountEmail('primary') || '';
       const driveSlotEmail = getSlotAccountEmail('drive') || '';
+      const activeCursorEmail = (primaryEmail || remote.monitoredEmail || local.lastMailCheckedEmail || '').trim().toLowerCase();
+      const localCursorTs = Number(local.lastMailCheckedAt || 0);
+      const remoteCursorTs = Number(remote.lastMailCheckedAt || 0);
+      const localMatches = !local.lastMailCheckedEmail || !activeCursorEmail || local.lastMailCheckedEmail.toLowerCase() === activeCursorEmail;
+      const remoteMatches = !remote.lastMailCheckedEmail || !activeCursorEmail || String(remote.lastMailCheckedEmail).toLowerCase() === activeCursorEmail;
+      const mergedCursorTs = Math.max(
+        localMatches && Number.isFinite(localCursorTs) ? localCursorTs : 0,
+        remoteMatches && Number.isFinite(remoteCursorTs) ? remoteCursorTs : 0
+      );
       const merged: GoogleVaultSettings = {
         ...DEFAULT_GOOGLE_VAULT_SETTINGS,
         ...remote,
@@ -747,7 +833,15 @@ export async function loadGoogleVaultSettings(): Promise<GoogleVaultSettings> {
         connectedEmail: primaryEmail || remote.connectedEmail || '',
         archiveEmail: remote.archiveEmail || remote.driveEmail || driveSlotEmail || primaryEmail || '',
         monitoredEmail: remote.monitoredEmail || primaryEmail || '',
+        lastMailCheckedAt: mergedCursorTs,
+        lastMailCheckedEmail: activeCursorEmail || remote.lastMailCheckedEmail || local.lastMailCheckedEmail || '',
       };
+      if (mergedCursorTs > 0) {
+        localStorage.setItem(LAST_MAIL_CHECKED_AT_KEY, String(mergedCursorTs));
+        if (merged.lastMailCheckedEmail) {
+          localStorage.setItem(LAST_MAIL_CHECKED_EMAIL_KEY, merged.lastMailCheckedEmail);
+        }
+      }
       localStorage.setItem(GOOGLE_VAULT_SETTINGS_KEY, JSON.stringify(merged));
       return merged;
     }
@@ -1551,8 +1645,12 @@ export async function fetchGstGmailMessages(options?: {
   includeAllMail?: boolean;
   interactive?: boolean;
   skipIds?: Set<string>;
+  forceFullLookback?: boolean;
+  lastCheckedAtMs?: number;
 }): Promise<RawGmailMessage[]> {
   const settings = getGoogleVaultSettingsLocal();
+  const cursor = getLastMailCheckedCursorLocal();
+  const activeEmail = getSlotAccountEmail('primary') || settings.monitoredEmail || settings.connectedEmail || '';
   const lookback = Math.max(1, Math.min(365, options?.lookbackDays ?? settings.monitorLookbackDays ?? 45));
   const rawSenders = (options?.senderFilter ?? settings.monitorSenderFilter ?? 'gst.gov.in, cbic-gst.gov.in')
     .split(',')
@@ -1571,9 +1669,17 @@ export async function fetchGstGmailMessages(options?: {
   const gstKeywords =
     '(subject:(GSTR OR DRC OR ASMT OR APL OR SCN OR ARN OR TRN OR "Temporary Reference Number" OR REG OR "Registration" OR "Clarification" OR "Cancellation" OR "Notice" OR "Order" OR "Challan" OR "Return" OR "GSTIN" OR "PMT" OR "Intimation" OR "Acknowledgment" OR "Acknowledgement"))';
 
+  const dateFilter = buildIncrementalGmailDateFilter({
+    lookbackDays: lookback,
+    lastCheckedAtMs: options?.lastCheckedAtMs ?? cursor.timestamp ?? settings.lastMailCheckedAt ?? 0,
+    lastCheckedEmail: cursor.email || settings.lastMailCheckedEmail || '',
+    activeEmail,
+    forceFullLookback: Boolean(options?.forceFullLookback),
+  });
+
   const q = options?.includeAllMail
-    ? `newer_than:${lookback}d ${gstKeywords} ${gstNoiseExclusions}`
-    : `newer_than:${lookback}d (${[senderExpr, gstKeywords].filter(Boolean).join(' OR ')}) ${gstNoiseExclusions}`;
+    ? `${dateFilter.dateExpr} ${gstKeywords} ${gstNoiseExclusions}`
+    : `${dateFilter.dateExpr} (${[senderExpr, gstKeywords].filter(Boolean).join(' OR ')}) ${gstNoiseExclusions}`;
 
   return queryGmailMessages(q, {
     maxResults: options?.maxResults ?? 500,

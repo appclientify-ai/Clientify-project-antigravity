@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useModuleData } from '../../hooks/useModuleData.ts';
 import { GSTRegistrationRecord, GSTRegistrationStatus, GSTRegistrationType } from '../../types';
 import { api } from '../../services/api.ts';
+import { openGstSearchTaxpayerPage } from '../../services/extensionPasswordSync';
 import GSTRegistrationForm from '../Clientform/GSTRegistrationForm';
 import Loader from '../../components/Loader';
 import { TableFilter } from '../../components/TableFilter';
@@ -388,7 +389,7 @@ const GSTRegistration: React.FC = () => {
                           placeholder="ARN..."
                         />
                         {rec.arn && (
-                          <button onClick={() => { navigator.clipboard.writeText(rec.arn || ''); toast.success('ARN Copied!'); window.open('https://services.gst.gov.in/services/searchtp', '_blank'); }} className="p-0.5 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors inline-flex cursor-pointer" title="Search ARN on GST Portal">
+                          <button onClick={() => openGstSearchTaxpayerPage(rec.arn, { mode: 'arn' })} className="p-0.5 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors inline-flex cursor-pointer" title="Search ARN on GST Portal">
                             <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
                           </button>
                         )}

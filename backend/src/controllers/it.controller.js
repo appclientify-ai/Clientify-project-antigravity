@@ -1,12 +1,15 @@
 import { extractPdfTextWithLayout } from './gst.controller.js';
 import {
   buildItPdfPasswordCandidates,
+  extractAadhaarLinkStatus,
   inferItCategoryFromPan,
+  inferNatureAndEmploymentFromItr,
   normalizeAssessmentYear,
   normalizeItDateToISO,
   parseItAuditFormText,
   parseItFiledFormsMultiFy,
   parseItFiledReturnsMultiAy,
+  parseItPrefillOrItrJson,
   parseItrDocumentText,
 } from '../../../shared/itPortalParser.js';
 
@@ -85,8 +88,18 @@ export const normalizeItSyncPayload = async (req, res) => {
     const fb = req.body?.fallbackInput && typeof req.body.fallbackInput === 'object' ? req.body.fallbackInput : {};
 
     const profParsed = ext.profileText ? parseItrDocumentText(ext.profileText) : {};
-    const pan = cleanStr(ext.pan || profParsed.pan || fb.pan).toUpperCase();
-    const dob = normalizeItDateToISO(ext.dob || profParsed.dob || fb.dob || '');
+    const bankParsed = ext.bankText ? parseItrDocumentText(ext.bankText) : {};
+    let jsonParsed = {};
+    if (ext.filedItrJsonText) {
+      try {
+        jsonParsed = parseItPrefillOrItrJson(JSON.parse(ext.filedItrJsonText));
+      } catch {}
+    }
+    const aadhaarParsed = extractAadhaarLinkStatus(
+      [ext.aadhaarStatus || '', ext.aadhaarText || '', ext.profileText || ''].filter(Boolean).join('\n')
+    );
+    const pan = cleanStr(ext.pan || profParsed.pan || jsonParsed.pan || fb.pan).toUpperCase();
+    const dob = normalizeItDateToISO(ext.dob || profParsed.dob || jsonParsed.dob || fb.dob || '');
 
     let returnPdfParsed = {};
     if (ext.returnPdfBase64) {
@@ -97,6 +110,17 @@ export const normalizeItSyncPayload = async (req, res) => {
         dob
       );
       if (pdfText) returnPdfParsed = parseItrDocumentText(pdfText);
+    }
+
+    let formPdfParsed = {};
+    if (ext.itrFormPdfBase64) {
+      const formPdfText = await tryParsePdfBase64WithCandidates(
+        ext.itrFormPdfBase64,
+        ext.itrFormPdfFileName || 'ITR_Form.pdf',
+        pan,
+        dob
+      );
+      if (formPdfText) formPdfParsed = parseItrDocumentText(formPdfText);
     }
 
     const rawByAy = ext.returnPdfsByAy && typeof ext.returnPdfsByAy === 'object' ? ext.returnPdfsByAy : {};
@@ -202,19 +226,66 @@ export const normalizeItSyncPayload = async (req, res) => {
     const sortedReturns = Array.from(byAy.values()).sort((a, b) =>
       b.assessmentYear.localeCompare(a.assessmentYear)
     );
-    const latestItrForm = sortedReturns[0]?.itrForm || returnPdfParsed.itrForm || profParsed.itrForm || '';
+    const latestItrForm = sortedReturns[0]?.itrForm || returnPdfParsed.itrForm || jsonParsed.itrForm || profParsed.itrForm || '';
+    const resolvedCategory = cleanStr(ext.category || profParsed.category || jsonParsed.category || (pan ? inferItCategoryFromPan(pan) : 'Individual'));
+    const workAndEmp = inferNatureAndEmploymentFromItr(
+      latestItrForm,
+      [ext.filedReturnsText || '', ext.profileText || ''].join('\n'),
+      resolvedCategory
+    );
+
+    const resolvedAadhaarNumber = cleanStr(ext.aadhaarNumber || aadhaarParsed.aadhaarNumber || profParsed.aadhaarNumber);
+    const normAadhaarDigits = resolvedAadhaarNumber.replace(/[\s-]/g, '').toUpperCase();
+    const rawExtBank =
+      ext.bankDetails && (ext.bankDetails.accountNo || ext.bankDetails.ifsc || ext.bankDetails.bankName)
+        ? ext.bankDetails
+        : null;
+    const rawExtBankAcc = cleanStr(rawExtBank?.accountNo);
+    const extBankAccIsAadhaar =
+      Boolean(rawExtBankAcc) &&
+      Boolean(normAadhaarDigits) &&
+      rawExtBankAcc.replace(/[\s-]/g, '').toUpperCase() === normAadhaarDigits &&
+      !cleanStr(rawExtBank?.ifsc);
+
+    const resolvedBankDetails =
+      (rawExtBank && !extBankAccIsAadhaar && (cleanStr(rawExtBank.ifsc) || cleanStr(rawExtBank.bankName) || rawExtBankAcc))
+        ? {
+            bankName: cleanStr(rawExtBank.bankName || bankParsed.bankDetails?.bankName || jsonParsed.bankDetails?.bankName || formPdfParsed.bankDetails?.bankName || profParsed.bankDetails?.bankName),
+            accountNo: cleanStr(rawExtBankAcc || bankParsed.bankDetails?.accountNo || jsonParsed.bankDetails?.accountNo || formPdfParsed.bankDetails?.accountNo || profParsed.bankDetails?.accountNo),
+            ifsc: cleanStr(rawExtBank.ifsc || bankParsed.bankDetails?.ifsc || jsonParsed.bankDetails?.ifsc || formPdfParsed.bankDetails?.ifsc || profParsed.bankDetails?.ifsc).toUpperCase(),
+          }
+        : bankParsed.bankDetails || jsonParsed.bankDetails || formPdfParsed.bankDetails || profParsed.bankDetails || returnPdfParsed.bankDetails;
+
+    const resolvedAadhaarStatus =
+      cleanStr(ext.aadhaarStatus) ||
+      aadhaarParsed.aadhaarStatus ||
+      profParsed.aadhaarStatus ||
+      '';
+    const resolvedAadhaarLinked =
+      typeof ext.aadhaarLinked === 'boolean'
+        ? ext.aadhaarLinked
+        : resolvedAadhaarStatus === 'Linked'
+          ? true
+          : resolvedAadhaarStatus === 'Not Linked'
+            ? false
+            : aadhaarParsed.aadhaarLinked;
 
     const normalizedProfile = {
       pan,
-      legalName: cleanStr(ext.legalName || profParsed.legalName || returnPdfParsed.legalName),
-      fatherName: cleanStr(ext.fatherName || profParsed.fatherName || returnPdfParsed.fatherName),
-      dob: dob || returnPdfParsed.dob || '',
-      mobile: cleanStr(ext.mobile || profParsed.mobile || returnPdfParsed.mobile).replace(/\D/g, '').slice(-10),
-      email: cleanStr(ext.email || profParsed.email || returnPdfParsed.email).toLowerCase(),
-      address: cleanStr(ext.address || profParsed.address || returnPdfParsed.address),
-      category: cleanStr(ext.category || profParsed.category || (pan ? inferItCategoryFromPan(pan) : 'Individual')),
+      legalName: cleanStr(ext.legalName || profParsed.legalName || jsonParsed.legalName || formPdfParsed.legalName || returnPdfParsed.legalName).replace(/\s+\b(?:Edit|Update)\b$/i, '').trim(),
+      fatherName: cleanStr(ext.fatherName || profParsed.fatherName || jsonParsed.fatherName || formPdfParsed.fatherName || returnPdfParsed.fatherName).replace(/\s+\b(?:Edit|Update)\b$/i, '').trim(),
+      dob: dob || formPdfParsed.dob || returnPdfParsed.dob || '',
+      aadhaarLinked: resolvedAadhaarLinked,
+      aadhaarStatus: resolvedAadhaarStatus || (resolvedAadhaarLinked === true ? 'Linked' : resolvedAadhaarLinked === false ? 'Not Linked' : ''),
+      aadhaarNumber: resolvedAadhaarNumber,
+      mobile: cleanStr(ext.mobile || profParsed.mobile || jsonParsed.mobile || formPdfParsed.mobile || returnPdfParsed.mobile).replace(/\D/g, '').slice(-10),
+      email: cleanStr(ext.email || profParsed.email || jsonParsed.email || formPdfParsed.email || returnPdfParsed.email).toLowerCase(),
+      address: cleanStr(ext.address || profParsed.address || jsonParsed.address || formPdfParsed.address || returnPdfParsed.address),
+      category: resolvedCategory,
       itrForm: latestItrForm,
-      bankDetails: ext.bankDetails?.accountNo ? ext.bankDetails : profParsed.bankDetails || returnPdfParsed.bankDetails,
+      natureOfWork: cleanStr(ext.natureOfWork) || workAndEmp.natureOfWork,
+      employmentType: cleanStr(ext.employmentType) || workAndEmp.employmentType,
+      bankDetails: resolvedBankDetails,
     };
 
     return res.status(200).json({

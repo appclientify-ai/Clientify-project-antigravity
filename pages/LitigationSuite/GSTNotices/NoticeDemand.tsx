@@ -606,7 +606,7 @@ export const NoticeDemand: React.FC = () => {
           </div>
         ) : (
           <div className="w-full overflow-x-auto overflow-y-auto no-scrollbar flex-1 relative h-full">
-            <table className="w-full text-left border-collapse table-auto min-w-[1100px]">
+            <table className="w-full text-left border-collapse table-auto min-w-[980px]">
               <thead className="sticky top-0 z-30 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-md border-b border-slate-200/90 dark:border-slate-700/90 shadow-2xs">
                 <tr className="text-slate-600 dark:text-slate-300 font-semibold uppercase tracking-wider text-[11px] select-none">
                   <th className="px-3 py-2.5 w-[55px] text-center whitespace-nowrap">S.No.</th>
@@ -667,8 +667,8 @@ export const NoticeDemand: React.FC = () => {
                         <td className="px-3 py-2 font-mono text-center whitespace-nowrap text-xs font-medium text-slate-400 dark:text-slate-500">
                           {(idx + 1).toString().padStart(2, '0')}
                         </td>
-                        <td className="px-3 py-2 truncate min-w-[180px]">
-                          <div className="font-bold text-slate-900 dark:text-slate-100 text-base sm:text-lg tracking-tight truncate leading-snug" title={client?.tradeName || rec.clientName}>
+                        <td className="px-3 py-2 truncate min-w-[170px] max-w-[260px]">
+                          <div className="font-bold text-slate-900 dark:text-slate-100 text-sm tracking-tight truncate leading-snug" title={client?.tradeName || rec.clientName}>
                             {client?.tradeName || rec.clientName || '---'}
                           </div>
                           <div className="flex items-center gap-1 text-xs font-mono text-slate-500 dark:text-slate-400 tracking-wider">
