@@ -6,7 +6,7 @@ import {
   MSMERegistrationRecord, MiscWorkRecord, PortalCredentialRecord, User,
   GstLookupMappedData, GstReturnLookupResult
 } from '../types.ts';
-import type { ParsedLitigationData } from '../shared/gstPortalParser.ts';
+import type { ParsedLitigationData } from '../shared/gstPortalParser';
 import type { ParsedItDocumentData } from '../shared/itPortalParser';
 
 function getFinancialYear(): string {

@@ -2,10 +2,17 @@
   "name": "clientify-pwa",
   "version": "1.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "puppeteer": {
+    "skipDownload": true
+  },
   "scripts": {
     "dev": "node backend/src/server.js",
     "dev:frontend": "vite",
     "build": "node scripts/build-extension-zip.mjs && vite build",
+    "build:backend": "node scripts/build-extension-zip.mjs",
     "preview": "vite preview",
     "test": "node tests/run_all_tests.mjs",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
@@ -17,6 +24,7 @@
     "@tanstack/query-sync-storage-persister": "^5.101.4",
     "@tanstack/react-query": "^5.101.4",
     "@tanstack/react-query-persist-client": "^5.101.4",
+    "@vitejs/plugin-react": "^4.2.1",
     "cors": "^2.8.5",
     "dotenv": "^16.3.1",
     "express": "^4.18.2",
@@ -35,14 +43,14 @@
     "recharts": "^3.9.2",
     "socket.io": "^4.7.2",
     "socket.io-client": "^4.7.2",
-    "sonner": "^2.0.7"
+    "sonner": "^2.0.7",
+    "vite": "^5.0.10"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@typescript-eslint/eslint-plugin": "^8.56.1",
     "@typescript-eslint/parser": "^8.56.1",
-    "@vitejs/plugin-react": "^4.2.1",
     "autoprefixer": "^10.4.16",
     "eslint": "^9.39.3",
     "eslint-plugin-react-hooks": "^7.0.1",
@@ -52,7 +60,6 @@
     "postcss": "^8.4.32",
     "sharp": "^0.35.3",
     "tailwindcss": "^3.4.0",
-    "typescript-eslint": "^8.56.1",
-    "vite": "^5.0.10"
+    "typescript-eslint": "^8.56.1"
   }
 }

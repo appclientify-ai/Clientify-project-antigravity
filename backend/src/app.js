@@ -68,13 +68,26 @@ export async function setupApp() {
       });
     } else {
       const distPath = path.resolve(__dirname, '../../dist');
-      app.use(express.static(distPath));
+      const publicPath = path.resolve(__dirname, '../../public');
+      if (fs.existsSync(distPath)) {
+        app.use(express.static(distPath));
+      }
+      if (fs.existsSync(publicPath)) {
+        app.use(express.static(publicPath));
+      }
       app.get('*', (req, res) => {
         if (req.path.startsWith('/api/')) {
           return res.status(404).json({ error: 'API endpoint not found', path: req.path });
         }
         const indexPath = path.join(distPath, 'index.html');
-        res.sendFile(indexPath);
+        if (fs.existsSync(indexPath)) {
+          return res.sendFile(indexPath);
+        }
+        return res.status(200).json({
+          status: 'ok',
+          service: 'clientify-backend',
+          message: 'Clientify API server is running.',
+        });
       });
     }
     
